@@ -1596,6 +1596,7 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .map-off a.map-btn {text-decoration:none;box-sizing:border-box;gap:0}
 .map-off .rd-foot {margin-top:3px}
 .map-off .ov-cr a {color:var(--ac-t)}
+#off-roads .ov-pick {scroll-margin:8px}
 .ml-sv {flex:none;margin:0 auto 0 -6px;font-size:9px;line-height:12px;padding:0 3px;border:1px solid var(--l4);border-radius:3px;color:var(--t3);vertical-align:1px}
 /* 🗺 the vector base map (VECTOR BASE MAP in the script): MapLibre's canvas under the map's canvas, as
    large as the page's map (vecFrame sizes it), never a target of the pointer or the keyboard; its
@@ -33562,7 +33563,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         rows = rdMatch(q);
         if (!rows.length) head = `<div class="off-note">No region of that name. Press Enter to search for a place.</div>`;
       } else {
-        rows = rdHere.map(i => rdCat.byId.get(i)).filter(Boolean).slice(0, 4);
+        // (P13: a suggestion the receiver already has, in any state, is left out - its row is above)
+        rows = rdHere.map(i => rdCat.byId.get(i)).filter(x => x && !rdRowOf(x.id)).slice(0, 4);
         if (rows.length) head = `<div class="off-note">At this map view</div>`;
       }
       h += head + (rows.length ? `<div class="ov-res" data-k="rdres">${rows.map(rdResHtml).join('')}</div>` : '');
@@ -33808,18 +33810,19 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       .then(async res => {
         u.post = false;
         if (rdUp !== u) return;
-        // (P21: a try again answered 409 / 503 while the receiver still shows this id uploading - the broken
-        // try holds its place until rule S34 lets the new one in: not a try, asked again every 3 s for 15 s)
-        if ((res.status === 409 || res.status === 503) && u.n > 0) {
+        // (P21: a try answered 409 / 503 while the receiver still shows this id uploading - a broken try holds
+        // its place until rule S34 lets the new one in: not a try, asked again every 3 s for 15 s. Also the
+        // first: the browser repeats a POST by itself on a connection that broke, and that repeat meets it)
+        if (res.status === 409 || res.status === 503) {
           const held = rdState && Array.isArray(rdState.regions) && rdState.regions.some(r => r && r.id === u.id && r.state === 'uploading');
           if (held && (!u.hold || Date.now() - u.hold < 15000)) {
             if (!u.hold) u.hold = Date.now();
             u.wait = setTimeout(() => { if (rdUp !== u) return; u.wait = 0; u.ctl = new AbortController(); rdPost(u.f, u); }, 3000);
+            offRender();
             return;
           }
           u.hold = 0;
-          rdRetry(u);
-          return;
+          if (u.n > 0 || held) { rdRetry(u); return; }
         }
         rdUp = null;
         if (res.ok) offRender();

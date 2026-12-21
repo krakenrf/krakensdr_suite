@@ -37,14 +37,19 @@ by a serial each socket gets at its open (never reused); the map from
 serial to socket and the send live on the loop thread only, the fetch
 thread posts with `loop->defer`; a page gone by then gets nothing (tested:
 page A asks and closes, page B opens and gets nothing). `ROADS_GET`
-answers with the `roads` broadcast's `ack`, as `ROADS_DEL`.
+answers with the `roads` broadcast's `ack`, as `ROADS_DEL`. A request id
+that is not 1 - 32 letters and digits ("a-b") is refused "Bad request",
+nothing done, logged ("Road data: refused ROADS_CAT - Bad request"); a
+`ROADS_CAT` / `ROADS_ASK` is still answered to its page, with `"req":""`
+(as `NAV_*` answer a bad req with their state), a `ROADS_GET` gets no ack
+(as `ROADS_DEL`).
 
 **The catalogue** (rules S19, S20). Fetched with `https::stream` into a
 string capped at 16 MiB (a larger `Content-Length` is refused before the
 body), read, kept in memory and written as `roads/catalog.json` (tmp +
 `fs_replace`): the receiver's own FeatureCollection with a `"kraken"`
 member `{src, fetched_ms}` and only the fields it uses (3.66 MB for the
-real index). A copy younger than 24 h is used without a request; an older
+real index). A copy younger than 7 days (`ROADS_CATALOG_MAX_AGE_S`) is used without a request; an older
 one when the fetch fails (`stale`); a failed fetch is not tried again for
 60 s (`FAIL_GAP_MS`: a page's every focus does not hit the server). A copy
 of another address (the override changed) is not used. Entries: `id` at
@@ -160,8 +165,12 @@ be ~150 k nodes). The coordinates go straight into each ring's packed
 The Road data part with `"get":1` (rule P11's order): heading and `?`
 (the new tip), the regions' rows (or "No road data yet."), the search,
 then Get an extract / Add file. The list is asked for (`rdCatNeed`) when
-the part is first rendered with `get` or the field gets the focus; a
-failure is asked again on the next focus. Typing filters in the page
+the field first gets the focus or when the directions' question opened
+the part (`offRoadsOpen`) - opening the Offline maps panel sends nothing
+(rule P12); a failure is asked again on the next focus. While it is on
+its way the part says "Getting the region list" under the field; what is
+typed meanwhile is answered when it comes (no "No region of that name"
+before it). Typing filters in the page
 (`rdMatch`: every word typed starts a word of the name or a parent's,
 NFD-folded, at most 8, an exact name first, then depth, then name). Enter
 with no result: the geocoder (`offGeoUrl`, `offGeoQuery`, `offGeoSlot`:
@@ -171,11 +180,16 @@ Picking (`rdPickRes`) sends `ROADS_ASK`, draws the outline in `offDraw`
 (the hook: after the place outline, `ovStrokeSegs`, the same colour and
 width) and does not move the map; the outline goes with another pick, the
 field emptied, the card's close button, Download, or the panel closed.
-A result that is a region shows its state under its name ("Ready"); a
+The picked card is scrolled into view whole (`scrollIntoView` at the pick
+and at ROADS_ASK's answer, with `scroll-margin: 8px` on `.ov-pick`: a
+phone's panel is a few rows high, and a button flush with its edge reads
+as cut). A suggestion ("At this map view") for a region the receiver has,
+in any state, is left out (rule P13); a typed result shows it with its
+state under its name ("Ready"); a
 picked ready region says "Up to date" unless the server's `Last-Modified`
 is more than a day after its `osm_date` ("Newer data of <date>" +
-Update). Download lets the pick go: the region's row is the one place
-that shows the download (with Cancel). Rows show the `name`; Delete's
+Update). Download lets the pick go and empties the field: the region's
+row is the one place that shows the download (with Cancel). Rows show the `name`; Delete's
 question names it. With no `get` the part is today's (rule P17). Nothing
 is stored (no localStorage).
 
@@ -183,17 +197,35 @@ is stored (no localStorage).
 own timer: `us_socket_timeout(.., ROADS_UPLOAD_IDLE_S + 4)` on every
 piece but the last, once after the handler returns (uWS arms its own 10 s
 then), and after each resume (`resume()` sets 10 s); a paused socket has
-none. The +4: the timer counts in 4 s steps, so the end comes 120 - 124 s
+none. The +4: the timer counts in 4 s steps, so the end comes 120 - 125 s
 after the last byte (measured 121.5 s). The same helper is applied to
 `/maptiles_upload` (three lines). An upload ended by the client's side
 (gone or the timer) sets `cut` once in the next broadcast. The page tries
 again by itself from the start 2 s and 5 s after a failed request
-("Trying again" on the row, beforeunload holds meanwhile), counting a 503
-answer to a retry as a failure too (the receiver may still hold the broken
-try's place); then "Upload stopped after X of Y MB" (the receiver's last
+("Trying again" on the row, beforeunload holds meanwhile). A 409 / 503
+answer while the receiver's state shows the same id uploading is not a
+try: asked again every 3 s for at most 15 s (rule P21) - also on the
+first request, because Chrome repeats a POST by itself at once when a
+kept connection breaks, and that repeat meets the broken one. A `cut` for
+its own id while its request is still open ends that request (a link
+silent both ways leaves the browser waiting for minutes; the receiver's
+timer has ended it): a failed try. Then "Upload stopped after X of Y MB" (the receiver's last
 `cut` for the id) or "Upload stopped - the receiver was not reached", with
 Try again (the same File, no picker). A file that can no longer be read:
 "The file changed - choose it again."
+
+**A new try takes a stalled upload's place** (rule S34, `upload_begin`).
+An upload of the id that is uploading, whose upload got no byte for
+`ROADS_UPLOAD_STALE_S` (5) s - nothing waiting for the drive, not all of
+it there - is taken: the old one is marked `replaced` (no `cut` for it,
+also when its abort handler fires later), its writer thread stopped, its
+request answered 409 "Replaced by a new try" with the connection closed
+(`Reply::close`); `g_up` is the new one at once under the store's mutex,
+so the old thread's end touches neither the row nor the slot, and the new
+thread waits for the old one to end (it removes the same `<id>.upload`)
+before it creates the file. Before those 5 s: 409 "is being added
+already"; another id: 503, as before. The room check runs without the old
+one's bytes; a refusal there puts it back.
 
 ## 4. Measurements and tests
 
