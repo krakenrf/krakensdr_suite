@@ -62,7 +62,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   its edge. Max 4000 records (`MAX_RECORDS`; since W19 2026-12-21 the
   newest - a full map drops its oldest; before, the older half was thinned).
   `drop_before(t)` takes the records older than t out exactly (each lobe
-  subtracted from the grids, a rebuild after every 2000 removals): the
+  subtracted from the grids' fixed-point sums; a rebuild only every
+  100 000 removals - until fix round 1 float sums, every 2000): the
   sliding window, *bearing-history.md* "The heat map up to the playhead: the
   sliding window"
 - SLIDING WINDOWS (the user's request 2026-10-21: "the heatmap moves
@@ -78,13 +79,19 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   coordinates don't change), the column / row bands coming in get every
   record (`add_rect`); bit-identical to a window built there (scratch
   t_scroll.cpp, 22 shifts incl. >= n). The coarse window follows the VEHICLE
-  (`follow_coarse`, before each record is added: centred on it, the LAST
-  confident estimate - `pull_` - kept within KEEP_EST 0.7 of the half-width,
-  at most FOLLOW_STEP 2 cells a record or 1.5x what the vehicle moved -
-  never lags it); the fine window follows the ESTIMATE (scrolls; rebuilt
-  only when its size must change > 1.6x or it jumps >= half its width).
-  Past REANCHOR_M 100 km from the frame's origin a window gets a new frame
-  there (the same place on the map). Away from the origin the frame's north
+  (`follow_coarse`, before each record is added: centred on it, a
+  confident estimate - `pull_`, the records' now: since 2026-12-21 none
+  from records gone, see below - kept within KEEP_EST 0.7 of the
+  half-width, at most FOLLOW_STEP 2 cells a record or 1.5x what the vehicle
+  moved - never lags it); the fine window follows the ESTIMATE (scrolls;
+  rebuilt when another size of its ladder is nearer, or it jumps >= half
+  its width). A window past ANCHOR_SWITCH_DEG 0.55 deg (latitude or
+  longitude) from its frame's origin gets a new frame there (the same place
+  on the map). (Before 2026-12-21: the frame's origin where the map began,
+  a new one 100 km away (REANCHOR_M); the last confident estimate kept
+  even after its records left; the fine size 250 m .. 1/3 range, rebuilt
+  past 1.6x.)
+  Away from the origin the frame's north
   isn't true north (meridian convergence: -0.32 deg 47 km east at 37 S):
   `Grid::north_deg()` -> the grid message's `rot`, the ellipse's `ang` is
   turned to true north. Cost: each scroll = the band's cells x all records
@@ -95,6 +102,26 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   simulator (tools/rdf_sim.cpp, 40 x 5 / 15 min) gives the same errors and
   95 % hits as before (36 / 40, 40 / 40); the user's logs the same
   estimates (0-57 m apart)
+- One lattice for every map (2026-12-21, W19): the frames' origins are the
+  whole degrees nearest (`anchor_of`), each window whole cells from its
+  origin (`Solver::make_grid`), the fine one in the coarse one's frame at a
+  size of a fixed ladder (250 m x sqrt(2)^k, at most a third of the range;
+  a new size when want = 4 x r95 is 1.2x off - 2^0.25 is half-way), and
+  the window keeps only the estimate of the records now. So a map built
+  afresh over the records of the sliding window (the Timeline's heat map
+  up to the playhead) holds the same cells with the same sums as the live
+  one and gives the same estimate - before, its lattice began where the
+  map began and estimates of the same records were 150 - 350 m apart in
+  the drive journey. Scratch lp_cmp.cpp (live vs afresh every 50 records,
+  2000 records of a 20 m/s drive, window 3 min): before 34 of 40 more than
+  5 m apart (median 574 m, worst 17 km - the windows apart once the
+  vehicle had left the transmitter); after 0 of 40 (all 0.0 m); a fixed
+  station 0 of 30 both. The drive journey (t_livepast, 20 captures, 3
+  VFOs, window 3 min, the past clicked at each capture): the 17 + 18
+  captures (two runs) with the same records 0.0 - 0.3 m apart (before up
+  to 342 m); a record more or less: up to 452 m (half r95). Left: two maps can still differ near a frame's
+  switch (within 0.05 deg of the half-way) or with want within 1 % of a
+  ladder's half-way.
 - Engine thread (rdf_mapper): owns the solvers; every pass drops the records
   older than `RDF_WINDOW_MIN:` (1-1440 min, default 180, persisted, status
   `window_min`) from every map; a VFO retuned by more than 10 kHz keeps its

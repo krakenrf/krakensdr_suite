@@ -463,14 +463,19 @@ bool Gate::poll(int64_t t_ms, Record* out) {
 
 // ---------------------------------------------------------------- grid
 
-Grid::Grid(const Options& o, double lat0, double lon0, double half_m, int n)
-    : o_(o), lat0_(lat0), lon0_(lon0), half_(half_m), cell_(2 * half_m / n), n_(n),
+Grid::Grid(const Options& o, double lat0, double lon0, double half_m, int n, double cx_m, double cy_m)
+    : o_(o), lat0_(lat0), lon0_(lon0), half_(half_m), cell_(2 * half_m / n), cx_(cx_m), cy_(cy_m), n_(n),
       k_(static_cast<int>(o.offsets_deg.size())) {
     if (k_ == 0) {
         o_.offsets_deg = {0};
         k_ = 1;
     }
-    L_.assign(static_cast<size_t>(k_) * n_ * n_, 0.f);
+    L_.assign(static_cast<size_t>(k_) * n_ * n_, 0);
+    // offsets a whole number of bins apart, ascending (the default: 2 deg = 4 bins): add_rect's shared fraction
+    const double st = k_ > 1 ? (o_.offsets_deg[1] - o_.offsets_deg[0]) / BIN_DEG : 0;
+    step_ = k_ > 1 && st >= 1 && st <= BINS / 2 && std::abs(st - std::round(st)) < 1e-9 ? static_cast<int>(std::lround(st)) : 0;
+    for (int k = 2; k < k_ && step_; k++)
+        if (std::abs((o_.offsets_deg[k] - o_.offsets_deg[k - 1]) / BIN_DEG - step_) > 1e-9) step_ = 0;
     e_.resize(static_cast<size_t>(n_) * n_);
     nn_.resize(e_.size());
     place();
@@ -485,36 +490,45 @@ Grid::Grid(const Options& o, double lat0, double lon0, double half_m, int n)
 }
 
 void Grid::clear() {
-    std::fill(L_.begin(), L_.end(), 0.f);
+    std::fill(L_.begin(), L_.end(), 0);
     records_ = 0;
+    ver_++;
 }
 
 void Grid::place() {
+    // (from the cell's whole-cell index in the frame: a cell has the same coordinates in every window that holds it -
+    // a record's values going out after a scroll are those that went in)
+    const double ci = std::round(cx_ / cell_) - n_ / 2.0 + 0.5, cj = std::round(cy_ / cell_) - n_ / 2.0 + 0.5;
     for (int j = 0; j < n_; j++)
         for (int i = 0; i < n_; i++) {
-            e_[j * n_ + i] = static_cast<float>(cx_ - half_ + (i + 0.5) * cell_);
-            nn_[j * n_ + i] = static_cast<float>(cy_ - half_ + (j + 0.5) * cell_);
+            e_[j * n_ + i] = static_cast<float>((ci + i) * cell_);
+            nn_[j * n_ + i] = static_cast<float>((cj + j) * cell_);
         }
 }
 
 void Grid::add(const Record& r) {
     add_rect(r, 0, n_, 0, n_);
     records_++;
+    ver_++;
 }
 
 void Grid::sub(const Record& r) {
     add_rect(r, 0, n_, 0, n_, -1);
     records_--;
+    ver_++;
 }
 
-void Grid::add_rect(const Record& r, int i0, int i1, int j0, int j1, float sign) {
+void Grid::add_rect(const Record& r, int i0, int i1, int j0, int j1, int sign) {
     if (i0 >= i1 || j0 >= j1) return;
-    // log-likelihood ratio per bin against a uniform bearing
-    std::array<float, BINS + 1> ell;
+    const int K = k_, S = step_;
+    // log-likelihood ratio per bin against a uniform bearing, in the sums' units (x L_SCALE: a power of 2, exact);
+    // past BINS it wraps around, as far as the planes' shift reads (S > 0)
+    const int span = S > 0 ? (K - 1) * S : 0;
+    std::vector<float> ell(BINS + 1 + span);
     for (int k = 0; k < BINS; k++)
-        ell[k] = static_cast<float>(o_.alpha * std::log((1 - o_.eps) * r.p[k] * BINS + o_.eps));
-    ell[BINS] = ell[0];
-    const float near_v = static_cast<float>(sign * o_.alpha * o_.near_value);
+        ell[k] = static_cast<float>(o_.alpha * std::log((1 - o_.eps) * r.p[k] * BINS + o_.eps)) * L_SCALE;
+    for (int q = BINS; q <= BINS + span; q++) ell[q] = ell[q - BINS];
+    const int32_t near_v = sign * static_cast<int32_t>(std::lrint(o_.alpha * o_.near_value * L_SCALE));
     // the record in the grid's metric frame; true north there is rotated
     // from grid north by gamma (meridian convergence of the projection)
     double er, nr;
@@ -524,48 +538,65 @@ void Grid::add_rect(const Record& r, int i0, int i1, int j0, int j1, float sign)
     const double gamma = bearing_deg(r.lat, r.lon, la2, lo2);   // true bearing of grid north
     const float near2 = static_cast<float>(std::pow(std::max(o_.near_m, 1.5 * cell_), 2));
     const size_t cells = static_cast<size_t>(n_) * n_;
-    std::vector<float> xoff(k_);
-    for (int k = 0; k < k_; k++) xoff[k] = static_cast<float>((gamma - o_.offsets_deg[k]) / BIN_DEG);
+    std::vector<float> xoff(K);
+    for (int k = 0; k < K; k++) xoff[k] = static_cast<float>((gamma - o_.offsets_deg[k]) / BIN_DEG);
     const float fer = static_cast<float>(er), fnr = static_cast<float>(nr);
     constexpr float INV_BIN = static_cast<float>(BINS / (2 * PI));
+    const bool interp = o_.interpolate;
+    const float* el = ell.data();
     for (int j = j0; j < j1; j++)
         for (size_t c = static_cast<size_t>(j) * n_ + i0, ce = static_cast<size_t>(j) * n_ + i1; c < ce; c++) {
             const float dx = e_[c] - fer, dy = nn_[c] - fnr;
-            float* lp = &L_[c];
+            int32_t* lp = &L_[c];
             if (dx * dx + dy * dy < near2) {
-                for (int k = 0; k < k_; k++) lp[k * cells] += near_v;
+                for (int k = 0; k < K; k++) lp[k * cells] += near_v;
                 continue;
             }
-            // grid bearing (rad -> bins) + per offset: the lobe at (bearing - offset)
+            // grid bearing (rad -> bins) + per offset: the lobe at (bearing - offset), rounded to the sums' units
+            // (the same units in as out)
             const float xb = std::atan2(dx, dy) * INV_BIN;
-            for (int k = 0; k < k_; k++) {
-                float x = xb + xoff[k];
+            if (S > 0) {
+                // offsets S bins apart: plane k reads S * (K - 1 - k) bins past the last one, at the same fraction
+                float x = xb + xoff[K - 1];
                 x -= BINS * std::floor(x / BINS);
                 int i = static_cast<int>(x);
-                if (i >= BINS) i -= BINS;
-                float v;
-                if (o_.interpolate) {
-                    const float f = x - i;
-                    v = ell[i] + f * (ell[i + 1] - ell[i]);
+                i -= i >= BINS ? BINS : 0;
+                if (interp) {
+                    const float f = x - static_cast<float>(i);
+                    for (int k = 0, q = i + span; k < K; k++, q -= S) lp[k * cells] += sign * static_cast<int32_t>(std::lrint(el[q] + f * (el[q + 1] - el[q])));
                 } else {
-                    int jj = static_cast<int>(x + 0.5f);
-                    v = ell[jj >= BINS ? jj - BINS : jj];
+                    const int jj = static_cast<int>(x + 0.5f);   // (BINS: bin 0, as ell[BINS] is)
+                    for (int k = 0, q = jj + span; k < K; k++, q -= S) lp[k * cells] += sign * static_cast<int32_t>(std::lrint(el[q]));
                 }
-                lp[k * cells] += sign * v;
+            } else {
+                for (int k = 0; k < K; k++) {
+                    float x = xb + xoff[k];
+                    x -= BINS * std::floor(x / BINS);
+                    int i = static_cast<int>(x);
+                    i -= i >= BINS ? BINS : 0;
+                    if (interp) {
+                        const float f = x - static_cast<float>(i);
+                        lp[k * cells] += sign * static_cast<int32_t>(std::lrint(el[i] + f * (el[i + 1] - el[i])));
+                    } else {
+                        const int jj = static_cast<int>(x + 0.5f);
+                        lp[k * cells] += sign * static_cast<int32_t>(std::lrint(el[jj >= BINS ? jj - BINS : jj]));
+                    }
+                }
             }
         }
 }
 
 void Grid::scroll(int di, int dj, const std::vector<Record>& recs, size_t count) {
     if (!di && !dj) return;
+    ver_++;
     const size_t cells = static_cast<size_t>(n_) * n_;
     // the kept cells move by (-di, -dj); the rest is cleared for the new records' sums
-    if (std::abs(di) >= n_ || std::abs(dj) >= n_) std::fill(L_.begin(), L_.end(), 0.f);
+    if (std::abs(di) >= n_ || std::abs(dj) >= n_) std::fill(L_.begin(), L_.end(), 0);
     else {
-        std::vector<float> plane(cells);
+        std::vector<int32_t> plane(cells);
         for (int k = 0; k < k_; k++) {
-            float* L = &L_[k * cells];
-            std::fill(plane.begin(), plane.end(), 0.f);
+            int32_t* L = &L_[k * cells];
+            std::fill(plane.begin(), plane.end(), 0);
             for (int j = std::max(0, -dj); j < std::min(n_, n_ - dj); j++) {
                 const int i0 = std::max(0, -di), i1 = std::min(n_, n_ - di);
                 std::copy(L + static_cast<size_t>(j + dj) * n_ + i0 + di, L + static_cast<size_t>(j + dj) * n_ + i1 + di,
@@ -610,24 +641,33 @@ void Grid::marginal(std::vector<float>* m) const {
     if (!o_.marginalize_offsets) {
         // the single best offset (the plane with the highest cell)
         int best = 0;
-        float bv = -1e30f;
+        int32_t bv = INT32_MIN;
         for (int k = 0; k < k_; k++) {
-            const float v = *std::max_element(L_.begin() + k * cells, L_.begin() + (k + 1) * cells);
+            const int32_t v = *std::max_element(L_.begin() + k * cells, L_.begin() + (k + 1) * cells);
             if (v > bv) { bv = v; best = k; }
         }
-        std::copy(L_.begin() + best * cells, L_.begin() + (best + 1) * cells, m->begin());
+        for (size_t c = 0; c < cells; c++) (*m)[c] = static_cast<float>(L_[best * cells + c] * L_INV);
         return;
     }
     for (size_t c = 0; c < cells; c++) {
         double mx = -1e300;
-        for (int k = 0; k < k_; k++) mx = std::max(mx, L_[k * cells + c] + lprior_[k]);
+        for (int k = 0; k < k_; k++) mx = std::max(mx, L_[k * cells + c] * L_INV + lprior_[k]);
         double s = 0;
-        for (int k = 0; k < k_; k++) s += std::exp(L_[k * cells + c] + lprior_[k] - mx);
+        for (int k = 0; k < k_; k++) s += std::exp(L_[k * cells + c] * L_INV + lprior_[k] - mx);
         (*m)[c] = static_cast<float>(mx + std::log(s));
     }
 }
 
 Estimate Grid::estimate() const {
+    // (the solver asks twice for one state: the fine grid's decision, then the estimate)
+    if (est_ver_ != ver_) {
+        est_ = compute_estimate();
+        est_ver_ = ver_;
+    }
+    return est_;
+}
+
+Estimate Grid::compute_estimate() const {
     Estimate e;
     e.records = records_;
     if (records_ == 0) return e;
@@ -726,7 +766,7 @@ Estimate Grid::estimate() const {
         std::vector<double> lp(k_);
         for (int k = 0; k < k_; k++) {
             double s2 = 0;
-            for (size_t c = 0; c < cells; c++) s2 += std::exp(s * (L_[k * cells + c] - Mmax));
+            for (size_t c = 0; c < cells; c++) s2 += std::exp(s * (L_[k * cells + c] * L_INV - Mmax));
             lp[k] = (o_.marginalize_offsets ? lprior_[k] : 0.0) + std::log(std::max(s2, 1e-300));
         }
         const double mx = *std::max_element(lp.begin(), lp.end());
@@ -765,7 +805,20 @@ std::vector<uint8_t> Grid::raster(double nats_range) const {
 
 namespace {
 constexpr int FINE_N = 128;
-constexpr double REANCHOR_M = 100000;   // a window this far from its frame's origin: a new frame there
+// frames' origins: the whole degrees of latitude and longitude nearest - every map's cells on the same lattice; a
+// window farther than ANCHOR_SWITCH_DEG (latitude or longitude) from its frame's origin: a new frame (0.05 deg past
+// the half-way: no new frame to and fro along a line between two)
+constexpr double ANCHOR_SWITCH_DEG = 0.55;
+// the fine grid's half-widths: FINE_MIN_M * sqrt(2)^k (at most a third of the coarse half-width)
+constexpr double FINE_MIN_M = 250;
+constexpr double FINE_SWITCH = 1.2;     // (half-way between two sizes: 2^0.25 = 1.189)
+void anchor_of(double lat, double lon, double* lat0, double* lon0) {
+    *lat0 = std::clamp(std::floor(lat + 0.5), -89.0, 89.0);
+    double l = std::floor(lon + 0.5);
+    if (l >= 180) l -= 360;
+    *lon0 = l;
+}
+double dlon_deg(double a, double b) { return std::fmod(a - b + 540.0, 360.0) - 180.0; }
 constexpr double KEEP_EST = 0.7;        // a confident estimate stays within this much of the coarse half-width
 constexpr int FOLLOW_STEP = 2;          // the coarse window moves at most this many cells a record (or 1.5x the vehicle)
 }
@@ -782,8 +835,22 @@ void Solver::reset() {
     version_++;
 }
 
+std::unique_ptr<Grid> Solver::make_grid(double lat, double lon, double half_m, int n, const Grid* frame) const {
+    double la0, lo0;
+    if (frame) {
+        la0 = frame->lat0();
+        lo0 = frame->lon0();
+    } else {
+        anchor_of(lat, lon, &la0, &lo0);
+    }
+    double e, nn;
+    to_enu(la0, lo0, lat, lon, &e, &nn);
+    const double cell = 2 * half_m / n;
+    return std::make_unique<Grid>(o_, la0, lo0, half_m, n, std::round(e / cell) * cell, std::round(nn / cell) * cell);
+}
+
 void Solver::rebuild_coarse(double lat, double lon) {
-    coarse_ = std::make_unique<Grid>(o_, lat, lon, half_km_ * 1000, n_);
+    coarse_ = make_grid(lat, lon, half_km_ * 1000, n_);
     for (const auto& r : recs_) coarse_->add(r);
 }
 
@@ -796,9 +863,10 @@ void Solver::refresh_estimate() {
             est_ = f;
         }
     }
-    // the coarse window keeps the last confident estimate in it (follow_coarse)
-    if (est_.valid && est_.mode_mass > 0.5 && !est_.at_edge) {
-        pull_valid_ = true;
+    // the coarse window keeps a confident estimate in it (follow_coarse) - the records' now only, none from records
+    // gone (a map built afresh over the same records sits where this one does)
+    pull_valid_ = est_.valid && est_.mode_mass > 0.5 && !est_.at_edge;
+    if (pull_valid_) {
         pull_lat_ = est_.lat;
         pull_lon_ = est_.lon;
     }
@@ -812,7 +880,7 @@ void Solver::refresh_estimate() {
 // FOLLOW_STEP cells a record, or 1.5x what the vehicle moved - so it never
 // lags the vehicle, and anything else (a new estimate) is followed over a
 // few records. `count` = the records already in it. Whole cells; past
-// REANCHOR_M from its frame's origin a new frame where the window is
+// ANCHOR_SWITCH_DEG from its frame's origin a new frame where the window is
 void Solver::follow_coarse(const Record& r, size_t count, bool limit) {
     Grid& g = *coarse_;
     double tx, ty;
@@ -835,10 +903,10 @@ void Solver::follow_coarse(const Record& r, size_t count, bool limit) {
         dj = std::clamp(dj, -step, step);
     }
     const double ncx = g.cx_m() + di * g.cell_m(), ncy = g.cy_m() + dj * g.cell_m();
-    if (std::hypot(ncx, ncy) > REANCHOR_M) {
-        double la, lo;
-        from_enu(g.lat0(), g.lon0(), ncx, ncy, &la, &lo);
-        coarse_ = std::make_unique<Grid>(o_, la, lo, half_km_ * 1000, n_);
+    double la, lo;
+    from_enu(g.lat0(), g.lon0(), ncx, ncy, &la, &lo);
+    if (std::abs(la - g.lat0()) > ANCHOR_SWITCH_DEG || std::abs(dlon_deg(lo, g.lon0())) > ANCHOR_SWITCH_DEG) {
+        coarse_ = make_grid(la, lo, half_km_ * 1000, n_);
         for (size_t q = 0; q < count; q++) coarse_->add(recs_[q]);
         return;
     }
@@ -853,11 +921,14 @@ void Solver::update_fine(bool force) {
         fine_.reset();
         return;
     }
-    const double want = std::clamp(4 * c.r95_m, 250.0, ch / 3);
-    bool rebuild = force || !fine_;
+    const double want = std::clamp(4 * c.r95_m, FINE_MIN_M, ch / 3);
+    // (the coarse grid in a new frame: the fine one follows it there)
+    bool rebuild = force || !fine_ || fine_->lat0() != coarse_->lat0() || fine_->lon0() != coarse_->lon0();
     if (fine_) {
+        // a size on the ladder: a new one when another is nearer want (and want 1 % past the half-way: not to and
+        // fro on noise) - the size then is what a map built afresh over these records has
         const double ratio = want / fine_->half_m();
-        if (ratio > 1.6 || ratio < 1 / 1.6) rebuild = true;
+        if (ratio > FINE_SWITCH || ratio < 1 / FINE_SWITCH) rebuild = true;
     }
     if (!rebuild) {
         // the window follows the estimate by whole cells (a jump of half the grid or more: rebuilt there)
@@ -866,13 +937,15 @@ void Solver::update_fine(bool force) {
         const int di = static_cast<int>(std::lround((ex - fine_->cx_m()) / fine_->cell_m()));
         const int dj = static_cast<int>(std::lround((ey - fine_->cy_m()) / fine_->cell_m()));
         if (!di && !dj) return;
-        const double ncx = fine_->cx_m() + di * fine_->cell_m(), ncy = fine_->cy_m() + dj * fine_->cell_m();
-        if (std::abs(di) < FINE_N / 2 && std::abs(dj) < FINE_N / 2 && std::hypot(ncx, ncy) <= REANCHOR_M) {
+        if (std::abs(di) < FINE_N / 2 && std::abs(dj) < FINE_N / 2) {
             fine_->scroll(di, dj, recs_, recs_.size());
             return;
         }
     }
-    fine_ = std::make_unique<Grid>(o_, c.lat, c.lon, want, FINE_N);
+    // the ladder's size nearest want (at most the cap)
+    const int k = static_cast<int>(std::round(2 * std::log2(want / FINE_MIN_M)));
+    const double half = std::min(std::ldexp(FINE_MIN_M * (k % 2 ? std::sqrt(2.0) : 1.0), k / 2), ch / 3);
+    fine_ = make_grid(c.lat, c.lon, half, FINE_N, coarse_.get());
     for (const auto& r : recs_) fine_->add(r);
 }
 
@@ -881,7 +954,7 @@ void Solver::add(const Record& r) {
         // full: the oldest out (the newest MAX_RECORDS kept - the same rule for a replay from any start)
         std::vector<Record> out(recs_.begin(), recs_.begin() + static_cast<std::ptrdiff_t>(recs_.size() - MAX_RECORDS + 1));
         recs_.erase(recs_.begin(), recs_.begin() + static_cast<std::ptrdiff_t>(out.size()));
-        drop(out);
+        take_out(out);   // (the fine grid and the estimate follow with r)
     }
     recs_.push_back(r);
     if (!coarse_) {
@@ -915,29 +988,37 @@ bool Solver::drop_before(int64_t t_ms) {
     return true;
 }
 
-void Solver::drop(const std::vector<Record>& out) {
+// out: just taken from recs_ - out of the grids (subtracted; every REBUILD_SUBS removals built again from the
+// records). true: rebuilt (the fine grid then too)
+bool Solver::take_out(const std::vector<Record>& out) {
     if (recs_.empty()) {
         coarse_.reset();
         fine_.reset();
         est_ = {};
         pull_valid_ = false;
         subs_ = 0;
-        return;
+        return false;
     }
     subs_ += out.size();
-    if (subs_ >= MAX_RECORDS / 2) {
+    if (subs_ >= REBUILD_SUBS) {
         subs_ = 0;
         double la, lo;
         coarse_->centre(&la, &lo);
         rebuild_coarse(la, lo);
-        update_fine(true);
-    } else {
-        for (const auto& r : out) {
-            if (coarse_) coarse_->sub(r);
-            if (fine_) fine_->sub(r);
-        }
-        update_fine(false);
+        fine_.reset();
+        return true;
     }
+    for (const auto& r : out) {
+        if (coarse_) coarse_->sub(r);
+        if (fine_) fine_->sub(r);
+    }
+    return false;
+}
+
+void Solver::drop(const std::vector<Record>& out) {
+    const bool rebuilt = take_out(out);
+    if (recs_.empty()) return;
+    update_fine(rebuilt);
     refresh_estimate();
 }
 
