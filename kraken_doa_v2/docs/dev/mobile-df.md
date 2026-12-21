@@ -416,6 +416,83 @@ we don't need to gate anything".
     old Rows every row still on screen (`.ctrl-row` display beat
     `hidden`): the journeys now check what is seen.
 
+**On squelch open (2026-12-21, W22; `LOG_GATE_SQL`, rdf_mapper.cpp
+`SVfo::sql`).** Carl: "we should add an option for bursty signals such as
+allowing a recording data entry to trigger on a squelch open rising edge
+(and then every 1 second after that). Otherwise, we will miss short bursty
+signals with our 1s polling." An option, off by default.
+- **Setting:** `LOG_GATE_SQL:0|1` (persisted `log_gate_sql`, replayed to new
+  pages; anything else refused), status `brg_hist.gate.sql` (a new key - a
+  page shows the checkbox only with it), AI `get_bearings.heat_map.gate.sql`.
+- **What it does** - per VFO whose squelch is on (FFT or Digital; a VFO
+  without squelch: nothing changes). The sampler reads the VFO's
+  `squelch_open` every pass (10 Hz). A **burst's first frame** is the first
+  MUSIC frame published (its stamp) after a pass that saw the squelch
+  closed. It ends the open window (a row; a bearing of the map when it holds
+  a lobe, as after a signal pause) and opens the burst's own; that one is a
+  data point as soon as it holds the gate's min_frames frames (2; 1 for a
+  period under 0.5 s). The burst's frames from then up to its first frame +
+  the period (by distance: `SQL_HOLD_S` 1 s) go to no point - they stay in
+  the bearing history's frames - then the gate as always: by time a point
+  per period while the squelch stays open. With the option the VFO's gate
+  takes min_frames 1, so a burst with a single frame is still a point. When
+  the squelch closes: as before (the last window ends by its period / a
+  pause). So a burst shorter than the period gives exactly one point, a
+  longer one about 1 + floor(duration / period).
+- **By distance** (moving): the burst's point where it was heard, then the
+  distance gate (15-60 m) for the rest of it. Why: without the option the
+  frames of a burst shorter than the distance go into one window with the
+  next bursts' (one point per 15-60 m driven, from several places); with it
+  each burst is a bearing from its own place, and a long transmission is
+  still spaced by distance.
+- **Digital squelch:** open = the decoder's valid frames in the last 1.5 s
+  (`DIGITAL_SQUELCH_HOLD_MS`), so the edge is the decoder's first valid frame
+  after a 1.5 s silence; not tested with a decoder. FFT squelch with
+  beamforming: MUSIC runs, the published DoA holds while closed - the same
+  edges. Talkers (decoder IDs) are unchanged (their own gates).
+- **Points:** ordinary data points (`PT_POINT`, `PT_MAP` by the rules above):
+  the store, the exports, the replay and the heat map take them as any.
+- **Cost:** no MUSIC work; one atomic read per VFO per pass. In the test
+  scene (a 200 kHz WBFM VFO) the sampler takes a frame every 100 ms (its
+  10 Hz pass is the limit): a 200 ms burst gave 3-4 frames.
+- **Time:** a row's time is its frames' stamps - `FRAME_LAG_S` (0.3 s). A
+  burst's first frames are published 68-174 ms after the key-up, so its
+  point lies 126-232 ms before the edge (the lag fits a running signal; not
+  changed here). Without the option a burst's first row is the mean of its
+  first period: up to +280 ms after the edge for a 1.5 s burst.
+- **Page:** the checkbox "On squelch open" under "A data point every ..."
+  (title "Also a point as soon as a VFO's squelch opens: catches short
+  bursts"); the DF panel's line ends "+ on squelch open".
+- **Tests** (scratch `w22/`, TEST builds on 29600-29605: a fake heimdall
+  keying D0 (squelch on, az 60) - 10 x 200 ms and 10 x 500 ms every 3 s,
+  8 x 1500 ms every 4 s, 3 x 2500 ms every 5 s, 8 x 200 ms every 0.6 s; a
+  static station (by time, 1 s); rows from a LOG_START CSV session):
+  | bursts | 5215e29b rows / burst | off | on |
+  |---|---|---|---|
+  | 200 ms every 3 s | 1 (4 frames) | 1 | 1 (2 frames) |
+  | 500 ms every 3 s | 1 (7 frames) | 1 | 1 (2 frames) |
+  | 1500 ms | 2 | 2 | 2 |
+  | 2500 ms | 3 | 3 | 3 |
+  | 200 ms every 0.6 s | 4 for 8 bursts | 4 for 8 | 8 for 8 |
+  Every row a bearing of the map (heat-map records = rows: 49 / 49 / 53),
+  every bearing 300 (the array frame of az 60). On (3 runs, 39 bursts
+  each): every burst's first row's frames published 73-174 ms after its
+  key-up; 5215e29b (2 runs) and off: 169-269 ms for the 200 ms bursts
+  every 3 s, 330-577 ms for all others. Off against 5215e29b: the same rows
+  per burst, every field but the time, the frame counts and the spectrum
+  equal, times within 71-133 ms (2 runs; 5215e29b against itself: 113
+  ms) - two live runs are never byte-identical (frame timing). The
+  journeys t_rec2 52/52, t_scope 24/24 (one run 23/24: a timeline label
+  not drawn yet under load 18 - 24/24 again), t_bar 65/65, t_hm 5/5 on
+  5215e29b and on this build; t_sql (the checkbox by clicks at 1920 and
+  390 px, a reload, the new page on 5215e29b's receiver: no checkbox).
+  By distance (a fake gpsd: due north at 15 m/s, automatic gate ~52 m):
+  5215e29b 22 rows, 10 of them between bursts (one window over two or
+  three bursts), no row inside 27 of the 28 bursts under 1 s; on 50 rows,
+  every burst its point (2 frames, 132-232 ms before its key-up; 2 runs),
+  the 1500 / 2500 ms bursts one more for the rest (ended by the next
+  burst's edge, a bearing of the map).
+
 **Record gate: distance or time (2026-12-16; REPLACED on 2026-12-17 by
 *Data points* above - `RDF_GATE*`, `rdf.gate`, the DF panel's select line
 and the sidebar's Heat map group are gone; kept as the history of rounds 2

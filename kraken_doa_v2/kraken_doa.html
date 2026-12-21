@@ -4819,6 +4819,10 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                   <input type="number" id="dr-gv" min="0" max="1000" step="1" style="width:66px" aria-label="Every" onkeydown="if(event.key==='Enter')this.blur()" onchange="drSetGateVal(this)">
                   <span class="u" id="dr-gu">m</span>
                 </div>
+                <!-- + a point when a VFO's squelch opens (LOG_GATE_SQL, brg_hist.gate.sql; a receiver without it: hidden) -->
+                <div class="ctrl-row" id="dr-gsql-row" hidden>
+                  <label title="Also a point as soon as a VFO's squelch opens: catches short bursts"><input type="checkbox" id="dr-gsql" onchange="drSetGateSql(this)"> On squelch open</label>
+                </div>
               </div>
               <div class="dr-note" id="dr-gnote" hidden></div>
               <div class="ctrl-row" id="dr-int-row">
@@ -23785,6 +23789,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const v = time ? String(+(+s).toFixed(1)) : m > 0 ? String(m) : '';
       if (f.value !== v) f.value = v;
     }
+    const sq = $id('dr-gsql');
+    if ($id('dr-gsql-row')) $id('dr-gsql-row').hidden = typeof g.sql !== 'boolean';
+    if (sq) { const v = !!drPendVal('LOG_GATE_SQL', !!g.sql); if (sq.checked !== v) sq.checked = v; }
     if (note) {
       const t = g.why === 'fixed' ? 'Fixed station (static location or typed heading): by time only' :
                 g.why === 'no_position' ? 'No position: by time until there is one' : '';
@@ -23797,6 +23804,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!g || g.why) { drGateRender(true); return; }   // (fixed / no position: disabled - the stored mode stays)
     if (v === 'distance' || v === 'time') { send('LOG_GATE:' + v); drPendSet('LOG_GATE', v); drGateRender(true); }
   }
+  function drSetGateSql(cb) { send('LOG_GATE_SQL:' + (cb.checked ? 1 : 0)); drPendSet('LOG_GATE_SQL', cb.checked); }
   function drSetGateVal(f) {
     const g = bhStatus && bhStatus.gate;
     if (!g) return;
@@ -26759,7 +26767,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function rdfGateText(g) {
     if (!g) return null;
     const why = g.why === 'fixed' ? ' (a fixed station)' : g.why === 'no_position' ? ' (no position)' : '';
-    return g.eff === 'time' ? `A data point every ${+(+g.s).toFixed(1)} s${why}` : g.m > 0 ? `A data point every ${g.m} m driven` : 'A data point every 15-60 m driven (automatic)';
+    const sq = g.sql ? ' + on squelch open' : '';
+    return (g.eff === 'time' ? `A data point every ${+(+g.s).toFixed(1)} s${why}` : g.m > 0 ? `A data point every ${g.m} m driven` : 'A data point every 15-60 m driven (automatic)') + sq;
   }
   function rdfGateLine() {
     const box = $id('map-df-gl'), b = $id('map-df-gline');
@@ -26773,6 +26782,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const tip = 'The heat map\'s bearings are the DoA recording\'s data points: one per stretch - ' +
       (g.eff === 'time' ? 'every ' + (+(+g.s).toFixed(1)) + ' s' + (g.why === 'fixed' ? ' (a static location or a typed heading: always by time)' : g.why === 'no_position' ? ' (no position: by time)' : '')
                         : (g.m > 0 ? 'every ' + g.m + ' m driven' : 'every 15-60 m driven, from the distance to the estimate (about 52 m before there is one)')) +
+      (g.sql ? ', and one as a VFO\'s squelch opens' : '') +
       '. The replay of the recording gives the same heat map. Click: the Recording settings (Timeline)';
     if ('tip' in b.dataset) { if (b.dataset.tip !== tip) b.dataset.tip = tip; if (b.title) b.title = ''; }
     else if (b.title !== tip) b.title = tip;

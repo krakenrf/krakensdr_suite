@@ -63,7 +63,9 @@
 // (half-width of the coarse grid, default 10). The gate's settings are the
 // DoA recording's: LOG_GATE:distance|time (default distance), LOG_GATE_M:
 // 0|5-1000 (the distance; 0 = automatic 15-60 m, the default), LOG_INTERVAL:
-// 0.1-3600 (the period, default 1 s; min_frames 1 below 0.5 s). A change of
+// 0.1-3600 (the period, default 1 s; min_frames 1 below 0.5 s), LOG_GATE_SQL:0|1
+// (default 0: with 1 a VFO whose squelch is on also makes a point as soon as a
+// burst's first frames are in, then by its gate - SVfo::sql). A change of
 // the gate starts every open window over (the records taken stay). RDF_RESET:<vfo|-1>[:<talker>] (clears those
 // maps; their open windows start over without the frames from before it),
 // GET_RDF (the next grid push carries every VFO / talker).
@@ -166,8 +168,10 @@ void set_enabled(bool on);
 bool set_gate_mode(const std::string& mode);
 bool set_gate_m(double m);
 bool set_gate_s(double s);
+// LOG_GATE_SQL:0|1 - also a point when a VFO's squelch opens (rdf_mapper.cpp SVfo::sql)
+void set_gate_sql(bool on);
 // {"mode":"distance"|"time","m":<0 = automatic|m>,"s":<period>,"eff":<the mode
-// in use>,"why":"fixed"|"no_position"|null} - mode / m / s the stored settings;
+// in use>,"why":"fixed"|"no_position"|null,"sql":<LOG_GATE_SQL>} - mode / m / s / sql the stored settings;
 // eff is time whatever mode says while the station's heading is fixed (a static
 // location, a typed GPS heading) or it has no position (why). The brg_hist status
 std::string gate_json();

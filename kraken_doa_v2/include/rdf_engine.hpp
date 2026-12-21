@@ -201,6 +201,11 @@ public:
     // (else it is dropped; keep: never a bearing of the map); time mode:
     // frames up to its last one are late after it
     bool flush(Record* out);
+    // keep: the open window ends now - a record when it holds min_frames frames,
+    // a bearing of the map when `map` and it is a lobe window with min_frames in
+    // its lobe; time mode: frames up to its last one are late after it (the JS
+    // port's end(map); rdf_mapper: a squelch edge's point)
+    bool end(Record* out, bool map);
     // the open window is dropped (its frames go nowhere); a new configuration
     // starts with the next frame
     void reset();
@@ -228,7 +233,6 @@ private:
     bool add_time_keep(int64_t t_ms, double lat, double lon, const Lobe* p, float conf, double est_range_m, Record* out,
                        const double* aux);
     bool close_time(Record* out);
-    bool end(Record* out, bool map);
     void emit(Record* out);
     void take(int64_t t_ms, double lat, double lon, const Lobe* p, float conf, const double* aux, bool offsets);
     double gate_for(double est_range_m) const;
