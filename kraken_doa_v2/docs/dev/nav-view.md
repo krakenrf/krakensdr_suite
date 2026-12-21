@@ -3,8 +3,12 @@
 Drive mode's map as a car navigator shows it: **North up** (the map as it
 always was), **Heading up** (turned so that the vehicle's heading points up
 the screen) and **Tilted** (heading up, the ground seen from behind and
-above, the vehicle low on the screen). One round button on the map steps
-through them. The rules are *navigation.md* section 13 (V1 - V23); this
+above, the vehicle low on the screen). Since round 2 (2026-12-21) turn and
+tilt are two choices with a round button each - the compass (North up /
+Heading up) and the tilt button (Top down / Tilted) - so all four pairs
+exist, and a drag only turns Follow off: the view stays turned and tilted
+and the vehicle's arrow moves on over the map (see "Round 2: turn and tilt
+apart" below). The rules are *navigation.md* section 13 (V1 - V32); this
 file holds the design, the constants' reasons and the measurements. Page
 only: the `DRIVE VIEW` section of `kraken_doa.html`, after `DRIVE MODE`.
 
@@ -27,8 +31,11 @@ Part E leaves all of them as they are.
   vertical field of view of `getVerticalFieldOfView()` (36.87 degrees),
   one world pixel per screen pixel at the centre, the bearing clockwise
   from north, the pitch from straight down. The centre is placed so that
-  the vehicle stands at the anchor: the free part's horizontal middle,
-  `NAV_VIEW_ANCHOR` of the way down it (`dvProjAt`).
+  a ground point (`dvS.cam`) stands at the free part's horizontal middle,
+  `dvS.anc` of the way down it (`dvProjAt`): with Follow on that point is
+  the vehicle and `anc` is `NAV_VIEW_ANCHOR` (heading up) or 0.5 (north up
+  and tilted); with Follow off it is the ground at the free part's middle
+  (`anc` 0.5) and stands.
 - **The base map.** A vector base map turns and tilts by itself: each
   frame it gets the camera with `jumpTo({center, zoom, bearing, pitch})`
   (`dvMl`, called by `vecFrame` / `vtoFrame` and by each moving frame) at
@@ -61,16 +68,17 @@ Part E leaves all of them as they are.
   worst 0.004 px). During a gesture its moves use the camera of the
   gesture's start, so a finger held still stays still while the camera
   moves on, and a pinch's distance is measured in one frame. A drag turns
-  Follow off (`dvDragOff`), back to North up about the place in the free
-  part's middle; a zoom (+ / -, wheel, pinch, double-click: `mapZoomAt`)
-  zooms about the vehicle, the plane keeping the vehicle where it was on
-  it. (Chromium already gives `offsetX / offsetY` through a `matrix3d`
+  Follow off and moves the camera under the finger (`dvDragOff`); a zoom
+  (+ / -, wheel, pinch, double-click: `mapZoomAt` -> `dvZoomAt`) zooms
+  about the vehicle with Follow on, about the pointer with Follow off
+  (round 2). (Chromium already gives `offsetX / offsetY` through a `matrix3d`
   correctly - 0.004 px from the page's own, test 2; the page's are kept
   for the gesture's frozen camera and for browsers that don't.)
-- **Frames.** Between ticks only the camera moves: `dvFrame` steps the
-  camera (`dvStep`), sets the vector map's camera and the canvas's
-  matrix, and draws the sharp canvas again (text and line work). The
-  plane is drawn again only when the
+- **Frames.** Between ticks only the camera and the vehicle move: `dvFrame`
+  steps them (`dvStep`). When the camera moved (a tick, a drag, a zoom),
+  it sets the vector map's camera and the canvas's matrix and draws the
+  sharp canvas again (text and line work); when only the vehicle moved
+  (Follow off), only its arrow moves. The plane is drawn again only when the
   view leaves it (`dvCovered`), at a zoom, a resize, a view change - or
   when the page's data changes (its own `mapDraw`). Someone else moving
   the map (a fit, the replay's Follow) is caught at the start of the
@@ -83,10 +91,10 @@ Part E leaves all of them as they are.
   MapLibre's canvas keeps the device's ratio. A change of the device's
   ratio plans the plane again at the next `mapResize`. (Before round 2 the
   labels' canvas had at most ratio 2 and the plane the rest.)
-- **Leaving.** North up again (a press, Follow off, Whole route, leaving
-  drive mode): the context's own `fillText` and path methods back (the
-  own properties deleted), the listeners and the two extra elements
-  removed, the
+- **Leaving.** North up and top down again (the buttons, Whole route,
+  leaving drive mode; no longer Follow off): the context's own `fillText`
+  and path methods back (the own properties deleted), the listeners and
+  the two extra elements removed, the
   canvas's inline transform and size cleared, both vector maps back to
   bearing 0, pitch 0 and a pitch limit of 0, their camera keys cleared so
   their next frame sets the view as before; then `mapResize` as always.
@@ -270,21 +278,24 @@ Round 2: `DV_SHARP_MP` 0.75 (a 400 x 800 phone at ratio 3 fits whole),
 
 - **V1** drive mode only: `dvS` is null outside it; no listener, timer,
   transform or extra canvas then (test 3 checks the pane after leaving).
-- **V2** the button `#dv-view`: the free part's bottom left corner, 12 px
-  in (the other corners hold the offline notice / the strip, Navigate and
-  Voice); `--dv-b` in size. Its picture: North up - the needle alone;
-  Heading up - the needle on a dial with the heading's mark at its top;
-  Tilted - the same dial foreshortened. The needle's north half is
-  filled, the south half hollow; it points to north on the screen
-  (`rotate(-bearing)`).
-- **V3** `kraken_drive_view` = `{"nav": <view>, "free": <view>}`;
-  defaults Tilted / North up. A press steps the view shown and stores it
-  as the present situation's choice; a turned choice turns Follow on.
-- **V4** a turned view needs Follow and a position once (a gap in the
-  position keeps the view, standing).
-- **V5** the vehicle: `#dv-veh`, a 44 px arrow in the HUD at the anchor;
-  the map's mast and callsign (`mapRings`) and the heading tick
-  (`rdfDraw`) are not drawn while turned.
+- **V2** (V25 since round 2) the compass `#dv-view`: the free part's
+  bottom left corner, 12 px in (the other corners hold the offline
+  notice / the strip, Navigate and Voice); `--dv-b` in size; the tilt
+  button `#dv-tilt` 12 px right of it. The compass's picture: North up -
+  the needle alone; Heading up - the needle on a dial with the heading's
+  mark at its top (no longer foreshortened in Tilted: the tilt has its
+  own button). The needle's north half is filled, the south half hollow;
+  it points to north on the screen (`rotate(-bearing)`).
+- **V3** (V26 since round 2) `kraken_drive_view` =
+  `{"nav": {"up", "tilt"}, "free": {"up", "tilt"}}`; the older one word
+  per situation is read as its pair.
+- **V4** (V27 since round 2) a view on the camera needs a position once
+  (a gap in the position keeps the view, standing); Follow is no longer
+  needed.
+- **V5** the vehicle: `#dv-veh`, a 44 px arrow in the HUD - at the anchor
+  with Follow on, at its own place with Follow off (V28); the map's mast
+  and callsign (`mapRings`) and the heading tick (`rdfDraw`) are not
+  drawn while turned.
 - **V6** `nav.pos` while directions are on and `off_m` <= 40; else the
   station's position and heading as Follow uses them; no heading: the
   last one of this drive-mode session, none ever: north up. Going the
@@ -318,14 +329,15 @@ Round 2: `DV_SHARP_MP` 0.75 (a 400 x 800 phone at ratio 3 fits whole),
   Night changes the fade's colour; another base map gets the camera at
   its first frame; a lost vector map leaves the model's homography; the
   page hidden stops the frames (the next one goes on from the real
-  time); directions starting or ending set the situation's view.
+  time); directions starting or ending set the situation's pair.
 - **V17** MapLibre calls added: `jumpTo` with `bearing` / `pitch`,
   `setMaxPitch` (60 while Tilted, 0 on leaving), `getMaxPitch`,
   `getVerticalFieldOfView` and `project` (reading the camera),
   `setPixelRatio` / `resize` at the pane's size. The map stays
   non-interactive; the vendored file is unchanged.
 - **V23** a turned view that begins with directions on below zoom 15 is
-  set to 16 (`dvSync`); the user's zoom after that is kept.
+  set to 16 (`dvSync`); the user's zoom after that is kept. Since round 2
+  only with Follow on (choice (a) below).
 
 ## Hooks outside the section (each marked `DRIVE VIEW`)
 
@@ -335,8 +347,10 @@ pointermove, `mapResize`, `mapRings`, `mapDrawNow` (start, after
 `v2tLobeDraw`, `bhMapDraw`, `lrDraw` (the lobe's size: the window's, not
 the plane's), `vecFrame`, `vtoFrame`, `driveSync`, `driveFollowTick`,
 `driveEnter`, `driveLeave`; CSS beside the drive HUD's (and `.dv-in` kept
-by drive mode's rule that hides the pane's other children); the button
-and the arrow in the HUD's markup; the `compass` and `dial` pictograms.
+by drive mode's rule that hides the pane's other children); the two
+buttons and the arrow in the HUD's markup; the `compass`, `dial` and
+`tilt` pictograms; since round 2 also `navPopAct`'s Whole route (one call,
+`dvWhole()`).
 
 ## Tests (2026-12-20, `tmp/nav/e/t`, commit 0aa95584)
 
@@ -400,6 +414,156 @@ load of 40 - 60), so it says nothing here either way.
 | t8 (10 min) | the replayed drive for 600 s, the heap after a collection every 30 s | 2 / 2; the floor 21.3 - 26.7 MB from the second minute on, 24.3 MB at the end | - |
 | j_sharp | from a fresh profile by presses: the search, the pin's Directions, Drive, then stills along a short drive in Tilted / North up / Heading up (the view button), Day and Night, the vector set, picture tiles, no base map, the fixture's lobes at the vehicle; 400 x 800 ratio 3 and 1400 x 900 | 34 / 34 each; the route's edge in each turned view within 1.5 px of the same moment's North up | - (the stills looked at) |
 
+## Round 2: turn and tilt apart (rules V24 - V31; 2026-12-21)
+
+The user, after trying part E: a drag snapped the tilted map back to top
+down; it should only turn Follow off, with a separate button for the tilt.
+Rule V32 (sharp line work at any tilt) is built apart, in the drawing code.
+
+### Design as built
+
+- **State.** `dvS.up` ('north' / 'heading') and `dvS.tilt` (bool) are the
+  pair shown; `dvS.view` is derived from them ('north', 'heading', 'tilt',
+  'ntilt' for north up + tilted) for the tests' sake. `dvS.ch` holds the
+  two situations' pairs as stored, `dvS.whole` Whole route's look,
+  `dvS.fol` Follow as last seen by `dvSync`. North up + Top down is the
+  untouched map (`dvOff`); the three other pairs run on the camera
+  (`dvOn`), with pitch 0 or `NAV_VIEW_PITCH_DEG`.
+- **The vehicle and the camera are apart.** `dvS.veh` `{x, y, b, lat}` is
+  the vehicle as rule V7 eases it (`dvTick` takes each tick, `dvVehStep`
+  moves it on between ticks: dead reckoning, easing, the bearing's turn).
+  `dvS.cam` `{x, y, b}` is the ground point the camera places at
+  `dvS.anc` of the way down the free part. With Follow on and `lock` set,
+  `dvCamStep` puts `cam` on `veh` (the bearing `veh.b` in Heading up, 0
+  in North up), the way back eased out by `coff` over `NAV_VIEW_EASE_MS`
+  and the bearing turned at `cbr` (rule V7's rate). With Follow off
+  `dvCamStep` does nothing: the camera stands.
+- **Follow off** (`dvFree`, from `dvSync` when `driveFollow.on` turns
+  false): `cam` becomes the ground point at the free part's middle with
+  `anc` 0.5, the bearing kept, so the picture does not move; the buttons
+  and + / - then work about that point.
+- **Follow on** (`dvFollowGo`): the picture as it is is first re-anchored
+  (its ground point at the new anchor, so nothing jumps), then the camera
+  goes to the vehicle: at once over `DV_JUMP_M` away, with reduced motion,
+  or when the pair changes at the same moment; else eased (`coff`, `cbr`).
+  The anchor: `NAV_VIEW_ANCHOR` in Heading up, 0.5 in North up + Tilted
+  (rule V31).
+- **The drag** (`dvDragOff`, from the map's own pan branch): at its first
+  move with Follow on the camera of the press is put back (the press's
+  frozen gesture camera) and Follow is turned off. Its ground point is the
+  press point's on the press camera - pressed above the faded far end
+  (`dvSkyY`), as if pressed at the fade's lower edge, keeping the offset.
+  Each move then translates `cam` by the difference between that ground
+  point and the one under the finger now: a translation of the camera
+  centre is exact for every screen point, so the ground point stays under
+  the finger up to the browser's integer mouse coordinates.
+- **Zooms** (`dvZoomAt`): with Follow on about the vehicle (the plane
+  keeps `cam` where it was). With Follow off: a pinch about the ground
+  point under the two fingers' middle at the pinch's start, kept under the
+  fingers' middle as it moves (Chromium sends one finger's move at a time,
+  so the middle of the moment alternates by a few px: measuring it per
+  event drifted 2 px over a pinch); the wheel and a double-click about the
+  pointer's ground point (`dvS.zq`, matched by its plane offsets); + / -
+  about the free part's middle (`cam` itself).
+- **The arrow** (`dvVeh`): `#dv-veh` at `dvGS(P, veh)` by an inline
+  `translate() rotate()`, its turn the heading as the screen sees it (a
+  1e-7 Mercator step along `veh.b` projected), hidden (`hidden`
+  attribute) when its place is outside the free part or behind the
+  camera. Written only when its key changes (`dvS.vk`).
+- **Frames.** `dvFrame`: the plane drawn again only when the camera left
+  it (`dvCovered`); the camera moved - `dvApply`; only the vehicle moved -
+  `dvVeh` alone (no plane, no MapLibre camera). The frame loop runs while
+  `dvStep` says something moves.
+- **The buttons** (`dvPress` the compass, `dvTiltPress` the tilt;
+  both `dvChoose`): the new pair is stored as the present situation's
+  (rule V30, with Follow on or off), Whole route's look ends, `dvSync`
+  shows it. `dvSet` keeps the ground point at the free part's middle
+  where it was (the untouched map's point from `dvFlatG` when coming from
+  North up + Top down), then with Follow on sends the camera to the
+  vehicle at once.
+- **The stored value** (`kraken_drive_view`): `dvChoices` reads
+  `{"nav": {"up", "tilt"}, "free": {...}}`; a situation's old word
+  ('north', 'heading', 'tilt' / 'tilted') is read as its pair (`DV_OLD`);
+  anything else, or a broken value, is that situation's default
+  (`DV_DEF`). A press writes the new form for both situations.
+
+### Choices the contract left open (accepted 2026-12-21)
+
+- **(a)** Rule V23's street zoom applies only with Follow on (a view on the
+  camera beginning with directions and Follow on: directions starting,
+  drive mode entered with them, Follow on again, a press from the
+  untouched map). With Follow off the user's zoom is never changed.
+- **(b)** A press during Whole route's look stores the pair it produces
+  (the look's north up + top down changed by that button), and the look
+  ends.
+- **(c)** With no position yet, a pair on the camera shows standing about
+  the free part's middle; at the first fix with Follow on the camera goes
+  to the vehicle at once.
+- **(d)** The arrow points straight up only with Follow on, locked, in
+  Heading up (no way back or turn under way); otherwise it is turned to
+  the projected heading (North up + Tilted, Follow off, the camera
+  turning).
+- **(e)** Directions starting while Follow is off turn Follow on (rule
+  V26's "as today"): `dvSync` calls `driveFollowSet(true)` and returns;
+  the page's own sync comes back with the situation's pair.
+
+### Hooks outside the section (round 2)
+
+`mapZoomAt`'s call of `dvZoomAt` (its comment), the comment of `mapInit`'s
+pan line, `driveFollowTick` (the transmitter fit only with Follow on, in
+`dvFollowTick`), `navPopAct`'s Whole route (`dvWhole()`), the tilt
+button's CSS and markup, the `tilt` pictogram.
+
+### Round 2's tests (2026-12-21, `tmp/nav/i1`, page as of commit 71c60667)
+
+Headless Chromium with a software GPU on the development machine (shared
+with other jobs: load average 30 - 35 on 16 cores during the runs), real
+input (`Input.dispatchMouseEvent` / `dispatchTouchEvent`). n1, n2, n4, n9
+and the older suites t1 - t8: the TEST receiver (46ae1524) with a fake
+heimdall, the Auckland vector fixture and a static station; n3, n12,
+old_rx and the c3 journeys: a TEST receiver built from a1df3be5 (the same
+receiver code: 46ae1524 changed only *navigation.md*) with fresh settings,
+the stand-in gpsd and New Zealand's road file, the receiver's own
+directions. Each new
+test was seen failing with a mutant of the page (`t/mut.py`, `i_*`).
+
+| Test | What | Result | Mutant that made it fail |
+|---|---|---|---|
+| n1_drag | real mouse and touch drags, 12 bearings x Top down / Tilted x 4 sizes x 20 presses: the press's ground point at the release (MapLibre's `project()` and the camera model); Follow off, bearing / tilt / zoom / stored value unchanged | 16 / 16, 1,920 drags (233 pressed or ended above the fade); worst 0.83 px below the fade, 1.14 px for the fade's clause (both at 360 x 640, touch; 0.0000 px at the other sizes) | no clamp at the fade (2 of 4 at N=1); a drag back to the untouched map (the test stops: no camera) |
+| n2_zoom | wheel, double-click, pinch (two real fingers), + / - with Follow off and on | 23 / 23; every case 0.0000 px | zooms about the free middle (4 failures, up to 634 px); a pinch about its middle of the moment (2.06 px) |
+| n3_vehicle | a replayed drive (12 m/s, 40 s) with Follow off, every frame: the arrow vs `project()` of the vehicle, its turn, hidden outside the free part, the camera standing, no plane drawn by the frame loop, no frame while standing | 11 / 11 at 400 x 800, 800 x 400, 1400 x 900; worst 0.007 px, 0.005 degrees; 2,410 frames, 348 with the arrow hidden (400 x 800) | never hidden (645 wrong frames); not turned (78 degrees); the plane drawn every frame (2,396); frames while standing (362 in 6 s) |
+| n4_states | Follow on from near (eased) and far (at once); the buttons with Follow off in every pair (the free middle's ground point kept, stored, bearing the heading of now); V31; the vehicle driven out, Follow from there; directions starting with Follow off; Whole route; directions ending; the stored value (old words, new form, garbage); reduced motion | 52 / 52; Follow on from 36 m eased over 6 frames (450 ms), from 717 m at once (1 frame); each button from each pair 0.0000 px, the bearing the heading of that moment; north up + tilted 0.0000 px from the middle | not stored with Follow off (8); never at once (3); directions leave Follow off (1); Whole route stored (2); north up + tilted at the heading-up anchor (5) |
+| n9_buttons | the layout at 8 sizes, Day and Night, navigating or not, both pairs; tooltips, `aria-label`s, keyboard, contrast lit / unlit, the needle from pixels in four pairs, the attribution, no new words, the palette check | 189 / 189 | the tilt button 4 px from the compass (3) |
+| n12_journey | from nothing (fresh profile): the search's pin, Directions, Drive; heading up and tilted behind the vehicle; a drag; the tilt button; the compass; Follow (the stored pair); the compass and the tilt button again; the vehicle driven out, Follow from there; Stop, a drag, Pick on the map (Follow on) - 400 x 800 touch, 1400 x 900 mouse, stills of every step | 15 / 15 at both | the drag back to the untouched map; directions leaving Follow off |
+| old_rx | the page on a receiver built from a1df3be5: directions, both buttons, a drag, Follow, Whole route | 9 / 9, no page error | - |
+
+The older suites, adapted (what changed and why): t1 measures Follow off
+too (the anchor 0.5, every bearing, north up + tilted); t3 compares North
+up + Top down with the build before (46ae1524, not part E's own older
+page) and adds a drag with Follow off; t6 presses the two buttons and
+reads the new labels and stored form, and a drag keeps the tilt; t9 became
+n9 (fourteen targets, the dial no longer foreshortened); c3's k1 presses
+the tilt button then the compass for its three looks; k3 presses the tilt
+button and the compass for North up while back. t2, t5, t7, t8 unchanged.
+Their results on the new page: t1 25 / 25 (worst 0.0003 px, Follow on
+and off); t2 14 / 14; t3 90 checks, 1 and 3 failed in two runs - only the
+picture-tile scenes' screenshots (`pic_s2` at 400 x 800 and 800 x 400:
+the anti-aliasing of a few names, up to 1,628 px; one other scene by
+1 px), and the build before compared with itself fails the same two
+`pic_s2` scenes by the same pixel counts: the scene is not repeatable, the
+other 87 checks (North up + Top down with Follow on and off, after leaving
+each pair, the vector map's camera, styles, listeners) pass; t5
+19 / 19; t6 45 / 45; t7 11 checks, 1 failed in each of two runs, each a
+check the build before also failed on this machine under the same load
+(the swing check with frames 333 ms apart; one frame at 44.8 m/s - the
+build before's first run 50.7 m/s), passed by the build before in a third;
+t8 32 / 32 (its first run 4 failed, the worst frame times, as did the
+build before's run beside it); c3 k1 50 / 50 at 400 x 800 and 47 / 47 at
+800 x 400; k3 not clean in three runs (4, 6 and 2 failures, none the same
+twice: the bearing while turning at the moment of a still, the receiver's
+U-turn card and its sentence late) - the build before failed the first of
+them in the same conditions.
+
 ## Not verified
 
 - A real phone (the frame times are headless Chromium with a software
@@ -421,3 +585,9 @@ load of 40 - 60), so it says nothing here either way.
 - The overlap exceptions were looked at as stills (the heat map under the
   route); `lrDraw`'s and `rgDraw`'s pictures over line work were not
   shown in a test scene.
+- Round 2: a real phone's touch (the drags and pinches are Chromium's
+  emulated touch events); a pinch or a drag while the vehicle and the
+  camera move with Follow on (the drag puts the press's camera back
+  first; tested only with the vehicle standing, n1); k3 (going the wrong
+  way) clean on this machine - see the tests above; Follow on again while
+  a V7 corner turn is under way (eased by `cbr`, not measured apart).
