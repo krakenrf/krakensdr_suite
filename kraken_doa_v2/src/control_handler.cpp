@@ -45,6 +45,7 @@
 #include "updater.hpp"
 #include "antenna_bias.hpp"
 #include "edu_cal.hpp"
+#include "edu_stats_service.hpp"
 #include "submit.hpp"
 #include "offline_maps.hpp"
 #include "cert_status.hpp"
@@ -342,6 +343,8 @@ static bool is_query_command(string_view msg) {
            msg.starts_with("LOG_LIST") ||      // recordings listing query
            msg.starts_with("LOG_DELETE:") ||   // delete acks via its own list broadcast
            msg.starts_with("AI_") ||           // AI assistant: results come as ai_event / ai_state
+           msg.starts_with("EDU_STATS:") ||    // Educational: {"edu_stats"} broadcasts
+           msg.starts_with("EDU_OFFSET:") ||   // Educational: {"edu_offset"} broadcasts (not saved)
            msg.starts_with("PLUGIN") ||        // plugins: own broadcasts
            // bearing history: a deletion / an export answer with {"brg_hist":...};
            // BRG_HIST_SEL: (a command of the first bearing-history pages) is ignored
@@ -2886,6 +2889,10 @@ void ControlHandler::handle_message_impl(string_view message) {
             edu_offset_command("off");
             broadcast(edu_offset_message());
         }
+    }
+    else if (edustats::is_command(message)) {
+        // Educational mode's receiver statistics, for the next 10 s (edu_stats_service.hpp)
+        try { edustats::handle_command(message); } catch (const std::invalid_argument& e) { throw CommandRejected(e.what()); }
     }
     else if (message.starts_with("EDU_SMOOTH:")) {
         // Educational mode's ULA spatial smoothing (subarray size L, 0 = off; persisted, replayed):

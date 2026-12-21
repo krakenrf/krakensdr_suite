@@ -253,7 +253,7 @@ APP_SRCS = \
 	$(SRCDIR)/power.cpp \
 	$(SRCDIR)/updater.cpp \
 	$(SRCDIR)/antenna_bias.cpp \
-	$(SRCDIR)/edu_cal.cpp \
+	$(SRCDIR)/edu_cal.cpp $(SRCDIR)/edu_stats_service.cpp \
 	$(SRCDIR)/sweep.cpp \
 	$(SRCDIR)/cert_status.cpp \
 	$(SRCDIR)/sigclass_service.cpp

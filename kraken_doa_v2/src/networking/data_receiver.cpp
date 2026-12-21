@@ -11,6 +11,7 @@
 #include "playback.hpp"
 #include "recorder.hpp"
 #include "ai_capture.hpp"
+#include "edu_stats_service.hpp"
 #include "sweep.hpp"
 #include "utils/thread_pool.hpp"
 #include "utils/parse_num.hpp"
@@ -580,6 +581,10 @@ void DataReceiver::data_receiver_thread() {
 
                 // 🤖 the AI assistant's IQ capture (capture_iq): the wanted
                 // channels' bytes, copied for its worker (ai_capture.hpp)
+                // Educational mode's receiver statistics: a block a second while a page asks
+                edustats::on_packet(buffer.data() + offset + header_size, std::min<uint32_t>(channels, MAX_CHANNELS), samples,
+                                    noise_source != 0, is_retuning);
+
                 if (aicap::active()) {
                     float rf[MAX_CHANNELS], rg[MAX_CHANNELS];
                     for (uint32_t ch = 0; ch < channels && ch < MAX_CHANNELS; ch++) {

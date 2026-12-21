@@ -289,6 +289,59 @@ UCA accuracy table; `MUSICProcessor::eduParametricLocked`; trailer flags
   smoothing L = 3 or 4 100 %. Cost per frame: ESPRIT 11 µs, Root-MUSIC
   31 µs (x86; Pi estimate under 0.2 ms)
 
+**C. The raw-sample statistics** (`edu_stats.{hpp,cpp}` from the numerics
+worker - conventions, lag sign, significance in its header;
+`edu_stats_service.{hpp,cpp}`; the Receivers card):
+- `EDU_STATS:1`: a page wants them for 10 s (the card open, the page
+  visible: renewed every 4 s, at once on opening); `EDU_STATS:0` accepted
+  as a no-op (another page may still want them). Neither saved nor echoed.
+  While wanted and Educational mode is on, the ingest thread copies one
+  non-retuning 8091 block a second (its first 65536 sets: on this rig
+  16384) for a worker thread, which runs `edu_stats::compute` (Lmax 1024,
+  ACF 32 lags, a 64-sample window centred on the block's middle) and sends
+  `{"edu_stats":{n, channels, noise, significance, ms, center, ch:[{hist_i,
+  hist_q, i:{mean,std,skew,kurt}, q:{...}, clip, acf, xcorr, lag, peak,
+  phase, window, window_start}]}}` to every page (~60 KB). Nothing is
+  kept; a playback's samples count too
+- The card: Histograms (a panel per channel: I bars, Q line, the Gaussian
+  of the same mean and spread, σ), Autocorrelation (|ρ(k)|, the 3/√N
+  line), Cross-correlation with CH0 (|c(l)| zoomed to the peaks, >= ±32
+  lags, the 1/√N chance line), a table (lag, |c|, phase, σ I / Q, skew,
+  kurtosis, clipped share). These are the letter's steps 2, 3 and 5:
+  lag, phase and gain estimated from the samples without applying anything
+  - heimdall's Measure (check_calibration) only reports a drift verdict,
+  and its stored measurement is phase-only
+- The sample alignment now places row i at -lag (a channel L samples
+  behind sits L to the left), so one column is one instant of the signal;
+  the squares are coloured by the raw I values (a diverging blue / amber
+  ramp, ±2.5 σ), sample 0 outlined. The colours match down a column only
+  once the lags AND the phases are calibrated (I of a channel at phase φ
+  correlates with CH0's by cos φ) - the lesson the letter's steps 6 / 7 make
+- Correct gains (part E) takes its gains from heimdall's live
+  `channel_measured` (FFT graphs on), else from these statistics on the
+  noise source (rms ratio against CH0). heimdall's `channel_measured`,
+  `measurement.channels` and `channel_comp` are CORRECTIONS (phase =
+  -arg, amp_db = -20 log10 gain: `correlation.cpp`); the lab table shows
+  the channel's own phase and gain (negated), and no dB from the
+  phase-only stored measurement. (The first build used heimdall's amp_db
+  as the gain: Correct gains would have doubled the errors - found by the
+  gains test before it shipped)
+- Tests: `em/t_c.py` (rig, FAKE_LAG 0,40,-25,90,10, 17 checks):
+  statistics arrive with the card open; antennas: |kurtosis| < 0.06,
+  nothing clipped; noise source: the statistics' lags 40 / -25 / 90 / 10
+  equal heimdall's `channel_lag` to 0.001, |c| 0.99, the windows at the
+  lags, their I matching CH0's by cos(phase) before phase calibration and
+  r > 0.9 after Sync + Calibrate phase; statistics lags 0.01 after Sync;
+  closing the card stops them after the request runs out, opening brings
+  them at once; Coherent mode none; a bad value rejected; phone layout.
+  `em/t_g.py` (rig with per-device noise-source gains 0 / +3 / -2 / +1 /
+  -4 dB - FAKE_NS_GAIN_DB, added to the scratch fake librtlsdr; 12 checks):
+  σ ratios +2.94 / -2.07 / +0.95 / -3.97 dB; R's diagonal spread 6.9 dB
+  uncorrected, 0.02 dB with Correct gains; after Calibrate phase the lab
+  table reads CH1 -137.5° (heimdall's correction +137.5°) with no dB
+- Cost: the worker measured 7.8 ms per 5 x 65536 block on x86 (Pi 4
+  estimate 30-55 ms, i.e. 3-5 % of a core at 1/s, only while a card is open)
+
 ## Sizes (Carl, 2026-12-19: "The lower graphs are too small. I think we should be able to adjust the size of the DoA graph, and increase the font sizes. The DoA graph could be much smaller by default")
 
 Then: "Now the DoA graph is too small. It could probably be placed side by

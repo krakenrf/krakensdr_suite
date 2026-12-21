@@ -10,6 +10,7 @@
 #include "scanner_manager.hpp"
 #include "continuous_scanner.hpp"
 #include "sf_scanner.hpp"
+#include "edu_stats_service.hpp"
 #include "trunk_follow.hpp"
 #include "networking/websocket_server.hpp"
 #include "networking/data_receiver.hpp"
@@ -539,6 +540,7 @@ int main(int argc, char* argv[]) {
     // (The saved-frequency scan the same - its thread only: the tuning it
     // left isn't saved, the settings file keeps the user's)
     sfscan::shutdown();
+    edustats::stop();    // Educational statistics' worker (broadcasts)
     trunk::save_now();   // the systems file's last unsaved change (trunk following)
     continuous_scanner.stop();
 

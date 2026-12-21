@@ -2383,6 +2383,11 @@ body.edu-on .doa-display .edu {display:block}
 .edu-rx.closed .edu-rx-b {display:none}
 .edu-rx.closed .edu-rx-chev {transform:rotate(-90deg)}
 canvas.edu-al {display:block;width:100%;height:150px}
+.edu-st-row {display:flex;gap:8px;flex-wrap:wrap}
+.edu-st-c {flex:1 1 280px;min-width:0}
+canvas.edu-hist {display:block;width:100%;height:130px}
+canvas.edu-acf, canvas.edu-xc {display:block;width:100%;height:170px}
+.edu-st-tab {max-width:720px}
 .edu-tab {width:100%;border-collapse:collapse;font-size:13px;margin:4px 0;font-variant-numeric:tabular-nums}
 .edu-tab th {color:var(--t4);font-weight:normal;text-align:right;padding:1px 4px;white-space:nowrap}
 .edu-tab td {color:var(--t1);text-align:right;padding:1px 4px;white-space:nowrap}
@@ -3748,7 +3753,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <button class="btn sm" id="edv-zero" onclick="eduOffZero()">Zero</button>
         </div>
         <div class="ctrl-row">
-          <label for="edv-gain">Correct gains<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Divides out each channel's gain from heimdall's last measurement.</span></span></label>
+          <label for="edv-gain">Correct gains<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Divides out each channel's gain, from heimdall's live measurement or the raw samples on the noise source (Receivers open).</span></span></label>
           <input type="checkbox" class="sw" id="edv-gain" onchange="eduOffSend()">
         </div>
         <div class="sb-note" id="edv-state"></div>
@@ -4993,8 +4998,17 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <span>Receivers</span><span class="edu-rx-sub" id="edu-rx-sub"></span><svg class="ic edu-rx-chev" aria-hidden="true"><use href="#i-chev-d"/></svg>
             </div>
             <div class="edu-rx-b" id="edu-rx-b">
-              <div class="edu-cap" title="Each square is one sample; a channel's row sits as far from CH0's as its lag">Sample alignment</div>
+              <div class="edu-cap" title="Each square is one sample, coloured by its raw I value: the colours match down a column once the samples and the phases are calibrated">Sample alignment</div>
               <canvas class="edu-al" id="edu-al"></canvas>
+              <div class="edu-cap" id="edu-st-cap" title="One block of the raw samples, once a second">Raw samples</div>
+              <div class="edu-st-row">
+                <div class="edu-st-c"><div class="edu-cap" title="Each channel's I (bars) and Q (line) bytes, with a Gaussian of the same mean and spread">Histograms</div><canvas class="edu-hist" id="edu-hist"></canvas></div>
+              </div>
+              <div class="edu-st-row">
+                <div class="edu-st-c"><div class="edu-cap" title="How alike each channel is to itself k samples later; white noise drops to ~0 at once">Autocorrelation</div><canvas class="edu-acf" id="edu-acf"></canvas></div>
+                <div class="edu-st-c"><div class="edu-cap" title="Each channel against CH0 over the lag; the peak's lag is the channel's sample offset">Cross-correlation with CH0</div><canvas class="edu-xc" id="edu-xc"></canvas></div>
+              </div>
+              <table class="edl-tab edu-st-tab" id="edu-st-tab"></table>
             </div>
           </div>
           <div id="doa-displays">
@@ -5901,7 +5915,8 @@ let eduCal = null;   // Calibration lab: the last {"edu_cal"} ({state, playback,
 let eduCalPending = '';
 let eduSmooth = 0;   // the receiver's EDU_SMOOTH: (subarray size, 0 = off)
 let eduOff = null;   // Virtual source: the receiver's {"edu_offset"} ({on, bearing, phase_deg, gain_db}); null: none yet   // the lab action sent, until its reply
-let eduAl = {t: [], d: [], at: 0};   // the alignment view: each channel's reported lag (t) and the drawn one (d)
+let eduAl = {t: [], d: [], at: 0};
+let eduSt = null, eduStAt = 0;   // the last {"edu_stats"} (raw-sample statistics) and when it came   // the alignment view: each channel's reported lag (t) and the drawn one (d)
 let eduPh = {};   // Educational: each VFO's channel phases over the last EDU_PH_SEC s ({id: [{t, ph, coh}]})
 // the polar plot's scale (per browser): 'lin' - each method from its own minimum (centre) to its peak
 // (rim), as Coherent mode draws MUSIC; 'db' - dB below each peak, down to the lowest level shown
@@ -13932,6 +13947,7 @@ function connect() {
           else if(msg.antenna_bias) { biasOnState(msg.antenna_bias); }
           else if(msg.edu_cal || msg.edu_cal_reply) { eduCalOn(msg); }   // CALIBRATION LAB
           else if(msg.edu_offset) { eduOff = msg.edu_offset; eduOffRender(); }   // VIRTUAL SOURCE
+          else if(msg.edu_stats) { eduSt = msg.edu_stats; eduStAt = Date.now(); eduStDraw(); eduAl.drawn = false; }
           else if(msg.decoder_secrets || msg.decoder_secrets_notice) { digSecretsOnState(msg); }   // decoder-secrets.md
           else if(msg.submit) { subOnState(msg.submit); }
           else if(msg.decimator_freq_offset) {
@@ -18749,9 +18765,11 @@ function eduCalRender() {
     const f = (v, d) => (typeof v === 'number' && isFinite(v)) ? v.toFixed(d) : null;
     let t = n && ok ? '<tr><th>CH</th><th title="Samples behind CH0">Lag</th><th title="Phase and gain against CH0, as measured">Measured</th><th title="The phase correction in use">Applied</th></tr>' : '';
     for (let i = 0; i < n && ok; i++) {
-      const m = live[i] || mm[i];
+      const m = live[i] || mm[i], gainKnown = !!live[i];   // (the stored measurement is phase-only)
       const lv = f(lag[i], 1), cls = ls[i] === 'converged' ? 'ok' : (ls[i] === 'servoing' || ls[i] === 'measuring') && lv !== null ? 'mv' : '';
-      const ms = m && f(m.phase_deg, 1) !== null ? f(m.phase_deg, 1) + '° ' + (m.amp_db >= 0 ? '+' : '') + f(m.amp_db, 1) + ' dB' : '-';
+      // (heimdall's channel_measured is the correction - phase and gain negated: shown as the channel's own)
+      const ms = m && f(m.phase_deg, 1) !== null ? f(m.phase_deg ? -m.phase_deg : 0, 1) + '°' +
+                 (gainKnown ? ' ' + (-m.amp_db >= 0 ? '+' : '') + f(m.amp_db ? -m.amp_db : 0, 1) + ' dB' : '') : '-';
       const ap = applied && comp[i] && f(comp[i].phase_deg, 1) !== null ? f(comp[i].phase_deg, 1) + '°' : '-';
       t += `<tr><td>CH${i}</td><td class="${cls}">${i === 0 ? 'ref' : lv === null ? '-' : lv}</td><td>${ms}</td><td>${ap}</td></tr>`;
     }
@@ -18762,6 +18780,7 @@ function eduRxToggle() {
   const el = $id('edu-rx');
   if (!el) return;
   el.classList.toggle('closed');
+  if (eduStWanted()) send('EDU_STATS:1');
   try { localStorage.setItem('kraken_edu_rx', el.classList.contains('closed') ? '0' : '1'); } catch (e) {}
 }
 // The reported lags (heimdall's 2 Hz status); the view moves to them smoothly (eduAlFrame)
@@ -18793,9 +18812,10 @@ function eduAlFrame(now) {
   }
   if (moving || !eduAl.drawn || eduAl.drawnAt !== eduAl.at) { eduAlDraw(); eduAl.drawn = true; eduAl.drawnAt = eduAl.at; }
 }
-// One row per channel: its samples as squares, the row offset by the channel's lag (samples behind CH0);
-// sample 0 of every row filled with the channel's colour - lined up when the lags are 0. Zooms out to
-// fit the largest lag (square numbers drawn while a square is >= 14 px)
+// One row per channel: its samples as squares, numbered from the block's middle; a channel L samples
+// behind CH0 sits L to the left, so the same signal stands in one column (the squares' colours: the
+// raw I values, from {"edu_stats"}) and the numbers line up when the lags are 0. Sample 0 outlined in
+// the channel's colour. Zooms out to fit the largest lag (numbers while a square is >= 14 px)
 function eduAlDraw() {
   const cv = $id('edu-al'), C = cv && eduCanvas(cv);
   if (!C) return;
@@ -18833,20 +18853,23 @@ function eduAlDraw() {
       continue;
     }
     ctx.save(); ctx.beginPath(); ctx.rect(L, y, pw, rh); ctx.clip();
+    const vals = eduAlValues(i);   // {s: first sample number, v: [-1..1]} or null
     if (ps >= 4) {
-      const first = Math.floor(k0 - d) - 1, last = Math.ceil(k0 + span - d) + 1;
+      const first = Math.floor(k0 + d) - 1, last = Math.ceil(k0 + span + d) + 1;
       for (let s1 = first; s1 <= last; s1++) {
-        const x = L + (s1 + d - k0) * ps;
-        ctx.fillStyle = s1 === 0 ? col : '#1b222c';
+        const x = L + (s1 - d - k0) * ps, j = vals ? s1 - vals.s : -1;
+        const has = vals && j >= 0 && j < vals.v.length;
+        ctx.fillStyle = has ? eduAlCol(vals.v[j]) : (!vals && s1 === 0) ? col : '#1b222c';
         ctx.fillRect(x + 1, y + 3, ps - 2, rh - 6);
+        if (s1 === 0 && vals) { ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.strokeRect(x + 1, y + 3, ps - 2, rh - 6); }
         if (ps >= 14) {
-          ctx.fillStyle = s1 === 0 ? '#05080c' : '#707883'; ctx.textAlign = 'center';
+          ctx.fillStyle = (!vals && s1 === 0) ? '#05080c' : has ? '#e6edf3' : '#707883'; ctx.textAlign = 'center';
           ctx.fillText(String(s1), x + ps / 2, y + rh / 2);
         }
       }
     } else {   // zoomed out: the row as a band, sample 0 as a mark
       ctx.fillStyle = '#1b222c'; ctx.fillRect(L, y + 3, pw, rh - 6);
-      const x = L + (d - k0) * ps;
+      const x = L + (-d - k0) * ps;
       ctx.fillStyle = col; ctx.fillRect(x - 1.5, y + 2, 3, rh - 4);
     }
     ctx.restore();
@@ -18861,6 +18884,154 @@ function eduAlDraw() {
 }
 requestAnimationFrame(eduAlFrame);
 try { if (localStorage.getItem('kraken_edu_rx') === '0') { const el = document.getElementById('edu-rx'); if (el) el.classList.add('closed'); } } catch (e) {}
+
+// RAW-SAMPLE STATISTICS ({"edu_stats"}, EDU_STATS:1 while the Receivers card is open; part C)
+// channel i's alignment values: its window's DC-removed I / (2.5 std), numbered from the block's middle
+function eduAlValues(i) {
+  const st = eduSt;
+  if (!st || Date.now() - eduStAt > 4000 || !st.ch[i] || !st.ch[i].window || !st.ch[i].window.length) return null;
+  const c = st.ch[i], sd = c.i && c.i.std > 0 ? c.i.std : 1;
+  return {s: c.window_start - st.center, v: c.window.map(v => Math.max(-1, Math.min(1, v / (2.5 * sd))))};
+}
+function eduAlCol(t) {   // a diverging ramp: blue below the mean, amber above
+  const a = Math.abs(t);
+  return t < 0 ? `hsl(210,65%,${Math.round(16 + 44 * a)}%)` : `hsl(32,80%,${Math.round(16 + 42 * a)}%)`;
+}
+function eduStWanted() {
+  const card = $id('edu-rx');
+  return document.body.classList.contains('mode-edu') && card && !card.classList.contains('closed') && !document.hidden;
+}
+setInterval(() => { if (eduStWanted() && typeof send === 'function') send('EDU_STATS:1'); }, 4000);
+function eduStGrid(ctx, L, T, pw, ph) {
+  ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, L + pw + 8, T + ph + 30);
+  ctx.strokeStyle = '#333b46'; ctx.lineWidth = 1; ctx.strokeRect(L + 0.5, T + 0.5, pw, ph);
+}
+function eduStDraw() {
+  const st = eduSt;
+  const cap = $id('edu-st-cap');
+  if (cap) {
+    const t = !st ? 'Raw samples: waiting' : `Raw samples · N = ${st.n} per channel · ` + (st.noise ? 'noise source' : 'antennas');
+    if (cap.textContent !== t) cap.textContent = t;
+  }
+  if (!st || !st.ch || !st.ch.length) return;
+  const M = st.ch.length, sig = st.significance || 0, colOf = i => i === 0 ? '#b5bfcb' : eduChCol(i);
+  // --- histograms: a panel per channel, the bytes within mean +- 4 std
+  const H = $id('edu-hist'), CH = H && eduCanvas(H);
+  if (CH) {
+    const {ctx, w, h} = CH;
+    ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, w, h);
+    const cols = Math.max(1, Math.min(M, Math.floor(w / 120))), rows = Math.ceil(M / cols);
+    const cw = w / cols, chh = h / rows;
+    ctx.font = EDU_FONT; ctx.textBaseline = 'top';
+    for (let i = 0; i < M; i++) {
+      const c = st.ch[i], x0 = (i % cols) * cw, y0 = Math.floor(i / cols) * chh;
+      const T = y0 + 16, B = y0 + chh - 4, Lx = x0 + 4, pw = cw - 8, ph = B - T;
+      const mu = c.i.mean, sd = Math.max(0.5, c.i.std || 0.5);
+      const lo = Math.max(0, Math.floor(mu - 4 * sd)), hi = Math.min(255, Math.ceil(mu + 4 * sd)), nb = hi - lo + 1;
+      let mx = 1;
+      for (let b = lo; b <= hi; b++) mx = Math.max(mx, c.hist_i[b], c.hist_q[b]);
+      const tot = c.hist_i.reduce((a, b) => a + b, 0) || 1, g = tot / (sd * Math.sqrt(2 * Math.PI));
+      mx = Math.max(mx, g);
+      ctx.fillStyle = colOf(i); ctx.globalAlpha = 0.55;
+      for (let b = lo; b <= hi; b++) {
+        const bh = ph * c.hist_i[b] / mx, bx = Lx + pw * (b - lo) / nb;
+        ctx.fillRect(bx, B - bh, Math.max(1, pw / nb - 0.5), bh);
+      }
+      ctx.globalAlpha = 1; ctx.strokeStyle = colOf(i); ctx.lineWidth = 1.2; ctx.beginPath();
+      for (let b = lo; b <= hi; b++) {
+        const xx = Lx + pw * (b - lo + 0.5) / nb, yy = B - ph * c.hist_q[b] / mx;
+        if (b === lo) ctx.moveTo(xx, yy); else ctx.lineTo(xx, yy);
+      }
+      ctx.stroke();
+      ctx.strokeStyle = '#e6edf3'; ctx.setLineDash([3, 3]); ctx.beginPath();   // the Gaussian
+      for (let k = 0; k <= 60; k++) {
+        const b = lo + (hi - lo + 1) * k / 60 - 0.5, yy = B - ph * g * Math.exp(-0.5 * ((b - mu) / sd) ** 2) / mx;
+        const xx = Lx + pw * (b - lo + 0.5) / nb;
+        if (k) ctx.lineTo(xx, yy); else ctx.moveTo(xx, yy);
+      }
+      ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = colOf(i); ctx.textAlign = 'left';
+      ctx.fillText(`CH${i}  σ ${c.i.std.toFixed(1)}`, x0 + 4, y0 + 2);
+    }
+  }
+  // --- autocorrelation
+  const A = $id('edu-acf'), CA = A && eduCanvas(A);
+  if (CA) {
+    const {ctx, w, h} = CA, L = 34, T = 8, B = 20, pw = w - L - 8, ph = h - T - B, K = st.acf_lags || 1;
+    eduStGrid(ctx, L, T, pw, ph);
+    ctx.font = EDU_FONT; ctx.fillStyle = '#707883'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    for (const v of [0, 0.5, 1]) { const y = T + ph * (1 - v); ctx.fillText(v.toFixed(1), L - 3, y); }
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    for (let k = 0; k <= K; k += Math.max(1, Math.round(K / 8))) ctx.fillText(String(k), L + pw * k / K, T + ph + 4);
+    const lim = 3 * sig;
+    if (lim > 0 && lim < 1) {
+      const y = T + ph * (1 - lim);
+      ctx.strokeStyle = '#707883'; ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(L + pw, y); ctx.stroke(); ctx.setLineDash([]);
+      ctx.textAlign = 'right'; ctx.textBaseline = 'bottom'; ctx.fillText('3/√N', L + pw - 2, y - 1);
+    }
+    for (let i = 0; i < M; i++) {
+      const a = st.ch[i].acf || [];
+      ctx.strokeStyle = colOf(i); ctx.lineWidth = 1.4; ctx.beginPath();
+      a.forEach((v, k) => { const xx = L + pw * k / K, yy = T + ph * (1 - Math.max(0, Math.min(1, v || 0))); if (k) ctx.lineTo(xx, yy); else ctx.moveTo(xx, yy); });
+      ctx.stroke();
+    }
+  }
+  // --- cross-correlation with CH0: zoomed to the peaks (at least +-32 lags)
+  const X = $id('edu-xc'), CX = X && eduCanvas(X);
+  if (CX) {
+    const {ctx, w, h} = CX, L = 34, T = 8, B = 20, pw = w - L - 8, ph = h - T - B, Lm = st.xcorr_lags || 1;
+    eduStGrid(ctx, L, T, pw, ph);
+    let span = 32;
+    for (let i = 1; i < M; i++) if (isFinite(st.ch[i].lag)) span = Math.max(span, Math.abs(st.ch[i].lag) * 1.3 + 8);
+    span = Math.min(Lm, Math.ceil(span));
+    let top = 4 * sig;
+    for (let i = 1; i < M; i++) if (isFinite(st.ch[i].peak)) top = Math.max(top, st.ch[i].peak);
+    top = Math.min(1, top * 1.1) || 1;
+    ctx.font = EDU_FONT; ctx.fillStyle = '#707883'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    for (const v of [0, top / 2, top]) ctx.fillText(v < 0.1 ? v.toFixed(3) : v.toFixed(2), L - 3, T + ph * (1 - v / top));
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    const step = [1, 2, 5, 10, 20, 50, 100, 200, 500].find(st2 => (2 * span / st2) <= pw / 36) || 1000;
+    ctx.strokeStyle = '#333b46';
+    for (let l = -Math.floor(span / step) * step; l <= span; l += step) {
+      const xx = L + pw * (l + span) / (2 * span);
+      ctx.beginPath(); ctx.moveTo(xx + 0.5, T); ctx.lineTo(xx + 0.5, T + ph); ctx.stroke();
+      ctx.fillText(String(l), xx, T + ph + 4);
+    }
+    if (sig > 0 && sig < top) {   // the chance level: |c| of two independent channels is ~1/sqrt(N) rms
+      const y = T + ph * (1 - sig / top);
+      ctx.strokeStyle = '#707883'; ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(L + pw, y); ctx.stroke(); ctx.setLineDash([]);
+      ctx.textAlign = 'right'; ctx.textBaseline = 'bottom'; ctx.fillStyle = '#707883'; ctx.fillText('1/√N', L + pw - 2, y - 1);
+    }
+    ctx.save(); ctx.beginPath(); ctx.rect(L, T, pw, ph); ctx.clip();
+    for (let i = 1; i < M; i++) {
+      const a = st.ch[i].xcorr || [];
+      ctx.strokeStyle = colOf(i); ctx.lineWidth = 1.3; ctx.beginPath();
+      let first = true;
+      for (let l = -span; l <= span; l++) {
+        const v = a[l + Lm];
+        if (v === undefined || v === null) continue;
+        const xx = L + pw * (l + span) / (2 * span), yy = T + ph * (1 - Math.min(1, v / top));
+        if (first) { ctx.moveTo(xx, yy); first = false; } else ctx.lineTo(xx, yy);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  // --- the table
+  const tab = $id('edu-st-tab');
+  if (tab) {
+    const f = (v, d) => (typeof v === 'number' && isFinite(v)) ? v.toFixed(d) : '-';
+    let t = '<tr><th>CH</th><th title="Samples behind CH0, from the cross-correlation peak">Lag</th><th title="The cross-correlation peak (1 = the same signal)">|c|</th>' +
+            '<th title="The peak\'s phase against CH0">Phase</th><th title="Standard deviation of I / Q (bytes)">σ I / Q</th>' +
+            '<th title="Skewness of I (0 for a Gaussian)">Skew</th><th title="Excess kurtosis of I (0 for a Gaussian)">Kurt</th><th title="Bytes at 0 or 255">Clip</th></tr>';
+    for (let i = 0; i < M; i++) {
+      const c = st.ch[i];
+      t += `<tr><td style="color:${colOf(i)}">CH${i}</td><td>${i ? f(c.lag, 2) : 'ref'}</td><td>${i ? f(c.peak, 3) : '-'}</td><td>${i ? f(c.phase, 1) + '°' : '-'}</td>` +
+           `<td>${f(c.i.std, 1)} / ${f(c.q.std, 1)}</td><td>${f(c.i.skew, 2)}</td><td>${f(c.i.kurt, 2)}</td><td>${f(100 * c.clip, 2)}%</td></tr>`;
+    }
+    if (tab.innerHTML !== t) tab.innerHTML = t;
+  }
+}
 
 // ============================================================================
 // VIRTUAL SOURCE (EDU_OFFSET:, {"edu_offset"}) - docs/dev/educational-doa.md part E. The receiver
@@ -18882,14 +19053,27 @@ function eduOffN() {
   const h = eduCal && eduCal.heimdall;
   return Math.max(2, Math.min(8, (h && +h.num_channels) || activeNumElements || 5));
 }
-// heimdall's measured gains (dB against CH0), or null without a measurement
+// each channel's gain against CH0 (dB) from heimdall's measurement, or null without one (heimdall
+// reports the correction: amp_db = -gain)
 function eduOffGains() {
   const h = eduCal && eduCal.state === 'ok' && eduCal.heimdall, mc = h && h.manual_calibration;
   const m = (h && Array.isArray(h.channel_measured) && h.channel_measured.length && h.channel_measured) ||
             (mc && mc.measurement && mc.measurement.available && mc.measurement.channels) || null;
-  if (!m || !m.length) return null;
-  const g = m.map(c => c && typeof c.amp_db === 'number' && isFinite(c.amp_db) ? c.amp_db : 0);
-  return g.every(v => v === 0) ? null : g;
+  if (m && m.length) {
+    const g = m.map(c => c && typeof c.amp_db === 'number' && isFinite(c.amp_db) && c.amp_db ? -c.amp_db : 0);
+    if (!g.every(v => v === 0)) { g.src = 'heimdall'; return g; }
+  }
+  // else the raw-sample statistics on the noise source (the Receivers card): each channel's rms against CH0
+  const st = eduSt;
+  if (st && st.noise && Date.now() - eduStAt < 10000 && st.ch.length > 1) {
+    const rms = st.ch.map(c => Math.hypot(c.i.std || 0, c.q.std || 0));
+    if (rms[0] > 0 && rms.every(r => r > 0)) {
+      const g = rms.map(r => Math.round(2000 * Math.log10(r / rms[0])) / 100);
+      g.src = 'samples';
+      return g;
+    }
+  }
+  return null;
 }
 function eduOffPhases() {
   const out = [];
@@ -18942,7 +19126,7 @@ function eduOffRender() {
   gs.checked = on && (o.gain_db || []).length > 0;
   gs.disabled = !g && !gs.checked;
   const row = gs.closest('.ctrl-row');
-  if (row) row.title = gs.disabled ? 'Measure in the Calibration lab first' : '';
+  if (row) row.title = gs.disabled ? 'Turn the noise source on with Receivers open' : '';
   const st = $id('edv-state');
   let t = 'Off';
   if (on) {
