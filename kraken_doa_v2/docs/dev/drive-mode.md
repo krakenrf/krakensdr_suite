@@ -133,24 +133,30 @@ VFO's lobe, heat map and estimate - not every VFO's.
   transmitter of the VFO shown is kept in view too: the map zooms **out**
   (to a whole zoom, the tiles sharp) until the estimate and its label are
   60 px inside the free part - never in. Panning by hand turns Follow off
-  (the map's own pan code calls `driveFollowSet(false)`); the Follow button
-  turns it on again (and the transmitter fit). Any zoom by the user (the
-  buttons, the wheel, a pinch, a double-click - `mapZoomAt`) keeps
-  following the vehicle but stops the zooming out for the transmitter.
+  (the map's own pan code calls `driveFollowSet(false)`) and nothing else:
+  the view stays turned and tilted as it was, the map stands and the
+  vehicle moves on over it. The Follow button turns it on again (and the
+  transmitter fit), bringing the view back to the vehicle with the
+  situation's turn and tilt. Any zoom by the user (the buttons, the wheel,
+  a pinch, a double-click - `mapZoomAt`) stops the zooming out for the
+  transmitter; with Follow on it zooms about the vehicle, with Follow off
+  about the pointer (+ / -: the free part's middle).
 - **Zoom**: + / - buttons (zooming about the free part's middle) besides the
   map's own pinch, wheel and double-click.
-- **Views** (2026-12-20, *nav-view.md*, *navigation.md* rules V1 - V23):
-  North up (all of the above), **Heading up** and **Tilted** - the map
-  turned so that the vehicle's heading points up, Tilted also seen at 50
-  degrees from straight down, the vehicle an arrow in the HUD at the free
-  part's middle, 0.72 of the way down it. The turned views need Follow: a
-  drag goes back to North up with Follow off, Follow on brings the view
-  back; a zoom there is about the vehicle. With directions on, `nav.pos`
-  (its place on the route and the route's direction) is followed; a
-  turned view that begins with directions below zoom 15 starts at 16, and
-  the transmitter fit does not run; without directions it runs with what
-  the turned view shows. Defaults per browser (`kraken_drive_view`):
-  Tilted while directions are on, North up otherwise.
+- **Views** (*nav-view.md*, *navigation.md* rules V1 - V32): two
+  choices - the turn (**North up** / **Heading up**: the vehicle's heading
+  points up) and the tilt (**Top down** / **Tilted**: seen at 50 degrees
+  from straight down) - all four pairs; North up + Top down is the map as
+  above. With Follow on the vehicle is an arrow in the HUD at the free
+  part's middle, 0.72 of the way down it in Heading up (the middle in
+  North up + Tilted); with Follow off the view stands and the arrow is
+  drawn at the vehicle's own place, turned to its heading, and hidden
+  outside the free part. With directions on, `nav.pos` (its place on the
+  route and the route's direction) is followed; a view on the camera that
+  begins with directions and Follow on below zoom 15 starts at 16, and the
+  transmitter fit does not run; without directions it runs with what the
+  view shows. Defaults per browser (`kraken_drive_view`): Heading up +
+  Tilted while directions are on, North up + Top down otherwise.
 - **Layers**: its own popover beside the buttons (`#dv-lay-pop`, the View
   popover's look, rows 56 px, big radios and switches) with the subset
   that matters while driving - **Base map** and **Direction finding** (Lobe,
@@ -191,14 +197,18 @@ directions: both dimmed, a press says "This receiver has no directions -
 update it" in the strip. Esc closes the popover, then ends Pick on the map,
 then leaves drive mode.
 
-**The view button** (2026-12-20, *nav-view.md*): round, `--dv-b`, in the
-free part's bottom left corner 12 px in, outside the grid; a press steps
-North up -> Heading up -> Tilted. Its picture: the needle alone (North
-up), the needle on a dial with the heading's mark (Heading up), the dial
-foreshortened (Tilted); the needle's filled half points to north on the
-screen. Tooltip "Map view: north up, heading up or tilted.", the
-`aria-label` names the view ("Map view: north up" / "heading up" /
-"tilted").
+**The view buttons** (2026-12-21, *nav-view.md*): two round buttons,
+`--dv-b`, outside the grid - the **compass** in the free part's bottom left
+corner 12 px in, the **tilt** button 12 px right of it. A press of the
+compass changes the turn (North up <-> Heading up), of the tilt button the
+tilt (Top down <-> Tilted); either stores the present situation's pair,
+leaves Follow as it is and keeps the ground at the free part's middle where
+it was. The compass's picture: the needle alone (North up), the needle on a
+dial with the heading's mark (Heading up); the needle's filled half points
+to north on the screen. The tilt button's: a map seen from behind and
+above, lit (the accent) while Tilted. Tooltips "North up or heading up." /
+"Tilt the map."; `aria-label` "Map turn: north up" / "heading up",
+"Tilted map: on" / "off".
 
 **The turn card** (while navigating): above the readout card, the next
 step's arrow, its distance (40 - 56 px type), the road's name ("Stay on
@@ -250,12 +260,14 @@ layout2/measure.txt; uncovered map share / the largest clear rectangle):
 | 740 x 360 | 96 px, distance 40 px | compact (dial 64, digits 60) | 58.7 % / 37.3 % | 56 / 12 |
 | 768 x 1024 | 108 px, 560 px wide, centred | full | 71.3 % / 52.1 % | 60 / 12 |
 
-With the map view button (2026-12-20, *nav-view.md*; `--dv-b`, the free
-part's bottom left corner) counted as covering, the free map's share
-navigating / not (*nav-view.md*'s test 9): 400 x 800 53.2 / 59.8 %, 800 x
-400 61.6 / 59.5 %, 360 x 640 46.3 / 53.1 %, 740 x 360 57.5 / 56.6 %,
-1024 x 768 60.4 / 68.1 %, 1500 x 900 76.9 / 81.4 %, 768 x 1024 70.8 /
-78.5 %; thirteen targets, none under 56 px or nearer than 12 px.
+With the two view buttons (2026-12-21, *nav-view.md*; `--dv-b`, the
+compass in the free part's bottom left corner, the tilt button 12 px right
+of it) counted as covering, the free map's share navigating / not
+(*nav-view.md*'s test n9): 400 x 800 52.1 / 58.6 %, 800 x 400 60.5 /
+58.4 %, 360 x 640 44.9 / 51.7 %, 740 x 360 56.3 / 55.4 %, 1024 x 768
+59.7 / 67.4 %, 1500 x 900 76.5 / 81.0 %, 768 x 1024 70.4 / 78.1 %, 1400 x
+900 74.8 / 79.7 %; fourteen targets, none under 56 px or nearer than
+12 px.
 
 ## Day / Night
 
