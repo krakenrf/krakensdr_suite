@@ -2370,6 +2370,9 @@ body.edu-on .doa-display .edu {display:block}
 .edv-ph input {width:100%;min-width:0}
 .edl-btns {display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:6px 0}
 .edl-btns .btn {width:100%;min-width:0}
+.edl-btns .edl-wide {grid-column:1 / -1}
+.edl-btns.edl-b1 {grid-template-columns:1fr}
+.edl-grp {font-size:12px;color:var(--t4);margin:8px 0 -2px}
 .edl-tab {width:100%;border-collapse:collapse;font-size:12px;margin:4px 0;font-variant-numeric:tabular-nums}
 .edl-tab th {color:var(--t4);font-weight:normal;text-align:right;padding:1px 3px}
 .edl-tab td {color:var(--t1);text-align:right;padding:1px 3px;white-space:nowrap}
@@ -3699,27 +3702,32 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <div class="sb-section edu-only" data-sb="edu-lab" id="edl-section">
       <div class="sb-header" onclick="toggleSection(this)">
         <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-flask"/></svg><span>Calibration lab</span></span>
-          <span class="help" tabindex="0" role="button" aria-label="Help" onclick="event.stopPropagation()">?<span class="tip">Run heimdall's calibration one step at a time and watch the DoA change. Measure only estimates the lags, phases and gains; Sync samples and Calibrate phase apply them. To see the bare receivers with the noise source off, put 50 Ω terminators on the inputs.</span></span></h3>
+          <span class="help" tabindex="0" role="button" aria-label="Help" onclick="event.stopPropagation()">?<span class="tip">Run heimdall's calibration one step at a time and watch the DoA change: Sync samples lines up the samples, Calibrate phase the phases; Measure only checks what remains. To see the bare receivers with the noise source off, put 50 Ω terminators on the inputs.</span></span></h3>
         <span class="sb-toggle"></span>
       </div>
       <div class="sb-content">
         <div class="sb-note" id="edl-state">heimdall not heard yet</div>
         <div class="ctrl-row">
-          <label for="edl-man">Manual<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">heimdall calibrates only when you run a step. Saved in heimdall.</span></span></label>
+          <label for="edl-man">Manual<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">heimdall calibrates only when you run a step. Leaving Educational mode switches it back to automatic.</span></span></label>
           <input type="checkbox" class="sw" id="edl-man" onchange="eduCalSend(this.checked ? 'mode:manual' : 'mode:auto', this)">
         </div>
         <div class="ctrl-row">
           <label for="edl-ns">Noise source</label>
           <input type="checkbox" class="sw" id="edl-ns" onchange="eduCalSend(this.checked ? 'noise:1' : 'noise:0', this)">
         </div>
+        <div class="edl-grp">Lag</div>
         <div class="edl-btns">
-          <button class="btn sm" id="edl-check" onclick="eduCalSend('check', this)" title="Estimate the lags, phases and gains; apply nothing">Measure</button>
           <button class="btn sm" id="edl-lag" onclick="eduCalSend('lag', this)" title="Line the samples up (the lag servo)">Sync samples</button>
-          <button class="btn sm" id="edl-phase" onclick="eduCalSend('phase', this)" title="Measure and apply each channel's phase">Calibrate phase</button>
-          <button class="btn sm" id="edl-apply" onclick="eduCalSend('apply', this)" title="Apply the last phase measurement">Apply measured</button>
-          <button class="btn sm" id="edl-clear" onclick="eduCalSend('clear', this)" title="Remove the phase correction (the samples stay lined up)">Clear</button>
           <button class="btn sm" id="edl-scr" onclick="eduCalSend('scramble', this)" title="Shift every channel's samples by a random amount">Scramble lags</button>
-          <button class="btn sm" id="edl-rst" onclick="eduCalSend('restart', this)" title="Restart heimdall: new raw lags, nothing calibrated">Restart heimdall</button>
+        </div>
+        <div class="edl-grp">Phase</div>
+        <div class="edl-btns">
+          <button class="btn sm edl-wide" id="edl-phase" onclick="eduCalSend('phase', this)" title="Measure and apply each channel's phase">Calibrate phase</button>
+          <button class="btn sm" id="edl-clear" onclick="eduCalSend('clear', this)" title="Remove the phase correction (the samples stay lined up)">Clear</button>
+          <button class="btn sm" id="edl-apply" onclick="eduCalSend('apply', this)" title="Apply the last phase calibration again, no noise source needed: compare the DoA with and without it">Re-apply</button>
+        </div>
+        <div class="edl-btns edl-b1">
+          <button class="btn sm" id="edl-check" onclick="eduCalSend('check', this)" title="Estimate the remaining lags and phases; apply nothing">Measure</button>
         </div>
         <table class="edl-tab" id="edl-tab"></table>
         <div class="sb-note" id="edl-msg"></div>
@@ -18697,7 +18705,7 @@ function eduDrawPanel(id) {
 // heimdall's manual calibration steps; every control drawn from heimdall's state (no optimistic update)
 // ----------------------------------------------------------------------------
 const EDU_CAL_NAMES = {mode: 'Manual', noise: 'Noise source', check: 'Measure', lag: 'Sync samples', phase: 'Calibrate phase',
-  full: 'Full calibration', apply: 'Apply measured', clear: 'Clear', restart: 'Restart heimdall', scramble: 'Scramble lags',
+  full: 'Full calibration', apply: 'Re-apply', clear: 'Clear', scramble: 'Scramble lags',
   cancel: 'Stop the shift', shift: 'Shift lags'};
 // the lab's state as shown: heimdall unheard for 6 s (stopped, the control socket gone) = not connected
 function eduCalNow() {
@@ -18778,10 +18786,9 @@ function eduCalRender() {
   btn('edl-check', free && ns, why || 'Turn the noise source on first');
   btn('edl-lag', free && ns, why || 'Turn the noise source on first');
   btn('edl-phase', free && ns, why || 'Turn the noise source on first');
-  btn('edl-apply', free && meas, why || 'Measure first');
+  btn('edl-apply', free && meas && !applied, why || (applied ? 'Already applied: Clear first to compare' : 'Calibrate phase first'));
   btn('edl-clear', free && applied, why || 'No phase correction to remove');
   btn('edl-scr', free && 'lag_shift' in h, why || 'heimdall is too old for it - update it');
-  btn('edl-rst', ok && !busy, ok ? 'Wait' : 'heimdall is not connected');
   const tab = $id('edl-tab');
   if (tab) {
     const n = Math.max(0, Math.min(8, +h.num_channels || (h.channel_lag || []).length));
@@ -48368,8 +48375,11 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
       const isCalibrating = status.phase_state === 5 || status.cooldown_active ||
         (status.phase_state !== undefined && status.phase_state >= 0 && status.phase_state < 4 &&
          !(doaDebug && status.noise_source));
-      doaPanel.style.opacity = isCalibrating && !lastStatusWideband ? '0.5' : '1';
-      doaPanel.style.pointerEvents = isCalibrating && !lastStatusWideband ? 'none' : 'auto';
+      // (not in Educational mode: it shows the DoA through every calibration step, and the
+      // pane holds the Receivers card the steps are watched in)
+      const dim = isCalibrating && !lastStatusWideband && !document.body.classList.contains('mode-edu');
+      doaPanel.style.opacity = dim ? '0.5' : '1';
+      doaPanel.style.pointerEvents = dim ? 'none' : 'auto';
     }
 
     // Update scanner indicator

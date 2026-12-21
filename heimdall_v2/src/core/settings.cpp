@@ -205,14 +205,12 @@ void load() {
             periodic_recal_enabled.store(on, std::memory_order_release);
             std::cout << "Settings: periodic_recal_enabled = " << (on ? "ON" : "OFF") << std::endl;
         } else if (key == "calibration_mode") {
-            // coherent mode's calibration: auto (default) / manual
-            // (docs/dev/manual-calibration.md)
-            if (val == "manual" || val == "auto") {
-                calibration_mode_setting.store(val == "manual" ? 1 : 0, std::memory_order_release);
-                std::cout << "Settings: calibration_mode = " << val << std::endl;
-            } else {
-                std::cerr << "Settings: invalid calibration_mode '" << val << "' (auto / manual)" << std::endl;
-            }
+            // (saved until 2026-12-22) Manual calibration is a session's:
+            // kraken_doa's Educational mode sets it over 8092; heimdall always
+            // starts automatic (docs/dev/manual-calibration.md)
+            if (val == "manual")
+                std::cout << "Settings: calibration_mode manual not restored - heimdall starts with automatic "
+                             "calibration (manual is set by kraken_doa's Educational mode)" << std::endl;
         } else if (key == "periodic_recal_minutes") {
             try {
                 const int m = std::max(1, std::stoi(val));
@@ -392,7 +390,6 @@ void save() {
     f << "per_bin_eq_ls12=" << (per_bin_cal.enabled.load(std::memory_order_acquire) ? 1 : 0) << "\n";
     f << "periodic_recal_enabled=" << (periodic_recal_enabled.load(std::memory_order_acquire) ? 1 : 0) << "\n";
     f << "periodic_recal_minutes=" << periodic_recal_minutes.load(std::memory_order_acquire) << "\n";
-    f << "calibration_mode=" << (calibration_mode_setting.load(std::memory_order_acquire) == 1 ? "manual" : "auto") << "\n";
     f << "antenna_bias_tee_mask=" << antenna_bias_tee_mask.load(std::memory_order_acquire) << "\n";
     // The user's saved CHOICE, not the live count: a count from -n or
     // --kerberos only applies to this run and must not replace it the first

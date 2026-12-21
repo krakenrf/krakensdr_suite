@@ -566,26 +566,25 @@ calibration) at start, after a retune or a gain change, and when its
 periodic check finds a drift. Heimdall's page (port 8070) shows the state
 and has **Check Calibration** and **Full Recalibration**.
 
-**Manual calibration.** Heimdall's page, Calibration Settings → **Mode**:
-**Manual** stops all automatic calibration. Heimdall then starts
-uncalibrated (the raw samples, noise source off) and calibrates only when
-asked, with the buttons under the calibration table: **Sync Samples**,
-**Calibrate Phase** (needs the samples in sync), **Full Calibration** (both),
-**Clear** for the raw samples (the sample sync stays), **Scramble lags**
+**Manual calibration.** The KrakenSDR DOA page's **Educational** mode
+(operating mode selector) has a **Calibration lab**: its **Manual** switch
+stops heimdall's automatic calibration, and you then run each step
+yourself - the **Noise source**, **Sync samples** and **Scramble lags**
 (moves each channel's samples by a random lag of up to 100 samples, so you
-can sync them again), and the **Noise source** switch. A retune or gain change keeps
+can sync them again), **Calibrate phase**, **Clear** (the raw phase; the
+sample sync stays) and **Re-apply**, and **Measure** - while watching the
+sample alignment, the lag graphs and the DoA. A retune or gain change keeps
 the calibration but marks it **stale**; a lost sample sync (coherence loss)
-leaves it uncalibrated until you calibrate again. Use it to study the
-array, for teaching, or with an external tool that does its own
-calibration. Direction finding works as well as the calibration applied:
-the KrakenSDR DOA page shows a "Manual calibration" banner with the state.
-The mode is remembered across restarts. A KerberosSDR without antenna
-switches (`--kerberos`) is always manual.
+leaves it uncalibrated until you calibrate again. Leaving Educational mode
+switches heimdall back to automatic calibration, and heimdall always starts
+automatic; heimdall's page shows a "Manual calibration (Educational mode)"
+banner while it lasts. Scripts can do the same over the control port (8092,
+`set_calibration_mode`). A KerberosSDR without antenna switches
+(`--kerberos`) is always manual.
 
 **Restart heimdall** (at the bottom of the calibration card) stops Heimdall
 and starts it again: the dongles reopen with new, unsynchronised sample
-lags, so in manual mode you can start over from the raw samples (Clear keeps
-the sample sync; a restart removes it). It needs Heimdall started by
+lags (and calibrates them again). It needs Heimdall started by
 `run.sh`, Docker or `krakensdr.exe`. The **Cross-Correlation** graphs have
 a **Zoom** setting: **Auto** keeps lag 0 and the correlation peak in view,
 so you can watch the peak walk to 0 while Sync Samples runs; each graph's

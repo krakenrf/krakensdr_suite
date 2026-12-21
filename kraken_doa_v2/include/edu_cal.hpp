@@ -31,6 +31,10 @@ bool is_command(std::string_view m);   // "EDU_CAL:..."
 // uWS loop thread. "" = sent, else why not (also told to every page).
 std::string handle_command(std::string_view m, bool from_page);
 
+// Educational mode was switched off: heimdall back to automatic calibration if
+// the lab left it manual (manual calibration is Educational mode's alone;
+// heimdall starts automatic). Not during a playback. uWS loop thread.
+void leave_educational();
 // {"edu_cal":{...}}: the last state (a connecting page's copy). Thread-safe.
 std::string state_message();
 

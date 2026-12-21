@@ -2,13 +2,26 @@
 
 Added 2026-12-17 (job 9b1c532d). Code: `src/dsp/manual_calibration.{hpp,cpp}`,
 the gates in `compensation.cpp` / `correlation.cpp`, the commands in
-`tcp_control_server.cpp` and `web_server.cpp`, the page's Mode selector and
-Manual calibration block in `index.html`.
+`tcp_control_server.cpp` (and the manual-mode handling of the 8070 noise
+switch / Full Recalibration / Check Calibration in `web_server.cpp`), the
+banner in `index.html`.
+
+**2026-12-22: manual mode is kraken_doa's Educational mode's.** The
+8070 page lost its Mode selector and Manual calibration block (and the
+`CAL_MODE:` / `CAL_STEP:` / `CAL_CLEAR` / `CAL_SCRAMBLE` frames); the mode
+and every step are set over 8092, by kraken_doa's Calibration lab
+(`kraken_doa_v2/docs/dev/educational-doa.md` part B) or a script.
+`calibration_mode` is no longer saved: heimdall always starts automatic (a
+`calibration_mode=manual` line in an older settings file is logged and
+ignored), and kraken_doa sends `set_calibration_mode auto` when Educational
+mode is switched off. The 8070 page still shows the state in its banner
+("Manual calibration (Educational mode) · ...") and keeps manual mode's
+locks (no periodic check; Full Recalibration hidden).
 
 ## What it is
 
 A setting of coherent mode, `calibration_mode` = `auto` (the default) or
-`manual`, saved in `heimdall_settings.conf`. It is not an operating mode:
+`manual`, not saved (heimdall starts `auto`). It is not an operating mode:
 wideband scan / independent / sweep work as before, and the setting applies
 whenever heimdall is in coherent mode.
 
@@ -18,13 +31,13 @@ off - and the user drives each part:
 
 | Part | 8092 | 8070 (text frame) | Page |
 |---|---|---|---|
-| The mode | `{"command":"set_calibration_mode","mode":"auto"\|"manual"}` | `CAL_MODE:auto\|manual` | Calibration Settings: Mode |
+| The mode | `{"command":"set_calibration_mode","mode":"auto"\|"manual"}` | - | (kraken_doa's Calibration lab: Manual) |
 | Noise source | `{"command":"set_noise_source","enable":true\|false}` | `BIAS_TEE_ENABLE` / `_DISABLE` | Noise source switch |
-| Sample sync (lag servo until CONVERGED) | `{"command":"calibration_step","step":"lag"}` | `CAL_STEP:lag` | Sync Samples |
-| Phase calibration (phasor + per-bin EQ, applied) | `{"command":"calibration_step","step":"phase"}` | `CAL_STEP:phase` | Calibrate Phase |
-| Both, from scratch | `{"command":"calibration_step","step":"full"}` (also `reset_lag_compensation`) | `CAL_STEP:full` (also `FORCE_RECAL`) | Full Calibration |
-| Apply the last measurement (no measuring) | `{"command":"apply_calibration"}` | - | - (control port only, see below) |
-| Clear it: the raw stream | `{"command":"clear_calibration"}` | `CAL_CLEAR` | Clear |
+| Sample sync (lag servo until CONVERGED) | `{"command":"calibration_step","step":"lag"}` | - | (lab: Sync samples) |
+| Phase calibration (phasor + per-bin EQ, applied) | `{"command":"calibration_step","step":"phase"}` | - | (lab: Calibrate phase) |
+| Both, from scratch | `{"command":"calibration_step","step":"full"}` (also `reset_lag_compensation`) | `FORCE_RECAL` | (hidden in manual mode) Full Calibration |
+| Apply the last measurement (no measuring) | `{"command":"apply_calibration"}` | - | (lab: Re-apply) |
+| Clear it: the raw stream | `{"command":"clear_calibration"}` | - | (lab: Clear) |
 | Check Calibration (measure, report only) | `{"command":"check_calibration"}` | `CHECK_CAL` | Check Calibration |
 | The FFT graphs | - | `FFT_ENABLE` / `FFT_DISABLE` | FFT graphs switch |
 
@@ -33,8 +46,10 @@ Every command answers at once: 8092 `{"status":"success","message":...,
 8070 sender gets `CAL_REPLY:{"ok":bool,"message":...}` and every page a
 fresh STATE. A step's progress and outcome are in the status (below).
 
-Apply the last measurement has no page button or 8070 command (removed
-2026-12-17, Carl: it looked useless). After Calibrate Phase the measurement
+Apply the last measurement has no 8070 button or command (removed
+2026-12-17: it looked useless; since 2026-12-22 the 8070 page has no
+manual controls at all). kraken_doa's lab offers it as **Re-apply**, enabled
+only when nothing is applied. After Calibrate Phase the measurement
 is already applied, so the button only undid a Clear, and Calibrate Phase
 does that in a few seconds with a fresh measurement. `apply_calibration`
 stays on 8092 for scripted with / without comparisons (instant, no noise
@@ -225,7 +240,7 @@ register holds (`SDRDevice::sample_corr`) for the status.
 | 8092 | 8070 | What |
 |---|---|---|
 | `{"command":"shift_lags","samples":[0,s1,..],"ppm":50}` | - | channel i's lag moves by s_i (the sign `channel_lag` reports: it then reads old + s_i) |
-| `{"command":"scramble_lags","max_samples":100,"ppm":50}` | `CAL_SCRAMBLE` (the defaults) | a random s_i per non-reference channel, then as shift_lags |
+| `{"command":"scramble_lags","max_samples":100,"ppm":50}` | - (`CAL_SCRAMBLE` until 2026-12-22) | a random s_i per non-reference channel, then as shift_lags |
 | `{"command":"cancel_lag_shift"}` | - | every register back to 0 now; the part moved so far stays |
 
 - `samples`: one value per channel, fractional allowed; `samples[0]` (the
@@ -333,8 +348,9 @@ The way back to raw lags without a scramble is still a restart: the
 Calibration card's **Restart heimdall** (`RESTART`, `core/restart.hpp`, the
 same path as the control port's `restart`) exits with `KRAKEN_RESTART_EXIT`
 and the supervisor starts heimdall again with new USB start offsets (new
-integer lags), every register at 0 and no `frac_delay`; `calibration_mode`
-is saved, so manual mode comes back uncalibrated. Without a supervisor the
+integer lags), every register at 0 and no `frac_delay`. Since 2026-12-22
+heimdall comes back automatic (it calibrates at once), and the lab has no
+Restart button: Scramble lags is the lab's way to raw lags. Without a supervisor the
 button is disabled (`restart_available` false in STATE).
 
 ### Tests (2026-12-21, the fake rig; no hardware)

@@ -13,7 +13,7 @@ IQ on 8091, with JSON control on 8092, RTL-TCP on 1234 and a web UI on
 | Drag retunes (fast path), failed-retune replies | `docs/dev/drag-retunes.md` |
 | Operating modes (incl. sweep, generic RTL-SDR) | `docs/dev/operating-modes.md` |
 | Coherence-loss detection and recovery | `docs/dev/coherence-recovery.md` |
-| Manual calibration mode (`calibration_mode` manual: the user's steps) | `docs/dev/manual-calibration.md` |
+| Manual calibration mode (`calibration_mode` manual: the user's steps, set over 8092 by kraken_doa's Educational mode; never saved) | `docs/dev/manual-calibration.md` |
 | `--kerberos`, `--kerberos_sw`, `--ext_noise`; `--wideband` | `docs/dev/kerberos-and-ext-noise.md`, `docs/dev/wideband-variant.md` |
 | FFT (pffft); the 8070 page | `docs/dev/fft-pffft.md`, `docs/dev/web-ui.md` |
 | librtlsdr fork, Windows USB; wire protocols | `../docs/dev/librtlsdr-fork.md`, `../docs/dev/windows.md`; `../gr-krakensdr_v2/docs/` |
@@ -169,7 +169,7 @@ Persistence (`heimdall_settings.conf`)
   the dongles open; scanner and sweep hops are not saved. Also saved: the
   operating mode and per-tuner tuning (`settings::note_mode`), the sweep
   plan (`settings::note_sweep`, not run / pause), the station identity
-  (`station_callsign` / `station_color`), `calibration_mode`, and an element count only when
+  (`station_callsign` / `station_color`) and an element count only when
   chosen at runtime (`persisted_num_elements`, never from `-n` /
   `--kerberos`).
 

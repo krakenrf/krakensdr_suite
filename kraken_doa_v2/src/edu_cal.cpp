@@ -35,6 +35,7 @@ std::string pending;          // the status line being received
 std::string fields;           // heimdall's calibration fields of the last status, as JSON members
 bool heard = false;
 Clock::time_point heard_at, told_at;
+bool owed = false;            // a status was held back by MIN_GAP: one deferred send is scheduled
 std::atomic<bool> inflight{false};
 std::string busy_action;      // under mtx
 unsigned reply_seq = 0;       // under mtx
@@ -129,7 +130,31 @@ bool handle_line(const std::string& line) {
     fields = std::move(f);
     heard = true;
     heard_at = Clock::now();
-    if (!doa_educational.load(std::memory_order_relaxed) || heard_at - told_at < MIN_GAP) return false;
+    if (!doa_educational.load(std::memory_order_relaxed)) return false;
+    if (heard_at - told_at < MIN_GAP) {
+        // Held back - but it may be the newest for a while (statuses come in a
+        // burst after a stall, then 2 Hz): send the latest once the gap is over,
+        // or the page shows the burst's oldest until the next status
+        if (!owed) {
+            owed = true;
+            const auto due = told_at + MIN_GAP;
+            std::thread([due] {
+                std::this_thread::sleep_until(due);
+                std::string msg;
+                {
+                    std::lock_guard<std::mutex> lock(mtx);
+                    if (!owed) return;
+                    owed = false;
+                    if (!doa_educational.load(std::memory_order_relaxed)) return;
+                    told_at = Clock::now();
+                    msg = "{\"edu_cal\":" + state_json_locked() + "}";
+                }
+                WebSocketServer::broadcast_json_message(msg);
+            }).detach();
+        }
+        return false;
+    }
+    owed = false;
     told_at = heard_at;
     return true;
 }
@@ -222,7 +247,6 @@ std::string command_for(const std::string& a, const std::string& arg, std::strin
         if (a == "lag" || a == "phase" || a == "full") return "{\"command\":\"calibration_step\",\"step\":\"" + a + "\"}";
         if (a == "apply") return "{\"command\":\"apply_calibration\"}";
         if (a == "clear") return "{\"command\":\"clear_calibration\"}";
-        if (a == "restart") return "{\"command\":\"restart\"}";
         if (a == "scramble") return "{\"command\":\"scramble_lags\"}";
         if (a == "cancel") return "{\"command\":\"cancel_lag_shift\"}";
     }
@@ -298,6 +322,34 @@ std::string handle_command(std::string_view m, bool from_page) {
     std::cout << "Calibration lab: " << action << (arg.empty() ? "" : " " + arg.substr(0, 60)) << " (asking heimdall)" << std::endl;
     std::thread(run, action, std::move(cmd)).detach();
     return "";
+}
+
+void leave_educational() {
+    if (playback::active()) return;   // (nothing reaches heimdall during a playback)
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        const bool fresh = heard && Clock::now() - heard_at <= STALE_AFTER;
+        // heimdall in the lab's manual mode (not plain --kerberos: no steps there)
+        if (!fresh || fields.find("\"calibration_mode\":\"manual\"") == std::string::npos ||
+            fields.find("\"steps_available\":true") == std::string::npos)
+            return;
+    }
+    std::thread([] {
+        // after a step already being sent (one at a time), at most 6 s later
+        const auto t0 = Clock::now();
+        bool expect = false;
+        while (!inflight.compare_exchange_strong(expect, true)) {
+            expect = false;
+            if (Clock::now() - t0 > std::chrono::seconds(6)) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            busy_action = "mode";
+        }
+        std::cout << "Calibration lab: Educational mode left - heimdall back to automatic calibration" << std::endl;
+        run("mode", "{\"command\":\"set_calibration_mode\",\"mode\":\"auto\"}");
+    }).detach();
 }
 
 std::string state_message() {

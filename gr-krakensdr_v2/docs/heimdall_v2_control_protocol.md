@@ -413,7 +413,7 @@ is not running.
 ### 2.20 Manual calibration mode (added 2026-12-17, checked right before `check_calibration`)
 
 ```json
-{"command":"set_calibration_mode","mode":"manual"}     // or "auto"; saved
+{"command":"set_calibration_mode","mode":"manual"}     // or "auto"; not saved (heimdall starts auto, since 2026-12-22)
 {"command":"set_noise_source","enable":true}            // manual mode only
 {"command":"calibration_step","step":"lag"}             // "lag" | "phase" | "full"
 {"command":"apply_calibration"}

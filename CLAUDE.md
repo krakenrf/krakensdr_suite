@@ -144,10 +144,12 @@ once). Every consumer masks the low byte.
   only the web UI's Full Recalibration; a retune marks calibration STALE.
   **`--kerberos_sw`**: antenna switches on Pi GPIO 23/24 restore automatic
   calibration (falls back to manual).
-- **Manual calibration mode** (`calibration_mode` manual, saved; any
-  KrakenSDR variant): the same no-automatic-calibration rules, the user runs
-  each step (noise source, sample sync, phase, apply / clear) from 8070 or
-  8092; `manual_cal_only()` is the guard
+- **Manual calibration mode** (`calibration_mode` manual; any KrakenSDR
+  variant; never saved - heimdall starts automatic): the same
+  no-automatic-calibration rules, the user runs each step (noise source,
+  sample sync, phase, apply / clear) over 8092 - from kraken_doa's
+  Educational mode (the Calibration lab; leaving the mode returns heimdall
+  to auto), 8070 has no manual controls; `manual_cal_only()` is the guard
   (`heimdall_v2/docs/dev/manual-calibration.md`).
 - **`--ext_noise`**: an add-on array's noise source on the CH0 bias tee
   (GPIO1) replaces GPIO0; refused with `--wideband` / `--kerberos*`.

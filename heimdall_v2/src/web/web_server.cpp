@@ -490,32 +490,16 @@ void web_server_main(CorrelationResult& correlation_result, FFTProcessingControl
                     return;
                 }
 
-                // Manual calibration (docs/dev/manual-calibration.md). The
-                // sender gets "CAL_REPLY:{ok, message}" at once (refused: the
-                // reason); every page a fresh STATE. In manual mode the noise
-                // switch, Full Recalibration and Check Calibration go through
-                // here too (the step's rules and its reply).
-                //   CAL_MODE:auto|manual  CAL_STEP:lag|phase|full  CAL_CLEAR
-                //   CAL_SCRAMBLE (scramble_lags with its defaults)
+                // Manual calibration (docs/dev/manual-calibration.md): set and
+                // run only over 8092 (kraken_doa's Educational mode - the 8070
+                // page has no manual-mode controls since 2026-12-22). In manual
+                // mode the noise switch, Full Recalibration and Check
+                // Calibration go through here (the step's rules); the sender
+                // gets "CAL_REPLY:{ok, message}" at once, every page a STATE.
                 {
                     std::string why, msg;
                     bool handled = true;
-                    if (message.find("CAL_MODE:") == 0) {
-                        const auto v = message.substr(9);
-                        if (v == "manual" || v == "auto") why = manual_cal_set_mode(v == "manual", msg);
-                        else why = "mode must be auto or manual";
-                    } else if (message.find("CAL_STEP:") == 0) {
-                        const auto v = message.substr(9);
-                        const ManualStep st = v == "lag" ? ManualStep::LAG : v == "phase" ? ManualStep::PHASE
-                                            : v == "full" ? ManualStep::FULL : ManualStep::NONE;
-                        if (st == ManualStep::NONE) why = "step must be lag, phase or full";
-                        else why = manual_cal_start_step(st, msg);
-                    } else if (message == "CAL_CLEAR") {
-                        why = manual_cal_clear(msg);
-                    } else if (message == "CAL_SCRAMBLE") {
-                        std::string fields;
-                        why = manual_cal_scramble_lags(100.0, LAG_SHIFT_DEFAULT_PPM, msg, fields);
-                    } else if (message == "CHECK_CAL" && lag_shift_active()) {
+                    if (message == "CHECK_CAL" && lag_shift_active()) {
                         why = "a lag shift is running";
                     } else if (manual_calibration_mode() &&
                                (message == "BIAS_TEE_ENABLE" || message == "BIAS_TEE_DISABLE")) {

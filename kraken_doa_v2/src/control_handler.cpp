@@ -2881,10 +2881,12 @@ void ControlHandler::handle_message_impl(string_view message) {
         // Educational mode on / off (edu_doa.hpp; persisted, replayed): every
         // VFO's MUSIC also computes Bartlett / Capon / MEM from the same
         // covariance, sent as the type 3 frame's trailer. Display only - nothing
-        // operational reads them, nothing reaches heimdall (fine in a playback)
+        // operational reads them. Switching it off returns heimdall to automatic
+        // calibration when the Calibration lab left it manual (not in a playback)
         const string_view v = message.substr(8);
         if (v != "0" && v != "1") throw CommandRejected("format: EDU_DOA:0|1");
-        doa_educational.store(v == "1", std::memory_order_relaxed);
+        const bool was = doa_educational.exchange(v == "1", std::memory_order_relaxed);
+        if (was && v == "0") educal::leave_educational();
         if (v == "0" && g_edu_offset.on) {   // the offsets end with the mode
             edu_offset_command("off");
             broadcast(edu_offset_message());

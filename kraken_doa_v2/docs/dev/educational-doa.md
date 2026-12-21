@@ -164,7 +164,8 @@ errors.
 a sidebar box (`data-sb="edu-lab"`, Educational only) and the "Receivers"
 card at the top of the DoA pane (collapsible, localStorage `kraken_edu_rx`).
 - `EDU_CAL:<action>` (mode:manual|auto, noise:1|0, check, lag, phase,
-  full, apply, clear, restart, scramble[:max], cancel, shift:s1,s2,...):
+  full, apply, clear, scramble[:max], cancel, shift:s1,s2,...; restart
+  until 2026-12-22):
   a page's own socket only (as `ANT_BIAS:` - not the replay, the assistant,
   scanners), only in Educational mode, refused during a playback and while
   one is in flight; never persisted or echoed. Sent to heimdall on a
@@ -291,6 +292,28 @@ UCA accuracy table; `MUSICProcessor::eduParametricLocked`; trailer flags
   20 dB: MUSIC on R resolves 13 % of seeds, FB averaging alone 98 %,
   smoothing L = 3 or 4 100 %. Cost per frame: ESPRIT 11 µs, Root-MUSIC
   31 µs (x86; Pi estimate under 0.2 ms)
+
+
+- **2026-12-22 (review):** heimdall's 8070 page lost its manual
+  controls, so the lab is the only place manual mode is set; heimdall no
+  longer saves it (it starts automatic) and turning Educational mode off
+  sends `set_calibration_mode auto` (`educal::leave_educational()`, from the
+  `EDU_DOA:0` handler: only when the last status says manual with
+  `steps_available`, not plain `--kerberos`, not in a playback; waits up to
+  6 s for an action in flight). The buttons are grouped: **Lag** (Sync
+  samples, Scramble lags), **Phase** (Calibrate phase full width, Clear,
+  Re-apply), then Measure. "Apply measured" became **Re-apply**, enabled
+  only when nothing is applied and a measurement exists (it looked dead
+  right after Calibrate phase, which already applies it) - with the noise
+  source off it toggles the calibration for a with / without comparison.
+  Restart heimdall is gone (the relay's `restart` action too); Scramble
+  lags gives fresh raw lags. The DoA pane is no longer dimmed and locked
+  while heimdall is uncalibrated or calibrating in Educational mode (after
+  Clear it greyed out the whole right side, the Receivers card included).
+  Test `t_lab.py` 41/41 (Re-apply after Clear with the noise source off,
+  no dimming after Clear, groups, no Restart, back to auto on leaving, a
+  saved `calibration_mode=manual` ignored, the 8070 page without the
+  controls and its `CAL_*` frames inert).
 
 **C. The raw-sample statistics** (`edu_stats.{hpp,cpp}` from the numerics
 worker - conventions, lag sign, significance in its header;
