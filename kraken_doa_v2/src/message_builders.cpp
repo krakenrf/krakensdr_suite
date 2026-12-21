@@ -589,7 +589,9 @@ string MessageBuilders::build_multi_doa_message() {
     // dimension, auto estimate (-1 manual), 2 reserved, offset deg, M
     // eigenvalues (largest first), Bartlett[n], Capon[n], MEM[n] (linear f32);
     // with flag 2: phase[M] (deg, each channel against element 0), coherence[M]
-    // (0..1), expected phase[M] (deg, a plane wave from MUSIC's peak; NaN: none)
+    // (0..1), expected phase[M] (deg, a plane wave from MUSIC's peak; NaN: none);
+    // flag 4: the frame came from noise-source samples (no payload); flag 8:
+    // R[M*M] row-major as f32 re, im (MUSIC's covariance)
     uint32_t n_edu = 0;
     for (const auto& data : valid_decimators) n_edu += data.has_edu ? 1u : 0u;
     if (n_edu) {
@@ -605,7 +607,8 @@ string MessageBuilders::build_multi_doa_message() {
             msg.add_value(static_cast<uint8_t>(e.half == ULAOutputMode::FORWARD ? 1 : e.half == ULAOutputMode::BACKWARD ? 2 : 0));
             const size_t Me = e.eig.size();
             const bool ph = Me > 0 && e.phase_deg.size() == Me && e.coherence.size() == Me && e.expected_deg.size() == Me;
-            msg.add_value(static_cast<uint8_t>((e.is3d ? 1 : 0) | (ph ? 2 : 0)));
+            const bool cov = Me > 0 && e.R.size() == Me * Me;
+            msg.add_value(static_cast<uint8_t>((e.is3d ? 1 : 0) | (ph ? 2 : 0) | (e.noise ? 4 : 0) | (cov ? 8 : 0)));
             msg.add_value(static_cast<int8_t>(std::clamp(e.signal_dim, -1, 127)));
             msg.add_value(static_cast<int8_t>(std::clamp(e.est_sources, -1, 127)));
             msg.add_value(uint16_t(0));
@@ -616,6 +619,8 @@ string MessageBuilders::build_multi_doa_message() {
             if (ph)
                 for (const std::vector<float>* v : {&e.phase_deg, &e.coherence, &e.expected_deg})
                     for (float x : *v) msg.add_value(x);
+            if (cov)
+                for (const std::complex<float>& z : e.R) { msg.add_value(z.real()); msg.add_value(z.imag()); }
         }
     }
 

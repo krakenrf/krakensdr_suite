@@ -2351,6 +2351,7 @@ body.edu-on .doa-display .edu {display:block}
 .doa-display .edu canvas.edu-eig {height:84px}
 .edu-phr {display:flex;flex-wrap:wrap;gap:6px;justify-content:center}
 .doa-display .edu canvas.edu-pz {flex:0 0 190px;width:190px;height:190px}
+.doa-display .edu canvas.edu-rm {flex:1 1 200px;max-width:280px;min-width:0;height:220px}
 .doa-display .edu canvas.edu-phh {flex:1 1 220px;min-width:0;height:190px}
 .edu-chl {display:flex;gap:12px;justify-content:center;font-size:13px;margin:4px 0 2px;color:var(--t5)}
 .edu-leg {display:flex;flex-wrap:wrap;gap:4px;justify-content:center;margin:2px 0 4px}
@@ -18109,6 +18110,9 @@ function eduScan(v, buf, o, count) {
     e.eig = f32(M); e.bartlett = f32(n); e.capon = f32(n); e.mem = f32(n);
     // flag 2: each channel's phase against CH0 (deg), its coherence (0..1), the phase expected for MUSIC's peak
     if (fl & 2) { if (o + 12 * M > L) break; e.phase = f32(M); e.coh = f32(M); e.exp = f32(M); }
+    e.noise = (fl & 4) !== 0;   // flag 4: computed from noise-source samples
+    // flag 8: MUSIC's covariance, M x M row-major (re, im)
+    if (fl & 8) { if (o + 8 * M * M > L) break; e.R = f32(2 * M * M); }
     out[id] = e;
   }
   eduLastAt = Date.now();
@@ -18223,6 +18227,12 @@ function eduDrawPolar(p) {
     ctx.beginPath(); ctx.arc(x, y, c.a.k === 'music' ? 5 : 4, 0, 2 * Math.PI); ctx.fill();
     ctx.restore();
   }
+  if (p.edu.noise) {   // computed from the noise source, not the antennas
+    ctx.save();
+    ctx.font = 'bold ' + (11 * (p.fk || 1)) + 'px Arial'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillStyle = '#e3a842'; ctx.fillText('Noise source', 6, 6);
+    ctx.restore();
+  }
 }
 
 function eduLegHtml() {
@@ -18240,6 +18250,9 @@ function eduSideHtml(id) {
 function eduPanelHtml(id) {
   return `<div class="edu-cap" id="edu-cap-${id}"></div>` +
     `<canvas class="edu-eig" id="edu-eig-${id}" title="The covariance's eigenvalues: those above the noise floor are the sources"></canvas>` +
+    `<div class="edu-cap">Covariance R · magnitude (mean diagonal 1) · phase</div>` +
+    `<div class="edu-phr"><canvas class="edu-rm" id="edu-rm-${id}" title="|R|: each pair of channels' correlation"></canvas>` +
+    `<canvas class="edu-rm" id="edu-ra-${id}" title="arg R: each pair of channels' phase difference"></canvas></div>` +
     `<div class="edu-cap" title="Arrow: the phase now; shorter = less coherent. Ring: the phase expected from MUSIC's bearing">Phase vs CH0 · ○ expected</div>` +
     `<div class="edu-phr"><canvas class="edu-pz" id="edu-pz-${id}" title="Each channel's phase now"></canvas>` +
     `<canvas class="edu-phh" id="edu-phh-${id}" title="Each channel's phase, last ${EDU_PH_SEC} s"></canvas></div>` +
@@ -18445,7 +18458,9 @@ function eduDrawPanel(id) {
   }
   const cap = $id(`edu-cap-${id}`);
   if (cap) {
-    const t = `Eigenvalues · MUSIC: ${e.sdim} source${e.sdim === 1 ? '' : 's'} ` + (e.est >= 0 ? `(Auto, estimate ${e.est})` : '(set)') + (e.is3d ? ' · 3D: max over elevation' : '');
+    const ns = +($id('music-num-snapshots') || {}).value || 0, nl = +($id('music-snapshot-length') || {}).value || 0;
+    const t = `Eigenvalues · MUSIC: ${e.sdim} source${e.sdim === 1 ? '' : 's'} ` + (e.est >= 0 ? `(Auto, estimate ${e.est})` : '(set)') +
+      (ns && nl ? ` · N = ${ns} × ${nl}` : '') + (e.is3d ? ' · 3D: max over elevation' : '');
     if (cap.textContent !== t) cap.textContent = t;
   }
   const eig = $id(`edu-eig-${id}`), E = eig && eduCanvas(eig);
@@ -18469,7 +18484,49 @@ function eduDrawPanel(id) {
       ctx.fillText('λ' + (i + 1), L + i * bw + bw / 2, T + ph + 3);
     }
   }
+  eduDrawCov(id, e);
   eduDrawPhases(id, e);
+}
+
+// MUSIC's covariance as two M x M grids: |R| scaled to a mean diagonal of 1 (equal channel powers: the
+// off-diagonal cells are the pairs' coherence) and arg R in degrees (a cyclic hue). Cells labelled.
+function eduDrawCov(id, e) {
+  const cm = $id(`edu-rm-${id}`), ca = $id(`edu-ra-${id}`);
+  for (const [cv, ph] of [[cm, false], [ca, true]]) {
+    const C = cv && eduCanvas(cv);
+    if (!C) continue;
+    const {ctx, w, h} = C, M = e.M;
+    ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, w, h);
+    ctx.font = EDU_FONT; ctx.fillStyle = '#707883'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    if (!e.R || e.R.length !== 2 * M * M || M < 1) { ctx.fillText('No covariance from this receiver', w / 2, h / 2); continue; }
+    let dm = 0;
+    for (let i = 0; i < M; i++) dm += Math.hypot(e.R[2 * (i * M + i)], e.R[2 * (i * M + i) + 1]);
+    dm = dm > 0 ? dm / M : 1;
+    const Lh = 30, sz = Math.max(8, Math.min((w - Lh - 4) / M, (h - Lh - 4) / M)), x0 = Lh, y0 = Lh;
+    const fs = Math.max(8, Math.min(12, sz / 3.6));
+    for (let i = 0; i < M; i++) {
+      ctx.fillStyle = '#707883'; ctx.font = EDU_FONT;
+      ctx.fillText('CH' + i, x0 + i * sz + sz / 2, y0 - 10);
+      ctx.textAlign = 'right'; ctx.fillText('CH' + i, x0 - 4, y0 + i * sz + sz / 2); ctx.textAlign = 'center';
+      for (let j = 0; j < M; j++) {
+        const re = e.R[2 * (i * M + j)], im = e.R[2 * (i * M + j) + 1], mag = Math.hypot(re, im) / dm;
+        let fill, txt;
+        if (!ph) {
+          const l = 10 + 55 * Math.max(0, Math.min(1, mag));
+          fill = `hsl(210,65%,${l.toFixed(0)}%)`; txt = mag.toFixed(2);
+        } else {
+          const deg = Math.atan2(im, re) * 180 / Math.PI;
+          fill = `hsla(${((deg % 360) + 360) % 360},65%,45%,${(0.25 + 0.75 * Math.max(0, Math.min(1, mag))).toFixed(2)})`;
+          txt = Math.round(deg) + '°';
+        }
+        ctx.fillStyle = fill; ctx.fillRect(x0 + j * sz + 1, y0 + i * sz + 1, sz - 2, sz - 2);
+        if (sz >= 22) {
+          ctx.fillStyle = '#f0f3f6'; ctx.font = fs.toFixed(0) + 'px Arial';
+          ctx.fillText(txt, x0 + j * sz + sz / 2, y0 + i * sz + sz / 2);
+        }
+      }
+    }
+  }
 }
 
 // ============================================================================

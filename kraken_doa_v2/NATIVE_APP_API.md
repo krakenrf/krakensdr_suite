@@ -520,7 +520,7 @@ Then, repeated `count` times:
 | elements | uint8 | M |
 | topology | uint8 | 0 UCA (also the Wideband topology), 1 ULA, 2 custom |
 | half_plane | uint8 | 0 both, 1 forward, 2 backward (the mask in force; masked bins are `0.0`) |
-| flags | uint8 | bit 0: a 3D custom array - each azimuth is the maximum over elevation, as MUSIC's; bit 1: the channel phases follow the MEM curve |
+| flags | uint8 | bit 0: a 3D custom array - each azimuth is the maximum over elevation, as MUSIC's; bit 1: the channel phases follow the MEM curve; bit 2: computed from noise-source samples (no payload); bit 3: the covariance follows the phases |
 | signal_dim | int8 | the signal-subspace dimension MUSIC used for this frame |
 | est_sources | int8 | the automatic estimate (`MUSIC_SIGNAL_SOURCES:0`), -1 with a set number |
 | reserved | uint16 | 0 |
@@ -532,6 +532,7 @@ Then, repeated `count` times:
 | phase | float32 × M | flags bit 1 only: arg R[i,0] - channel i against ANT0, degrees (−180..180; ANT0 = 0) |
 | coherence | float32 × M | flags bit 1 only: \|R[i,0]\| / √(R[i,i] R[0,0]), 0..1 |
 | expected | float32 × M | flags bit 1 only: arg(aᵢ a₀*) of the steering vector at MUSIC's peak - the phases a plane wave from MUSIC's bearing gives (degrees; NaN: none) |
+| covariance | float32 × 2M² | flags bit 3 only: MUSIC's R (forward-backward averaged, trace-normalised, time-averaged), row-major, re then im per entry |
 
 All three come from the same R, eigendecomposition and steering vectors as
 this frame's `pseudospectrum`, with the same half-plane mask and offset;

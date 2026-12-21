@@ -112,6 +112,54 @@ plot - `src/signal_processing/edu_doa.cpp` (`include/signal_processing/edu_doa.h
   back to Coherent restores everything, Educational -> Wideband turns it
   off, an older receiver greys the option; no page errors
 
+## The lab (2026-12-21: the university's workflow)
+
+The customer's second letter asked for a lab in which students see each
+stage: synchronisation (estimating lags, phases, amplitudes from the noise
+source) and calibration (applying them) under their own control, the
+noise statistics of the bare receivers, DoA during every step (also
+uncalibrated - "precisely what makes the experiment educationally
+valuable"), a virtual source made from per-channel phase offsets, more
+methods (ESPRIT, Root-MUSIC), forward-backward averaging, spatial
+smoothing, the number of sources and snapshots, and the covariance's
+magnitude, phase and eigenvalues. Carl (2026-12-21): "start implementing
+the educational mode", in the plan's parts A (DoA through calibration, the
+covariance), B (a Calibration lab relaying heimdall's manual calibration,
+with a sample-alignment view), E (virtual source), C (receiver statistics),
+D (heimdall: lags shifted by a timed sample-clock offset, Carl's "scramble
+the lags by randomizing a PPM shift"), F (parametric methods). Choices made
+without his answer (the plan's open questions): the lab's own Manual mode
+switch (choosing Educational doesn't change heimdall's saved mode); the
+amplitude compensation is applied in kraken_doa only (heimdall measures
+gain but doesn't correct it - calibration.md); scramble defaults +-100
+samples at 50 ppm; isolating the inputs with the noise source off needs
+50 ohm terminators (said in the help).
+
+**A. DoA through the calibration** (`doa_music_held`, `doa_logger.cpp`):
+MUSIC is held while the noise source is on (`doa_is_calibrating`) unless
+Debug or Educational mode is on. Those frames are marked as before
+(`setNoiseInput`, `isResultNoise`): the DoA log, map DF, web mapper,
+Bearings, Voice to Text, the assistant and DOA_value.html skip them; only
+the page draws them. The trailer's flag 4 says so and the polar plot says
+"Noise source" (amber, top left). Talker DoA and the bearing spectrum keep
+their own gates.
+
+**A. The covariance**: flag 8 of the trailer carries MUSIC's R (after
+forward-backward averaging, trace normalisation and the temporal average;
+M x M row-major, f32 re / im; 200 bytes at M = 5). Under the eigenvalues,
+"Covariance R": two grids, the magnitude scaled to a mean diagonal of 1
+(with equal channel powers the off-diagonal cells are the pairs'
+coherence) and the phase in degrees (a cyclic hue, faded where the
+magnitude is small), each cell labelled (`eduDrawCov`). The eigenvalue
+caption adds N = snapshots x length (the Snapshots / Snap length
+sliders). Forward-backward averaging was already a switch (MUSIC DoA, ULA
+tab). Test (`em/t_a.py`, 11 checks): Coherent holds the DoA with the noise
+source on, Educational runs it (the phase history grows ~5 / s), flag 4 set
+and the label drawn, R Hermitian with trace 1, every off-diagonal |R| 1.00
+with the noise source, the grids drawn, N in the caption, the flag gone
+with the noise source off (one signal on the antennas: |R| 0.98), no page
+errors.
+
 ## Sizes (Carl, 2026-12-19: "The lower graphs are too small. I think we should be able to adjust the size of the DoA graph, and increase the font sizes. The DoA graph could be much smaller by default")
 
 Then: "Now the DoA graph is too small. It could probably be placed side by
@@ -261,9 +309,11 @@ as an option.
   mode is on and only for VFOs with extras: u32 0x31554445 "EDU1" | u32
   count | per VFO: u32 id | u32 n | u8 M | u8 topology (0 UCA, 1 ULA, 2
   custom) | u8 half-plane (0 both, 1 forward, 2 backward) | u8 flags (1 =
-  3D) | i8 signal dimension | i8 auto estimate (-1 = set) | u16 0 | f32
+  3D, 2 phases follow, 4 noise-source frame, 8 covariance follows) | i8 signal dimension | i8 auto estimate (-1 = set) | u16 0 | f32
   offset | f32 eigenvalues[M] (largest first) | f32 Bartlett[n] | f32
-  Capon[n] | f32 MEM[n] (linear). ~4.4 KB per VFO at 5 frames / s
+  Capon[n] | f32 MEM[n] (linear) [| flag 2: f32 phase[M], coherence[M],
+  expected[M]] [| flag 8: f32 R[M*M] re, im, row-major]. ~4.4 KB per VFO at
+  5 frames / s
 - Why a trailer and not a new message type: the page's binary dispatch
   falls through to the type 0 FFT parser for an unknown type (an older page
   in an open tab would draw a new type as a spectrum), and a per-VFO tail

@@ -1148,7 +1148,7 @@ void DataReceiver::decimation_processor_thread() {
                         const bool noise_held = doa_is_calibrating();
                         const bool retune_held = doa_retune_hold_active();
                         const bool doa_held = noise_held || retune_held;
-                        const bool music_held = retune_held || doa_display_held(noise_held);
+                        const bool music_held = retune_held || doa_music_held(noise_held);   // (Educational: runs through it)
                         if (!wideband_enabled &&
                             squelch_allows_music &&
                             !music_held &&

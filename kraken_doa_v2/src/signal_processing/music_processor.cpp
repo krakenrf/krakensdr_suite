@@ -814,6 +814,15 @@ void MUSICProcessor::updateEducationalLocked(const Eigen::VectorXd& lambda, cons
     edu_.topology = current_topology;
     edu_.half = activeOutputMode();
     edu_.is3d = use_2d;
+    edu_.noise = noise_input_;
+    edu_.R.resize(static_cast<size_t>(M * M));
+    if (correlation_matrix_.rows() == M && correlation_matrix_.cols() == M) {
+        for (Eigen::Index r = 0; r < M; r++)
+            for (Eigen::Index c = 0; c < M; c++)
+                edu_.R[static_cast<size_t>(r * M + c)] = std::complex<float>(correlation_matrix_(r, c));
+    } else {
+        edu_.R.clear();
+    }
     edu_valid_ = true;
 }
 

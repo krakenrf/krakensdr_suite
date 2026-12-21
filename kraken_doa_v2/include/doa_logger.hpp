@@ -73,6 +73,12 @@ void set_doa_debug_enabled(bool on);
 // separate (data_receiver.cpp).
 bool doa_display_held(bool calibrating);
 inline bool doa_display_held() { return doa_display_held(doa_is_calibrating()); }
+// MUSIC itself (data_receiver.cpp): as doa_display_held, and Educational mode
+// runs it through the noise source too (the lab watches the DoA while it
+// calibrates). Those frames are marked (setNoiseInput): only the page shows
+// them - the logger, map, web mapper, Bearings, Voice to Text, the assistant
+// and DOA_value.html skip them as before.
+bool doa_music_held(bool calibrating);
 
 // A VFO's received power as V1 and the Android app report it ("power"): the
 // peak of the averaged FFT across the VFO passband in dBFS, clamped to

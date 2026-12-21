@@ -158,6 +158,9 @@ public:
         // each channel against element 0 (edu_doa::channel_phases): measured phase (deg), coherence
         // (0..1), the phase a plane wave from MUSIC's peak would give (deg); M values each, or empty
         std::vector<float> phase_deg, coherence, expected_deg;
+        // R as MUSIC used it (forward-backward, trace-normalised, averaged), M x M row-major
+        std::vector<std::complex<float>> R;
+        bool noise = false;                     // computed from noise-source samples (Debug / Educational)
     };
     // false: mode off, no published frame with them yet, or MUSIC has none
     bool getEducational(EduSpectra* out) const;
