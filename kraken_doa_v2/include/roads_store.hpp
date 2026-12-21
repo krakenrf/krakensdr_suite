@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -87,13 +88,18 @@ struct Download {
     std::atomic<int64_t> total{0}, got{0};   // the server's length; bytes held in <id>.upload
     std::atomic<bool> cancel{false};          // ROADS_DEL, the receiver's stop
     int64_t t0_ms = 0;
+    // rule S38: a Cancel that gave up waiting for the thread sets `abandoned` (under fmu); the thread and
+    // download_end touch <id>.upload / .osm.pbf / .name.next only under fmu and while it is false
+    std::mutex fmu;
+    std::atomic<bool> abandoned{false};
 };
 using DownloadP = std::shared_ptr<Download>;
 // The free space rule S6 asks for an extract of `length` bytes of region `id` (*need), and
 // whether it may come: "" = yes, else the sentence (the room, the region count)
 std::string room_for(const std::string& id, int64_t length, int64_t* need);
-// The row `downloading` (rule S23): "" = taken (the download is the one running; its ack published),
-// else the refusal (its ack published when req is usable)
+// The row `downloading` (rule S23; from the ack on, before any request: rule S35 - total 0 until the
+// server's first answer): "" = taken (the download is the one running; its ack published), else the
+// refusal (its ack published when req is usable). Takes the store's lock only (any thread)
 std::string download_begin(const std::string& req, const DownloadP& d);
 // The server's length (a changed file): the row's bytes
 void download_total(const DownloadP& d, int64_t total);

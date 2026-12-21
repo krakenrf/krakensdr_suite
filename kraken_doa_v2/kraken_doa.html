@@ -33389,7 +33389,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (rdUp && !regs.some(r => r.id === rdUp.id)) regs.unshift({id: rdUp.id, name: rdUp.id, state: 'uploading', pct: 0});
     if (rdUp && rdUp.wait) { const i = regs.findIndex(r => r.id === rdUp.id); if (i >= 0 && regs[i].state === 'uploading') regs[i] = Object.assign({}, regs[i], {retry: 1}); }
     if (rdStop && !rdUp && !regs.some(r => r.id === rdStop.id && r.state !== 'ready')) regs.unshift({id: rdStop.id, name: rdStop.id, state: 'stopped'});
-    if (rdGet && !regs.some(r => r.id === rdGet.id)) regs.unshift({id: rdGet.id, name: rdGet.name, state: 'downloading', pct: 0});
+    if (rdGet && !regs.some(r => r.id === rdGet.id)) regs.unshift({id: rdGet.id, name: rdGet.name, src: rdGet.cid, state: 'downloading', pct: 0});
     return regs;
   }
   function rdHtml() {
@@ -33508,6 +33508,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const id = rdIdOfCat(cid);
     return rdRows().find(r => r.src === cid || (!r.src && r.id === id)) || null;
   }
+  // P24: the region this catalogue entry is - its catalogue id as the row's src; a row of that id from
+  // another origin (a file added, another catalogue id) is not it
+  function rdOwnRow(cid) { return rdRows().find(r => r.src === cid) || null; }
   // a row's state words (rule P1's) for a result that is already a region
   function rdStateWords(r) {
     const pct = Math.max(0, Math.min(100, offI(r.pct)));
@@ -33520,7 +33523,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     return '';
   }
   function rdResHtml(x, i) {
-    const r = rdRowOf(x.id), w = r ? (r.state === 'ready' ? 'Ready' : rdStateWords(r)) : '';
+    const r = rdOwnRow(x.id), w = r ? (r.state === 'ready' ? 'Ready' : rdStateWords(r)) : '';
     return `<button type="button" class="ov-it" data-act="rdpick" data-area="${escapeHtml(x.id)}" data-k="rdr${i}"><span class="nm">${offTx(x.name)}</span>` +
       (w ? `<span class="d">${w}</span>` : '') + (x.up.length ? `<span class="d">${offTx(x.up.join(', '))}</span>` : '') + `</button>`;
   }
@@ -33531,7 +33534,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (rdCat && rdCat.stale && rdCat.date) h += `<div class="off-note">List of ${rdCat.date}</div>`;
     const p = rdPick;
     if (p) {
-      const r = rdRowOf(p.id);
+      const r = rdOwnRow(p.id);
       let line;
       if (r && r.state === 'ready') {
         // (newer: the server's file more than a day after the region's roads)
@@ -33588,7 +33591,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const r = res();
     if (r.length) { rdPickRes(r[0].dataset.area); return; }
     const q = rdQ.trim();
-    if (q && rdCat && rdCat.list && !rdMatch(q).length && !(rdGeo && rdGeo.q === q)) rdGeoFind(q);
+    // (P23: Enter again after a place search that failed asks again)
+    if (q && rdCat && rdCat.list && !rdMatch(q).length && !(rdGeo && rdGeo.q === q && rdGeo.st !== 'err')) rdGeoFind(q);
   }
   function rdResKey(e) {
     const b = e.target.closest && e.target.closest('[data-act=rdpick]');
@@ -33671,17 +33675,28 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     return seg.length ? Float64Array.from(seg) : null;
   }
-  // Download / Update (P14): ROADS_GET; the row is the receiver's from then (only "Downloading 0 %" before)
-  function rdGo(cid) {
+  // Download / Update (P14): ROADS_GET; the row is the receiver's from then (only "Downloading 0 %" before).
+  // P24: an id held by a region of another origin (a file added, another catalogue id) asks first.
+  // P22: the page's own row lasts until the ack, or 15 s without one
+  function rdGo(cid, asked) {
     const x = rdCat && rdCat.byId && rdCat.byId.get(cid);
     const id = rdIdOfCat(cid), r = rdRows().find(q => q.id === id);
+    if (!asked && r && r.src !== cid) {
+      const nm = offPlain(r.name || id);
+      uiThen(uiConfirm({title: 'Replace road data', icon: 'download', ok: 'Replace', text: ['Replace "', {b: nm}, '"?']}), () => rdGo(cid, true));
+      return;
+    }
     const name = x ? x.name : r ? r.name || id : id;
+    const g = !r || r.state === 'failed' ? {id, cid, name} : null;
     if (!rdCmd('ROADS_GET', {id: cid}, a => {
-      if (rdGet && rdGet.cid === cid) rdGet = null;
+      if (rdGet && (rdGet === g || rdGet.cid === cid)) rdGet = null;
       if (!a.ok) rdSay(a.error || 'Refused by the receiver');
       offRender();
     })) return;
-    if (!r || r.state === 'failed') rdGet = {id, cid, name};
+    if (g) {
+      rdGet = g;
+      setTimeout(() => { if (rdGet === g) { rdGet = null; offRender(); } }, 15000);
+    }
     // (P14: the pick goes and the field is emptied - the region's row is the one place that shows the download)
     if (rdPick) { rdPick = null; mapDraw(); }
     rdQ = ''; rdGeo = null;

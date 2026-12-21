@@ -1209,17 +1209,26 @@ void cmd_del(const std::string& req, const std::string& id) {
     if (dl) {   // rule S25: the request cut, the part file removed - its thread ends within a slice (200 ms)
         dl->cancel.store(true);
         const int64_t end = steady_ms() + 2000;
-        for (;;) {
+        bool gone = false;
+        while (!gone) {
             {
                 std::lock_guard<std::mutex> lk(g_mu);
-                if (g_dl != dl) break;
-                if (steady_ms() >= end) {   // (its thread is stuck - a name lookup: the row and the file go without it)
-                    g_dl.reset();
-                    std::cerr << "Road data: the download of " << L(id) << " did not stop within 2 s - left to end by itself" << std::endl;
-                    break;
-                }
+                gone = g_dl != dl;
             }
+            if (gone || steady_ms() >= end) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        if (!gone) {   // (its thread is held up - a drive that takes seconds to sync): rule S38, it touches
+                       // nothing of this id from here; the row and the file go without it
+            {
+                std::lock_guard<std::mutex> fl(dl->fmu);
+                dl->abandoned.store(true);
+            }
+            {
+                std::lock_guard<std::mutex> lk(g_mu);
+                if (g_dl == dl) g_dl.reset();
+            }
+            std::cerr << "Road data: the download of " << L(id) << " did not stop within 2 s - it ends by itself and touches nothing of it" << std::endl;
         }
     }
     if (preparing && g_child && g_child->id == id) {
@@ -1664,7 +1673,7 @@ std::string download_begin(const std::string& req, const DownloadP& d) {
         post_ack(req, false, why);
         return why;
     }
-    std::cout << "Road data: downloading " << L(d->id) << " (" << mb(static_cast<uint64_t>(std::max<int64_t>(0, d->total.load()))) << ")" << std::endl;
+    std::cout << "Road data: downloading " << L(d->id) << std::endl;
     post_ack(req, true, "");
     changed();
     return "";
@@ -1685,23 +1694,29 @@ void download_end(const DownloadP& d, bool ok, const std::string& why_in) {
     std::string why = why_in;
     const std::string part = download_path(d->id), final_path = in_dir(d->id + ".osm.pbf");
     bool placed = false;
-    if (ok && !d->cancel.load()) {
-        // from here an upload's path (rule S23): the extract with its name (rule S21), then queued
-        write_names(names_path(d->id, true), d->src, d->name);
-        if (fs_replace(part, final_path) != 0) {
-            why = std::string("Can't put the file in place: ") + std::strerror(errno);
-            remove_quiet(names_path(d->id, true));
-        } else {
-            placed = true;
-            fs_fsync_dir(DIR);
+    {   // rule S38: the files only while the download is still the store's (a Cancel that gave up on it
+        // marks it abandoned under this lock)
+        std::lock_guard<std::mutex> fl(d->fmu);
+        if (!d->abandoned.load()) {
+            if (ok && !d->cancel.load()) {
+                // from here an upload's path (rule S23): the extract with its name (rule S21), then queued
+                write_names(names_path(d->id, true), d->src, d->name);
+                if (fs_replace(part, final_path) != 0) {
+                    why = std::string("Can't put the file in place: ") + std::strerror(errno);
+                    remove_quiet(names_path(d->id, true));
+                } else {
+                    placed = true;
+                    fs_fsync_dir(DIR);
+                }
+            }
+            if (!placed) remove_quiet(part);
         }
     }
-    if (!placed) remove_quiet(part);
     const bool cancelled = !placed && why.empty();
     {
         std::lock_guard<std::mutex> lk(g_mu);
         auto it = g_regions.find(d->id);
-        if (g_dl == d && it != g_regions.end() && it->second.job == Job::Downloading) {
+        if (g_dl == d && !d->abandoned.load() && it != g_regions.end() && it->second.job == Job::Downloading) {
             Region& r = it->second;
             if (placed) {
                 r.job = Job::Queued;

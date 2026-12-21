@@ -54,6 +54,9 @@ constexpr int ROADS_CATALOG_MAX = 2000;                           // entries kep
 constexpr int64_t ROADS_CATALOG_MAX_AGE_S = 604800;               // a younger copy (7 days) is used without a request
 constexpr int ROADS_GET_RETRIES = 8;                              // breaks in a row before a download fails
 constexpr int ROADS_GET_TIMEOUT_S = 60;                           // no byte for this long: a break
+constexpr int ROADS_CATALOG_TIMEOUT_S = 120;                      // the region list's fetch ends by then (rule S40)
+constexpr int ROADS_ASK_TIMEOUT_S = 30;                           // a size request's chain of redirects ends by then (rule S40)
+constexpr int64_t ROADS_OUTLINE_IN_MAX = 100000;                  // an entry with more points: its bounding box as outline (rule S40)
 constexpr int ROADS_UPLOAD_IDLE_S = 120;                          // an upload's body: no byte for this long ends it (rule S32)
 constexpr int ROADS_UPLOAD_STALE_S = 5;                           // a new try of the same id takes the place of an upload this long without a byte (rule S34)
 

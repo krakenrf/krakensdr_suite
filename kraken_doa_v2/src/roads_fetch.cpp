@@ -8,6 +8,7 @@
 #include "utils/fs_compat.hpp"
 #include "utils/json_escape.hpp"
 #include "utils/log_sanitize.hpp"
+#include "utils/parse_num.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -16,6 +17,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -25,8 +27,10 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #ifndef _WIN32
@@ -422,11 +426,12 @@ bool same_host(const https::Url& a, const https::Url& b) {
 
 // a geometry's "coordinates": Polygon (depth 3) or MultiPolygon (depth 4) into polys. false: a fault
 // in the JSON (bad()); an unusable shape leaves polys empty
-bool read_coords(JR& j, int depth, std::vector<Poly>* polys, int64_t* points) {
+bool read_coords(JR& j, int depth, std::vector<Poly>* polys, int64_t* points, const std::atomic<bool>* stop) {
     auto read_ring = [&](std::vector<double>* raw, bool* usable) {
         bool f1 = true;
         if (!j.eat('[')) { j.fail(); return false; }
         while (j.element(&f1)) {
+            if ((*points & 0xFFFF) == 0 && stop && stop->load()) { j.fail(); return false; }   // (rule S40: the stop flag)
             if (!j.eat('[')) { j.fail(); return false; }
             bool f2 = true;
             double v[2] = {0, 0};
@@ -438,7 +443,7 @@ bool read_coords(JR& j, int depth, std::vector<Poly>* polys, int64_t* points) {
                 n++;
             }
             if (j.bad()) return false;
-            if (n < 2 || !std::isfinite(v[0]) || !std::isfinite(v[1]) || std::fabs(v[0]) > 540 || std::fabs(v[1]) > 90) *usable = false;
+            if (n < 2 || !is_finite_value(v[0]) || !is_finite_value(v[1]) || std::fabs(v[0]) > 540 || std::fabs(v[1]) > 90) *usable = false;
             if (++*points > POINTS_MAX) *usable = false;
             if (*usable) { raw->push_back(v[0]); raw->push_back(v[1]); }
         }
@@ -484,8 +489,9 @@ bool read_coords(JR& j, int depth, std::vector<Poly>* polys, int64_t* points) {
 // host, rule S20). Also reads the receiver's own copy (its "kraken" member: src, fetched_ms).
 // false = not such a list (*why for the log)
 bool parse_catalog(std::string_view text, const https::Url& base, Catalog* out, std::string* why, std::string* saved_src = nullptr,
-                   int64_t* saved_ms = nullptr) {
+                   int64_t* saved_ms = nullptr, const std::atomic<bool>* stop = nullptr) {
     JR j(text);
+    std::set<std::string> ids;   // store ids taken (two catalogue ids, one store id: the first)
     if (!j.eat('{')) { *why = "not a JSON object"; return false; }
     bool first = true, had_features = false;
     std::string key;
@@ -508,6 +514,7 @@ bool parse_catalog(std::string_view text, const https::Url& base, Catalog* out, 
         had_features = true;
         bool ff = true;
         while (j.element(&ff)) {
+            if (stop && stop->load()) { *why = "stopped"; return false; }
             if (j.peek() != '{') { j.skip(); dropped++; continue; }
             j.eat('{');
             Entry e;
@@ -548,7 +555,7 @@ bool parse_catalog(std::string_view text, const https::Url& base, Catalog* out, 
                         if (gk == "type" && j.peek() == '"') j.str(&gtype);
                         else if (gk == "coordinates" && j.peek() == '[') {
                             depth = j.open_depth();
-                            if (!read_coords(j, depth, &polys, &points)) break;
+                            if (!read_coords(j, depth, &polys, &points, stop)) break;
                         } else {
                             j.skip();
                         }
@@ -560,8 +567,22 @@ bool parse_catalog(std::string_view text, const https::Url& base, Catalog* out, 
             }
             if (j.bad()) break;
             // an entry without an id, a name or a usable address is left out (rule S19)
-            for (const char* br : {"<br />", "<br/>", "<br>"})   // (the index's own line breaks, e.g. "Województwo dolnośląskie<br />(Lower Silesian Voivodeship)")
-                for (size_t q; (q = e.name.find(br)) != std::string::npos;) e.name.replace(q, std::strlen(br), " ");
+            // (rule S40: cut to what can be kept before anything is rewritten - linear in the text)
+            if (e.name.size() > 800) e.name.resize(800);
+            if (e.parent.size() > 800) e.parent.resize(800);
+            if (e.cid.size() > 101) e.cid.resize(101);
+            {   // the index's own line breaks, e.g. "Województwo dolnośląskie<br />(Lower Silesian Voivodeship)": one pass
+                std::string nm;
+                nm.reserve(e.name.size());
+                for (size_t q = 0; q < e.name.size();) {
+                    size_t m = 0;
+                    for (const char* br : {"<br />", "<br/>", "<br>"})
+                        if (e.name.compare(q, std::strlen(br), br) == 0) { m = std::strlen(br); break; }
+                    if (m) { nm += ' '; q += m; }
+                    else nm += e.name[q++];
+                }
+                e.name = std::move(nm);
+            }
             e.name = clean_text_of(e.name, 100);
             e.parent = clean_text_of(e.parent, 100);
             bool ok = has_props && !e.cid.empty() && e.cid.size() <= 100 && !e.name.empty() && e.cid == clean_text_of(e.cid, 100);
@@ -572,8 +593,7 @@ bool parse_catalog(std::string_view text, const https::Url& base, Catalog* out, 
                 ok = !e.id.empty() && https::parse_url(e.url, &u, &err) && same_host(u, base) && fs_portable_name(e.id + ".osm.pbf");
             }
             if (ok && out->by_cid.count(e.cid)) ok = false;
-            if (ok)
-                for (const Entry& o : out->e) if (o.id == e.id) { ok = false; break; }   // (two catalogue ids, one store id: the first)
+            if (ok && ids.count(e.id)) ok = false;
             if (!ok) { dropped++; continue; }
             if (static_cast<int>(out->e.size()) >= ROADS_CATALOG_MAX) { dropped++; continue; }
             for (const Poly& p : e.polys) {
@@ -583,6 +603,7 @@ bool parse_catalog(std::string_view text, const https::Url& base, Catalog* out, 
                 e.area += std::max(0.0, a);
             }
             out->by_cid[e.cid] = out->e.size();
+            ids.insert(e.id);
             out->e.push_back(std::move(e));
         }
     }
@@ -601,27 +622,50 @@ bool parse_catalog(std::string_view text, const https::Url& base, Catalog* out, 
     return true;
 }
 
+// a coordinate as the saved copy has it: 7 places, trailing zeros dropped ("174.5", "-36")
+void put_coord(std::ostringstream& o, double v) {
+    char b[48];
+    std::snprintf(b, sizeof b, "%.7f", v);
+    size_t n = std::strlen(b);
+    while (n > 0 && b[n - 1] == '0') n--;
+    if (n > 0 && b[n - 1] == '.') n--;
+    if (n == 2 && b[0] == '-' && b[1] == '0') { b[0] = '0'; n = 1; }
+    o.write(b, static_cast<std::streamsize>(n));
+}
+// the points of a ring a stride keeps: every `stride`-th and the closing one, at least 4 (or all)
+template <class F> void ring_stride(size_t n, size_t stride, F f) {
+    if (n <= 4 || stride <= 1) { for (size_t k = 0; k < n; k++) f(k); return; }
+    const size_t st = std::max<size_t>(1, std::min(stride, (n - 1) / 3));
+    for (size_t k = 0; k + 1 < n; k += st) f(k);
+    f(n - 1);
+}
+
 // the receiver's own copy (rule S19's roads/catalog.json): itself a FeatureCollection of the entries
-// kept (their walked rings), with "kraken":{"src","fetched_ms"}
-std::string catalog_file_text(const Catalog& c) {
+// kept (their walked rings), with "kraken":{"src","fetched_ms"}. stride > 1: every stride-th point of a
+// ring (rule S41: what is saved stays under what the loader takes); 0: no outlines at all
+std::string catalog_file_text(const Catalog& c, size_t stride = 1) {
     std::ostringstream o;
-    char b[64];
     o << "{\"type\":\"FeatureCollection\",\"kraken\":{\"src\":\"" << json_escape(c.src) << "\",\"fetched_ms\":" << c.fetched_ms << "},\"features\":[";
     for (size_t i = 0; i < c.e.size(); i++) {
         const Entry& e = c.e[i];
         o << (i ? ",\n" : "\n") << "{\"type\":\"Feature\",\"properties\":{\"id\":\"" << json_escape(e.cid) << "\",\"name\":\"" << json_escape(e.name)
           << "\",\"parent\":\"" << json_escape(e.parent) << "\",\"urls\":{\"pbf\":\"" << json_escape(e.url) << "\"}},\"geometry\":";
-        if (e.polys.empty()) { o << "null}"; continue; }
+        if (e.polys.empty() || stride == 0) { o << "null}"; continue; }
         o << "{\"type\":\"MultiPolygon\",\"coordinates\":[";
         for (size_t p = 0; p < e.polys.size(); p++) {
             o << (p ? ",[" : "[");
             for (size_t r = 0; r < e.polys[p].rings.size(); r++) {
                 o << (r ? ",[" : "[");
                 const auto& ll = e.polys[p].rings[r].ll;
-                for (size_t k = 0; k < ll.size(); k += 2) {
-                    std::snprintf(b, sizeof b, "%s[%.7f,%.7f]", k ? "," : "", ll[k], ll[k + 1]);
-                    o << b;
-                }
+                bool f1 = true;
+                ring_stride(ll.size() / 2, stride, [&](size_t k) {
+                    o << (f1 ? "[" : ",[");
+                    f1 = false;
+                    put_coord(o, ll[2 * k]);
+                    o << ',';
+                    put_coord(o, ll[2 * k + 1]);
+                    o << ']';
+                });
                 o << ']';
             }
             o << ']';
@@ -633,107 +677,143 @@ std::string catalog_file_text(const Catalog& c) {
 }
 
 // --- the outline for ROADS_ASK: the outer rings, at most OUTLINE_MAX_POINTS points in all ------------
-// Douglas-Peucker per ring (a closed ring split at its first point and the point farthest from it),
-// the tolerance found by halving so that the whole stays within the budget; each ring keeps at least
-// 4 points (3 corners + the closing one); with more rings than the budget allows, the largest first
-size_t dp_mark(const std::vector<double>& ll, double eps, std::vector<char>* keep) {
-    const size_t n = ll.size() / 2;
-    keep->assign(n, 0);
-    if (n < 4) { keep->assign(n, 1); return n; }
-    double lat = 0;
-    for (size_t i = 0; i < n; i++) lat += ll[2 * i + 1];
-    const double kx = std::cos(lat / static_cast<double>(n) * PI / 180.0);
-    auto X = [&](size_t i) { return ll[2 * i] * kx; };
-    auto Y = [&](size_t i) { return ll[2 * i + 1]; };
-    auto dist = [&](size_t a, size_t b, size_t i) {
-        const double dx = X(b) - X(a), dy = Y(b) - Y(a), l2 = dx * dx + dy * dy;
-        double t = l2 > 0 ? ((X(i) - X(a)) * dx + (Y(i) - Y(a)) * dy) / l2 : 0;
-        t = std::clamp(t, 0.0, 1.0);
-        const double ex = X(a) + t * dx - X(i), ey = Y(a) + t * dy - Y(i);
-        return std::sqrt(ex * ex + ey * ey);
-    };
-    size_t far = 1;
-    double fd = -1;
-    for (size_t i = 1; i + 1 < n; i++) {
-        const double dx = X(i) - X(0), dy = Y(i) - Y(0), d = dx * dx + dy * dy;
-        if (d > fd) { fd = d; far = i; }
+// In bounded time (rule S40): an entry of more than ROADS_OUTLINE_IN_MAX points gets its bounding box;
+// otherwise the rings (the largest first, at most budget / 4 of them) are first thinned to at most
+// OUTLINE_PRE_MAX points by an even stride, then one Douglas-Peucker pass gives every point its weight
+// (the distance at which it would be kept, never more than its parent span's), and the heaviest points
+// up to the budget are kept. Each ring keeps at least 4 points (its first and closing point, the point
+// farthest from the first, the point farthest from that line). The stop flag is looked at as it goes.
+constexpr size_t OUTLINE_PRE_MAX = 10000;
+
+std::string ring_json(const std::vector<std::pair<double, double>>& pts) {
+    std::ostringstream o;
+    char b[64];
+    o << '[';
+    for (size_t k = 0; k < pts.size(); k++) {
+        std::snprintf(b, sizeof b, "%s[%.5f,%.5f]", k ? "," : "", pts[k].first, pts[k].second);
+        o << b;
     }
-    (*keep)[0] = (*keep)[n - 1] = (*keep)[far] = 1;
-    // the third corner: the point farthest from the line first - far (either half)
-    size_t third = far == 1 ? 2 : 1;
-    double td = -1;
-    for (size_t i = 1; i + 1 < n; i++) {
-        if (i == far) continue;
-        const double d = dist(0, far, i);
-        if (d > td) { td = d; third = i; }
-    }
-    (*keep)[third] = 1;
-    std::vector<std::pair<size_t, size_t>> st = {{0, far}, {far, n - 1}};
-    while (!st.empty()) {
-        const auto [a, b] = st.back();
-        st.pop_back();
-        if (b <= a + 1) continue;
-        size_t best = a;
-        double bd = -1;
-        for (size_t i = a + 1; i < b; i++) {
-            const double d = dist(a, b, i);
-            if (d > bd) { bd = d; best = i; }
-        }
-        if (bd > eps || (*keep)[best]) {
-            (*keep)[best] = 1;
-            st.push_back({a, best});
-            st.push_back({best, b});
-        } else {
-            // the forced third corner may lie inside a dropped span: split there too
-            for (size_t i = a + 1; i < b; i++)
-                if ((*keep)[i]) { st.push_back({a, i}); st.push_back({i, b}); break; }
-        }
-    }
-    size_t c = 0;
-    for (char k : *keep) c += k ? 1 : 0;
-    return c;
+    o << ']';
+    return o.str();
 }
 
-std::string outline_json(const Entry& e) {
+std::string outline_box(const Entry& e) {
+    const Ring* big = nullptr;
+    for (const Poly& p : e.polys)
+        if (!p.rings.empty() && (!big || p.rings[0].area > big->area)) big = &p.rings[0];
+    if (!big) return "[]";
+    const double cx = (big->x0 + big->x1) / 2;
+    double x0 = big->x0, x1 = big->x1, y0 = big->y0, y1 = big->y1;
+    for (const Poly& p : e.polys) {
+        if (p.rings.empty()) continue;
+        const Ring& r = p.rings[0];
+        const double sh = 360.0 * std::round((cx - (r.x0 + r.x1) / 2) / 360.0);   // (the copy nearest the largest ring)
+        x0 = std::min(x0, r.x0 + sh); x1 = std::max(x1, r.x1 + sh);
+        y0 = std::min(y0, r.y0); y1 = std::max(y1, r.y1);
+    }
+    return "[" + ring_json({{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}, {x0, y0}}) + "]";
+}
+
+std::string outline_json(const Entry& e, const std::atomic<bool>* stop) {
+    int64_t all = 0;
+    for (const Poly& p : e.polys)
+        for (const Ring& r : p.rings) all += static_cast<int64_t>(r.ll.size() / 2);
+    if (all > ROADS_OUTLINE_IN_MAX) return outline_box(e);
     std::vector<const Ring*> rings;
     for (const Poly& p : e.polys) if (!p.rings.empty() && p.rings[0].ll.size() >= 8) rings.push_back(&p.rings[0]);
     std::sort(rings.begin(), rings.end(), [](const Ring* a, const Ring* b) { return a->area > b->area; });
     if (rings.size() > OUTLINE_MAX_POINTS / 4) rings.resize(OUTLINE_MAX_POINTS / 4);
     size_t total = 0;
     for (const Ring* r : rings) total += r->ll.size() / 2;
-    std::vector<std::vector<char>> keep(rings.size());
-    auto count = [&](double eps) {
-        size_t t = 0;
-        for (size_t i = 0; i < rings.size(); i++) t += dp_mark(rings[i]->ll, eps, &keep[i]);
-        return t;
-    };
-    if (total > OUTLINE_MAX_POINTS) {
-        double lo = 0, hi = 0;
-        for (const Ring* r : rings) hi = std::max({hi, r->x1 - r->x0, r->y1 - r->y0});
-        hi = std::max(hi, 1e-6);
-        for (int it = 0; it < 40; it++) {
-            const double mid = (lo + hi) / 2;
-            if (count(mid) > OUTLINE_MAX_POINTS) lo = mid;
-            else hi = mid;
+    const size_t stride = total > OUTLINE_PRE_MAX ? (total + OUTLINE_PRE_MAX - 1) / OUTLINE_PRE_MAX : 1;
+    struct R { std::vector<std::pair<double, double>> p; std::vector<double> w; };
+    std::vector<R> rs(rings.size());
+    constexpr double FORCED = 1e300;
+    int64_t work = 0;
+    bool stopped = false;
+    for (size_t ri = 0; ri < rings.size() && !stopped; ri++) {
+        const auto& ll = rings[ri]->ll;
+        auto& P = rs[ri].p;
+        ring_stride(ll.size() / 2, stride, [&](size_t k) { P.push_back({ll[2 * k], ll[2 * k + 1]}); });
+        const size_t n = P.size();
+        auto& W = rs[ri].w;
+        W.assign(n, -1.0);
+        if (n <= 4) { W.assign(n, FORCED); continue; }
+        double lat = 0;
+        for (auto& q : P) lat += q.second;
+        const double kx = std::cos(lat / static_cast<double>(n) * PI / 180.0);
+        auto dist = [&](size_t a, size_t b, size_t i) {
+            const double ax = P[a].first * kx, ay = P[a].second, dx = P[b].first * kx - ax, dy = P[b].second - ay, l2 = dx * dx + dy * dy;
+            const double px = P[i].first * kx - ax, py = P[i].second - ay;
+            const double t = l2 > 0 ? std::clamp((px * dx + py * dy) / l2, 0.0, 1.0) : 0.0;
+            const double ex = t * dx - px, ey = t * dy - py;
+            return std::sqrt(ex * ex + ey * ey);
+        };
+        size_t far = 1;
+        double fd = -1;
+        for (size_t i = 1; i + 1 < n; i++) {
+            const double dx = (P[i].first - P[0].first) * kx, dy = P[i].second - P[0].second, d = dx * dx + dy * dy;
+            if (d > fd) { fd = d; far = i; }
         }
-        count(hi);
-    } else {
-        for (size_t i = 0; i < rings.size(); i++) keep[i].assign(rings[i]->ll.size() / 2, 1);
+        W[0] = W[n - 1] = W[far] = FORCED;
+        std::vector<std::tuple<size_t, size_t, double>> st = {{0, far, FORCED}, {far, n - 1, FORCED}};
+        bool third = false;   // (the first split of all: the point farthest from the line first - far, either half)
+        size_t tb = 0;
+        double td = -1;
+        for (size_t i = 1; i + 1 < n; i++) {
+            if (i == far) continue;
+            const double d = dist(0, far, i);
+            if (d > td) { td = d; tb = i; third = true; }
+        }
+        if (third) W[tb] = FORCED;
+        while (!st.empty()) {
+            const auto [a, b, bound] = st.back();
+            st.pop_back();
+            if (b <= a + 1) continue;
+            size_t best = a + 1;
+            double bd = -1;
+            for (size_t i = a + 1; i < b; i++) {
+                const double d = dist(a, b, i);
+                if (d > bd) { bd = d; best = i; }
+            }
+            work += static_cast<int64_t>(b - a);
+            if (work > (int64_t(1) << 20)) { work = 0; if (stop && stop->load()) { stopped = true; break; } }
+            const double w = W[best] >= FORCED ? FORCED : std::min(bd, bound);
+            W[best] = w;
+            st.push_back({a, best, w});
+            st.push_back({best, b, w});
+        }
+    }
+    if (stopped) return "[]";
+    // the budget: the forced points, then the heaviest of the rest
+    size_t forced = 0;
+    std::vector<double> rest;
+    for (auto& r : rs)
+        for (double w : r.w) { if (w >= FORCED) forced++; else rest.push_back(w); }
+    double thr = -1;
+    size_t ties = SIZE_MAX;   // points of weight == thr still taken
+    if (forced + rest.size() > OUTLINE_MAX_POINTS) {
+        const size_t room = OUTLINE_MAX_POINTS > forced ? OUTLINE_MAX_POINTS - forced : 0;
+        if (room == 0) thr = FORCED;
+        else {
+            std::nth_element(rest.begin(), rest.begin() + static_cast<std::ptrdiff_t>(room - 1), rest.end(), std::greater<double>());
+            thr = rest[room - 1];
+            size_t above = 0;
+            for (double w : rest) if (w > thr) above++;
+            ties = room - above;
+        }
     }
     std::ostringstream o;
-    char b[64];
     o << '[';
-    for (size_t i = 0; i < rings.size(); i++) {
-        o << (i ? ",[" : "[");
-        bool f = true;
-        const auto& ll = rings[i]->ll;
-        for (size_t k = 0; k < keep[i].size(); k++) {
-            if (!keep[i][k]) continue;
-            std::snprintf(b, sizeof b, "%s[%.5f,%.5f]", f ? "" : ",", ll[2 * k], ll[2 * k + 1]);
-            o << b;
-            f = false;
+    for (size_t ri = 0; ri < rs.size(); ri++) {
+        std::vector<std::pair<double, double>> keep;
+        for (size_t k = 0; k < rs[ri].p.size(); k++) {
+            const double w = rs[ri].w[k];
+            bool take = w >= FORCED || w > thr;
+            if (!take && w == thr && ties > 0) { take = true; ties--; }
+            if (take) keep.push_back(rs[ri].p[k]);
         }
-        o << ']';
+        o << (ri ? "," : "") << ring_json(keep);
     }
     o << ']';
     return o.str();
@@ -761,7 +841,7 @@ int64_t backoff_scale_pct() {
     return 100;
 }
 
-enum class Fail { None, Net, Cert, Status, Redirect, TooLarge, Cancel, Timeout, Body };
+enum class Fail { None, Net, Cert, CertDates, NotHttp, Status, Redirect, TooLarge, Cancel, Timeout, Body };
 struct Answer {
     bool ok = false;               // an answer (not 3xx) came and its body was read as asked
     https::Response head;
@@ -771,10 +851,31 @@ struct Answer {
     std::string err;               // (for the log)
 };
 
+// a Content-Length's value: -1 when there is none, it is not a number or does not fit (rule S42)
+int64_t length_of(const https::Response& h) {
+    const std::string cl = https::header(h, "content-length");
+    if (cl.empty() || cl.size() > 18 || cl.find_first_not_of("0123456789") != std::string::npos) return -1;
+    int64_t v = 0;
+    for (char ch : cl) v = v * 10 + (ch - '0');
+    return v;
+}
+
+// what went wrong with a request that has no answer of use (rule S36: a certificate failure only by the
+// check's own verdict; a connection that broke after it was made is a break, not "no internet")
+Fail fail_of(const https::StreamResult& r) {
+    if (r.cancelled) return Fail::Cancel;
+    if (r.cert == 1) return Fail::CertDates;
+    if (r.cert) return Fail::Cert;
+    if (r.not_http) return Fail::NotHttp;
+    if (r.timed_out) return Fail::Timeout;
+    return r.connected ? Fail::Body : Fail::Net;
+}
+
 // a request that follows a redirect at most REDIRECTS_MAX times, only to https on the base's host
-// (rule S20). on_head: the answer's head (not a 3xx); false = its body is not read
+// (rule S20); deadline_ms (steady, 0 = none) for the whole chain (rule S40). on_head: the answer's head
+// (not a 3xx); false = its body is not read
 void ask(const std::string& method, std::string url, const https::Url& base, std::vector<std::pair<std::string, std::string>> extra,
-         const std::atomic<bool>* cancel, const std::function<bool(const https::Response&)>& on_head,
+         const std::atomic<bool>* cancel, int64_t deadline_ms, const std::function<bool(const https::Response&)>& on_head,
          const std::function<bool(const char*, size_t)>& on_body, Answer* a) {
     *a = Answer();
     for (int hop = 0;; hop++) {
@@ -788,6 +889,8 @@ void ask(const std::string& method, std::string url, const https::Url& base, std
         for (auto& h : extra) rq.headers.push_back(h);
         rq.cancel = cancel;
         rq.idle_timeout_s = idle_timeout_s();
+        rq.head_timeout_s = idle_timeout_s();   // (a head dripped a byte at a time ends too)
+        rq.deadline_ms = deadline_ms;
         bool redirect = false;
         rq.on_head = [&](const https::Response& h) {
             if (h.status >= 300 && h.status < 400 && h.status != 304) { redirect = true; return false; }
@@ -797,10 +900,9 @@ void ask(const std::string& method, std::string url, const https::Url& base, std
         std::string err;
         const bool got = https::stream(rq, &a->head, &a->res, &err);
         a->url = url;
-        if (!a->res.answered) {
+        if (!a->res.answered || a->res.not_http) {
             a->err = err;
-            a->fail = a->res.cancelled ? Fail::Cancel : a->res.timed_out ? Fail::Timeout
-                    : err.find("certificate") != std::string::npos || err.find("TLS") != std::string::npos ? Fail::Cert : Fail::Net;
+            a->fail = fail_of(a->res);
             return;
         }
         if (redirect) {
@@ -823,12 +925,14 @@ void ask(const std::string& method, std::string url, const https::Url& base, std
     }
 }
 
-// the sentence for the page when there is no answer of use (no catalogue, a size not known)
+// the sentence for the page when there is no answer of use (no catalogue, a size not known; rule S36's table)
 std::string sentence(const Answer& a, const char* what) {
     switch (a.fail) {
         case Fail::Net: return "The receiver has no internet connection.";
         case Fail::Timeout: return std::string(what) + "'s server did not answer.";
         case Fail::Cert: return "The server's certificate can't be checked.";
+        case Fail::CertDates: return "The server's certificate is not valid now - check the receiver's clock.";
+        case Fail::NotHttp: return "The server's answer was not understood.";
         case Fail::Redirect: return std::string(what) + "'s server sent it to another address.";
         case Fail::TooLarge: return std::string(what) + " is too large.";
         case Fail::Cancel: return "Cancelled.";
@@ -839,25 +943,61 @@ std::string sentence(const Answer& a, const char* what) {
     return std::string(what) + " can't be read.";
 }
 
-// --- the fetch thread -------------------------------------------------------------------------------
-std::mutex g_jmu;
-std::condition_variable g_jcv;
-std::deque<std::function<void()>> g_jobs;
+// --- the threads' shared state ----------------------------------------------------------------------
+// Made once and never freed: a thread the receiver's stop did not wait for (rule S39: it waits 3 s at
+// most) may still look at it while the process ends. After the stop closes the gate, no thread here
+// calls the store, the pages or the log again (gated()).
+constexpr size_t DL_LIVE_MAX = 3;      // download threads alive at once (a cancelled one can outlive its Cancel)
+struct State {
+    std::mutex gate_mu;
+    bool closed = false;
+    // the fetch thread's queue
+    std::mutex jmu;
+    std::condition_variable jcv;
+    std::deque<std::function<void()>> jobs;
+    // the download threads alive (one at work, cancelled ones still ending), the fetch thread's end
+    std::mutex dmu;
+    std::condition_variable dcv;
+    std::vector<DownloadP> live;
+    bool fetch_done = false;
+    // the catalogue as the uWS loop sees it (ROADS_GET: rule S35 needs no request)
+    std::mutex cmu;
+    CatalogP cat_pub;
+    // (the fetch thread only)
+    CatalogP cat;
+    std::string cat_why;               // the last fetch's sentence
+    int64_t cat_fail_ms = 0;           // when the last fetch failed (steady)
+    bool file_looked = false;
+    std::map<std::string, std::string> outlines;   // cid -> its outline JSON (for cat)
+};
+State& S() {
+    static State* s = new State;
+    return *s;
+}
+template <class F> bool gated(F&& f) {
+    State& s = S();
+    std::lock_guard<std::mutex> lk(s.gate_mu);
+    if (s.closed) return false;
+    f();
+    return true;
+}
+
 std::thread g_thread;
 std::atomic<bool> g_run{false};
 std::atomic<bool> g_cancel{false};     // the receiver stops: cuts a running fetch
-// (the fetch thread only)
-CatalogP g_cat;
-std::string g_cat_why;                 // the last fetch's sentence
-int64_t g_cat_fail_ms = 0;             // when the last fetch failed (steady)
-bool g_file_looked = false;
-std::map<std::string, std::string> g_outlines;   // cid -> its outline JSON (for g_cat)
 
-// a download running (its thread): one at a time (rule S23)
-std::mutex g_dmu;
-std::condition_variable g_dcv;
-DownloadP g_dl;
-int g_dl_threads = 0;
+void set_cat(CatalogP c) {
+    State& s = S();
+    s.cat = c;
+    s.outlines.clear();
+    std::lock_guard<std::mutex> lk(s.cmu);
+    s.cat_pub = std::move(c);
+}
+CatalogP cat_now() {
+    State& s = S();
+    std::lock_guard<std::mutex> lk(s.cmu);
+    return s.cat_pub;
+}
 
 void block_sigpipe() {
 #ifndef _WIN32
@@ -870,30 +1010,50 @@ void block_sigpipe() {
 #endif
 }
 
+constexpr int64_t LOAD_MAX = ROADS_CATALOG_MAX_BYTES * 2;   // the saved copy the loader takes (rule S41)
+
 bool load_file(const https::Url& base, const std::string& url) {
     std::ifstream f(CAT_FILE, std::ios::binary);
     if (!f) return false;
-    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    if (text.size() > static_cast<size_t>(ROADS_CATALOG_MAX_BYTES) * 2) return false;
+    f.seekg(0, std::ios::end);
+    const int64_t size = static_cast<int64_t>(f.tellg());
+    if (size < 0 || size > LOAD_MAX) {
+        std::cerr << "Road data: the saved region list is not used (" << mb(size) << ", more than " << mb(LOAD_MAX) << ")" << std::endl;
+        return false;
+    }
+    f.seekg(0, std::ios::beg);
+    std::string text(static_cast<size_t>(size), '\0');
+    f.read(text.data(), size);
+    text.resize(static_cast<size_t>(std::max<std::streamsize>(0, f.gcount())));
     auto c = std::make_shared<Catalog>();
     std::string why, src;
     int64_t ms = 0;
-    if (!parse_catalog(text, base, c.get(), &why, &src, &ms) || src != url || ms <= 0) {
-        std::cerr << "Road data: the saved region list is not used (" << L(why.empty() ? "another address" : why) << ")" << std::endl;
+    if (!parse_catalog(text, base, c.get(), &why, &src, &ms, &g_cancel) || src != url || ms <= 0) {
+        if (!g_cancel.load())
+            std::cerr << "Road data: the saved region list is not used (" << L(!why.empty() ? why : src != url ? "another address" : "no date") << ")" << std::endl;
         return false;
     }
     c->src = src;
     c->fetched_ms = ms;
-    g_cat = c;
-    g_outlines.clear();
+    set_cat(c);
     return true;
 }
 
 void save_file(const Catalog& c) {
+    // rule S41: what is saved stays under what the loader takes - every 2nd, 4th ... point of the outlines
+    // if need be, at the last the list without them
+    std::string text;
+    for (size_t stride : {1, 2, 4, 8, 16, 64, 0}) {
+        text = catalog_file_text(c, stride);
+        if (static_cast<int64_t>(text.size()) <= LOAD_MAX) {
+            if (stride != 1) std::cout << "Road data: the region list is saved with " << (stride ? "every " + std::to_string(stride) + "th point of its outlines" : "no outlines") << std::endl;
+            break;
+        }
+    }
     const std::string tmp = std::string(CAT_FILE) + ".tmp";
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        f << catalog_file_text(c);
+        f << text;
         if (!f) { std::cerr << "Road data: can't write " << CAT_FILE << std::endl; return; }
     }
     if (fs_replace(tmp, CAT_FILE) != 0) {
@@ -902,35 +1062,39 @@ void save_file(const Catalog& c) {
     }
 }
 
-// the catalogue as rule S19 has it: a copy younger than a day as it is, else asked for; an older one
-// when the request fails (*stale). null + *why: none
+// the catalogue as rule S19 has it: a copy younger than ROADS_CATALOG_MAX_AGE_S as it is, else asked for;
+// an older one when the request fails (*stale). null + *why: none
 CatalogP catalog(bool* stale, std::string* why) {
+    State& s = S();
     *stale = false;
     const std::string url = catalog_url();
     https::Url base;
     std::string perr;
     if (!https::parse_url(url, &base, &perr)) { *why = "The region list's address can't be used."; return nullptr; }
-    if (g_cat && g_cat->src != url) { g_cat.reset(); g_outlines.clear(); g_file_looked = false; }
-    if (!g_cat && !g_file_looked) {
-        g_file_looked = true;
+    if (s.cat && s.cat->src != url) { set_cat(nullptr); s.file_looked = false; }
+    if (!s.cat && !s.file_looked) {
+        s.file_looked = true;
         load_file(base, url);
     }
     const int64_t now = wall_ms();
     auto fresh = [&](const CatalogP& c) { return c && now >= c->fetched_ms && now - c->fetched_ms < ROADS_CATALOG_MAX_AGE_S * 1000; };
-    if (fresh(g_cat)) return g_cat;
-    if (g_cat_fail_ms && steady_ms() - g_cat_fail_ms < FAIL_GAP_MS) {   // (tried a moment ago)
-        if (g_cat) { *stale = true; return g_cat; }
-        *why = g_cat_why;
+    if (fresh(s.cat)) return s.cat;
+    if (s.cat_fail_ms && steady_ms() - s.cat_fail_ms < FAIL_GAP_MS) {   // (tried a moment ago)
+        if (s.cat) { *stale = true; return s.cat; }
+        *why = s.cat_why;
         return nullptr;
     }
     std::string body;
     bool too_large = false;
     Answer a;
     const int64_t t0 = steady_ms();
-    ask("GET", url, base, {}, &g_cancel, [&](const https::Response& h) {
+    ask("GET", url, base, {}, &g_cancel, t0 + int64_t(ROADS_CATALOG_TIMEOUT_S) * 1000, [&](const https::Response& h) {
             if (h.status != 200) return false;
-            const std::string cl = https::header(h, "content-length");
-            if (!cl.empty() && cl.size() <= 18 && std::atoll(cl.c_str()) > ROADS_CATALOG_MAX_BYTES) { too_large = true; return false; }
+            if (length_of(h) > ROADS_CATALOG_MAX_BYTES || (length_of(h) < 0 && !https::header(h, "content-length").empty() &&
+                                                           https::header(h, "content-length").find_first_not_of("0123456789") == std::string::npos)) {
+                too_large = true;   // (a length too large to be read as one is too large too)
+                return false;
+            }
             return true;
         },
         [&](const char* p, size_t n) {
@@ -944,35 +1108,40 @@ CatalogP catalog(bool* stale, std::string* why) {
     if (a.ok && a.head.status != 200) a.ok = false;
     auto c = std::make_shared<Catalog>();
     std::string pwhy;
-    if (a.ok && !parse_catalog(body, base, c.get(), &pwhy)) {
+    if (a.ok && !parse_catalog(body, base, c.get(), &pwhy, nullptr, nullptr, &g_cancel)) {
         a.ok = false;
         a.fail = Fail::None;
         a.head.status = 0;
         fail = "The region list can't be read.";
     }
     std::string().swap(body);
+    if (g_cancel.load()) { *why = "Road data is not running"; return nullptr; }   // (the receiver stops: nothing said, nothing kept)
     if (!a.ok) {
         if (fail.empty()) fail = sentence(a, "The region list");
-        g_cat_why = fail;
-        g_cat_fail_ms = steady_ms();
+        s.cat_why = fail;
+        s.cat_fail_ms = steady_ms();
         std::cerr << "Road data: the region list could not be fetched - " << L(a.err.empty() ? (pwhy.empty() ? fail : pwhy) : a.err)
-                  << (a.head.status ? " (HTTP " + std::to_string(a.head.status) + ")" : "") << (g_cat ? " - the copy of " + utc_date(g_cat->fetched_ms / 1000) + " is used" : "")
+                  << (a.head.status ? " (HTTP " + std::to_string(a.head.status) + ")" : "") << (s.cat ? " - the copy of " + utc_date(s.cat->fetched_ms / 1000) + " is used" : "")
                   << std::endl;
-        if (g_cat) { *stale = true; return g_cat; }
+        if (s.cat) { *stale = true; return s.cat; }
         *why = fail;
         return nullptr;
     }
     c->src = url;
     c->fetched_ms = wall_ms();
-    g_cat_fail_ms = 0;
-    g_cat = c;
-    g_outlines.clear();
+    s.cat_fail_ms = 0;
+    set_cat(c);
     save_file(*c);
     std::cout << "Road data: the region list was fetched (" << c->e.size() << " regions, " << (steady_ms() - t0) << " ms)" << std::endl;
-    return g_cat;
+    return s.cat;
 }
 
-void to_page(uint64_t page, const std::string& json) { WebSocketServer::send_to_page(page, json); }
+void to_page(uint64_t page, const std::string& json) {
+    gated([&] { WebSocketServer::send_to_page(page, json); });
+}
+void ack(const std::string& req, bool ok, const std::string& why) {
+    gated([&] { post_ack(req, ok, why); });
+}
 
 std::string fail_json(const char* key, const std::string& req, const std::string& why) {
     return std::string("{\"") + key + "\":{\"req\":\"" + json_escape(req) + "\",\"ok\":false,\"error\":\"" + json_escape(why) + "\"}}";
@@ -996,16 +1165,17 @@ void job_cat(uint64_t page, const std::string& req, bool has_at, double lat, dou
                       "\",\"stale\":" + (stale ? "true" : "false") + ",\"list\":" + c->list_json + ",\"here\":" + h + "}}");
 }
 
-// one HEAD of an entry's extract (rule S22's ROADS_ASK; ROADS_GET's first look): its length, date, identity
+// one HEAD of an extract (rule S22's ROADS_ASK; a download's first look): its length, date, identity
 struct Head {
-    bool ok = false;
+    bool ok = false, cancelled = false;
     int64_t bytes = -1;
     std::string date, etag, lastmod, why;
 };
-Head head_of(const Entry& e, const https::Url& base, const std::atomic<bool>* cancel) {
+Head head_of(const std::string& url, const https::Url& base, const std::atomic<bool>* cancel) {
     Head h;
     Answer a;
-    ask("HEAD", e.url, base, {}, cancel, nullptr, nullptr, &a);
+    ask("HEAD", url, base, {}, cancel, steady_ms() + int64_t(ROADS_ASK_TIMEOUT_S) * 1000, nullptr, nullptr, &a);
+    if (a.fail == Fail::Cancel) { h.cancelled = true; return h; }
     if (!a.ok) { h.why = sentence(a, "The extract"); return h; }
     if (a.head.status == 404 || a.head.status == 410) { h.why = "The server has no such file (" + std::to_string(a.head.status) + ")."; return h; }
     if (a.head.status != 200) { h.why = "The server answered " + std::to_string(a.head.status) + "."; return h; }
@@ -1024,6 +1194,7 @@ const Entry* find_entry(const CatalogP& c, const std::string& cid) {
 }
 
 void job_ask(uint64_t page, const std::string& req, const std::string& cid) {
+    State& s = S();
     bool stale = false;
     std::string why;
     CatalogP c = catalog(&stale, &why);
@@ -1033,18 +1204,24 @@ void job_ask(uint64_t page, const std::string& req, const std::string& cid) {
     https::Url base;
     std::string perr;
     https::parse_url(c->src, &base, &perr);
-    const Head h = head_of(*e, base, &g_cancel);
+    const Head h = head_of(e->url, base, &g_cancel);
+    if (h.cancelled || g_cancel.load()) return;
     if (!h.ok) { to_page(page, fail_json("roads_ask", req, h.why)); return; }
     int64_t need = 0;
-    const std::string nofit = room_for(e->id, h.bytes, &need);
-    auto it = g_outlines.find(cid);
-    if (it == g_outlines.end()) it = g_outlines.emplace(cid, outline_json(*e)).first;
+    std::string nofit;
+    gated([&] { nofit = room_for(e->id, h.bytes, &need); });
+    auto it = s.outlines.find(cid);
+    if (it == s.outlines.end()) {
+        std::string o = outline_json(*e, &g_cancel);
+        if (g_cancel.load()) return;
+        it = s.outlines.emplace(cid, std::move(o)).first;
+    }
     to_page(page, "{\"roads_ask\":{\"req\":\"" + json_escape(req) + "\",\"ok\":true,\"id\":\"" + json_escape(cid) + "\",\"bytes\":" +
                       std::to_string(h.bytes) + ",\"date\":\"" + h.date + "\",\"need_bytes\":" + std::to_string(need) + ",\"fits\":" +
                       (nofit.empty() ? "true" : "false") + ",\"why\":\"" + json_escape(nofit) + "\",\"outline\":" + it->second + "}}");
 }
 
-// --- the download (its own thread; rules S23 - S27) -------------------------------------------------
+// --- the download (its own thread; rules S23 - S27, S35 - S38) -------------------------------------
 std::string strip_weak(std::string t) { return t.compare(0, 2, "W/") == 0 ? t.substr(2) : t; }
 
 // "bytes a-b/total" -> a, total (-1 when not so)
@@ -1061,61 +1238,97 @@ void sleep_cancel(int64_t ms, const DownloadP& d) {
     while (!d->cancel.load() && !g_cancel.load() && steady_ms() < end) std::this_thread::sleep_for(std::chrono::milliseconds(50));
 }
 
-void dl_main(DownloadP d, https::Url base, Head first) {
+// The download's thread. Its file of <id>.upload is touched (opened, removed, read, put in place) only
+// while the download is still the store's (rule S38: a Cancel that gave up waiting for it sets
+// `abandoned` under the same lock - from then a later upload or download of the id owns the name)
+void dl_main(DownloadP d, https::Url base) {
     block_sigpipe();
     const std::string part = download_path(d->id);
-    FILE* f = std::fopen(part.c_str(), "wb");
+    FILE* f = nullptr;
     std::string why;
     bool ok = false;
-    int64_t held = 0;
-    std::string etag = strip_weak(first.etag), lastmod = first.lastmod;
-    int64_t total = first.bytes;
-    int breaks = 0;
-    int64_t backoff = BACKOFF_FIRST_MS * backoff_scale_pct() / 100;
-    if (!f) why = std::string("Can't write the file: ") + std::strerror(errno);
-    auto restart = [&]() {   // the file at the server changed: from the start
-        std::fclose(f);
-        f = std::fopen(part.c_str(), "wb");
-        if (!f) { why = "Writing the file failed"; return false; }
-        held = 0;
-        d->got.store(0);
+    int64_t held = 0, total = -1;
+    auto own = [&](const std::function<void()>& fn) {
+        std::lock_guard<std::mutex> lk(d->fmu);
+        if (d->abandoned.load()) return false;
+        fn();
         return true;
     };
-    while (f && why.empty() && !ok) {
-        if (d->cancel.load() || g_cancel.load()) break;
+    auto stopped = [&] { return d->cancel.load() || g_cancel.load(); };
+    auto open_part = [&]() {   // (from the start: the first answer, or the file at the server changed)
+        if (f) { std::fclose(f); f = nullptr; }
+        held = 0;
+        d->got.store(0);
+        int e = 0;
+        if (!own([&] { f = std::fopen(part.c_str(), "wb"); e = errno; })) return false;   // (left behind: nothing more)
+        if (!f) { why = std::string("Can't write the file: ") + std::strerror(e); return false; }
+        return true;
+    };
+    // the server's first answer (rule S35): the size; what it forbids makes the row `failed`
+    const Head first = head_of(d->url, base, &d->cancel);
+    std::string etag, lastmod;
+    bool etag_weak = false;
+    if (!first.cancelled && !stopped()) {
+        if (!first.ok) why = first.why;
+        else {
+            int64_t need = 0;
+            std::string nofit;
+            gated([&] { nofit = room_for(d->id, first.bytes, &need); });
+            if (!nofit.empty()) why = nofit;
+            else {
+                total = first.bytes;
+                d->total.store(total);
+                gated([&] { download_total(d, total); });
+                etag = strip_weak(first.etag);
+                etag_weak = first.etag.compare(0, 2, "W/") == 0;
+                lastmod = first.lastmod;
+            }
+        }
+    }
+    // rule S37: the file held is the server's file only when the validator held is the answer's (the
+    // ETag, else Last-Modified) - a 206 as a 200
+    auto same_file = [&](const std::string& tag, const std::string& lm) {
+        if (!etag.empty()) return tag == etag;
+        if (!lastmod.empty()) return lm == lastmod;
+        return true;
+    };
+    int breaks = 0;
+    int64_t backoff = BACKOFF_FIRST_MS * backoff_scale_pct() / 100;
+    while (total >= 0 && why.empty() && !ok) {
+        if (stopped()) break;
         std::vector<std::pair<std::string, std::string>> hd;
         if (held > 0) {
             hd.push_back({"Range", "bytes=" + std::to_string(held) + "-"});
-            if (!etag.empty() && first.etag.compare(0, 2, "W/") != 0) hd.push_back({"If-Range", etag});
+            if (!etag.empty() && !etag_weak) hd.push_back({"If-Range", etag});
             else if (!lastmod.empty()) hd.push_back({"If-Range", lastmod});
         }
-        enum { GoOn, Again, Stop } after = GoOn;
+        enum { GoOn, Again } after = GoOn;
         std::string breakwhy;
         int64_t wait_ms = -1;
         bool body_ok = false;   // the body that comes is the file's next bytes
         Answer a;
-        const int64_t held0 = held;
-        ask("GET", d->url, base, hd, &d->cancel,
+        ask("GET", d->url, base, hd, &d->cancel, 0,
             [&](const https::Response& h) {
-                const std::string tag = strip_weak(https::header(h, "etag")), lm = https::header(h, "last-modified");
-                const std::string cl = https::header(h, "content-length");
+                const std::string rawtag = https::header(h, "etag"), tag = strip_weak(rawtag), lm = https::header(h, "last-modified");
                 if (h.status == 200) {
-                    if (cl.empty()) { why = "The server sent no file size"; return false; }
-                    const int64_t len = std::atoll(cl.c_str());
-                    const bool same = len == total && (tag.empty() || etag.empty() ? (lm.empty() || lastmod.empty() || lm == lastmod) : tag == etag);
-                    if (held > 0 || !same) {
+                    const int64_t len = length_of(h);
+                    if (len < 0) { why = "The server sent no file size."; return false; }
+                    const bool same = len == total && same_file(tag, lm);
+                    if (held > 0 || !same || !f) {
                         if (held > 0) std::cout << "Road data: " << L(d->id) << " - the server sends the whole file again" << (same ? "" : " (it changed)") << std::endl;
-                        if (!restart()) return false;
+                        if (!open_part()) return false;
                     }
                     if (len != total) {
                         int64_t need = 0;
-                        const std::string nofit = room_for(d->id, len, &need);
+                        std::string nofit;
+                        gated([&] { nofit = room_for(d->id, len, &need); });
                         if (!nofit.empty()) { why = nofit; return false; }
                         total = len;
                         d->total.store(len);
-                        download_total(d, len);
+                        gated([&] { download_total(d, len); });
                     }
                     etag = tag;
+                    etag_weak = rawtag.compare(0, 2, "W/") == 0;
                     lastmod = lm;
                     body_ok = true;
                     return true;
@@ -1123,10 +1336,10 @@ void dl_main(DownloadP d, https::Url base, Head first) {
                 if (h.status == 206) {
                     int64_t from = -1, t = -1;
                     const bool cr = content_range(https::header(h, "content-range"), &from, &t);
-                    const bool same = cr && from == held && t == total && (tag.empty() || etag.empty() || tag == etag);
+                    const bool same = f && held > 0 && cr && from == held && t == total && same_file(tag, lm);
                     if (!same) {   // another file, or not the bytes asked for: from the start
                         std::cout << "Road data: " << L(d->id) << " - the file at the server changed, it starts again from 0" << std::endl;
-                        restart();
+                        open_part();
                         after = Again;
                         breakwhy = "the file changed";
                         return false;
@@ -1135,7 +1348,7 @@ void dl_main(DownloadP d, https::Url base, Head first) {
                     return true;
                 }
                 if (h.status == 416) {
-                    restart();
+                    open_part();
                     after = Again;
                     breakwhy = "the file changed";
                     return false;
@@ -1149,15 +1362,15 @@ void dl_main(DownloadP d, https::Url base, Head first) {
                     breakwhy = "the server is busy (" + std::to_string(h.status) + ")";
                     return false;
                 }
-                why = h.status == 404 || h.status == 410 ? "The server has no such file (" + std::to_string(h.status) + ")"
-                                                         : "The server answered " + std::to_string(h.status);
+                why = h.status == 404 || h.status == 410 ? "The server has no such file (" + std::to_string(h.status) + ")."
+                                                         : "The server answered " + std::to_string(h.status) + ".";
                 return false;
             },
             [&](const char* p, size_t n) {
-                if (!body_ok) return false;
-                if (held + static_cast<int64_t>(n) > total) { why = "The server sent more than the file's size"; return false; }
+                if (!body_ok || !f) return false;
+                if (held + static_cast<int64_t>(n) > total) { why = "The server sent more than the file's size."; return false; }
                 if (std::fwrite(p, 1, n, f) != n) {
-                    why = errno == ENOSPC ? "The drive is full" : "Writing the file failed";
+                    why = errno == ENOSPC ? "The drive is full." : "Writing the file failed.";
                     return false;
                 }
                 held += static_cast<int64_t>(n);
@@ -1167,115 +1380,136 @@ void dl_main(DownloadP d, https::Url base, Head first) {
             },
             &a);
         if (!why.empty()) break;
-        if (d->cancel.load() || g_cancel.load() || a.fail == Fail::Cancel) break;
+        if (stopped() || a.fail == Fail::Cancel) break;
         if (a.ok && after == GoOn) {
-            if (held == total) { ok = true; break; }
-            if (a.res.stopped) break;   // (a write failed: why set)
+            if (held == total && f) { ok = true; break; }
+            if (a.res.stopped) break;   // (a write failed: why set; left behind: nothing more)
             breakwhy = "the answer ended early";
         } else if (after == GoOn) {
             if (a.fail == Fail::Redirect) { why = "The extract's server sent it to another address."; break; }
-            if (a.fail == Fail::Cert) { why = "The receiver can't check the server's certificate"; break; }
+            // rule S36: only the certificate check's own verdict fails at once; a close, a reset or
+            // something else in the handshake is a break like any other
+            if (a.fail == Fail::Cert || a.fail == Fail::CertDates) { why = sentence(a, "The extract"); break; }
             breakwhy = a.err.empty() ? "no answer" : a.err;
         }
         // a break (rule S24): asked again after 2 s, doubling to 60 s, at most ROADS_GET_RETRIES times in a row
         if (++breaks > ROADS_GET_RETRIES) {
-            why = "The download broke off " + std::to_string(breaks) + " times - try again";
+            why = "The download broke off " + std::to_string(breaks) + " times - try again.";
             break;
         }
         const int64_t w = wait_ms >= 0 ? wait_ms : backoff;
         if (wait_ms < 0) backoff = std::min<int64_t>(backoff * 2, BACKOFF_MAX_MS * backoff_scale_pct() / 100);
         std::cout << "Road data: download of " << L(d->id) << " broke off at " << mb(held) << " of " << mb(total) << " (" << L(breakwhy)
                   << ") - asking again in " << (w + 500) / 1000 << " s (" << breaks << " of " << ROADS_GET_RETRIES << ")" << std::endl;
-        (void)held0;
         sleep_cancel(w, d);
     }
     if (f && ok) {
-        if (std::fflush(f) != 0 || fdatasync(fileno(f)) != 0) { ok = false; why = "Writing the file failed"; }
+        if (std::fflush(f) != 0 || fdatasync(fileno(f)) != 0) { ok = false; why = "Writing the file failed."; }
     }
     if (f) std::fclose(f);
-    if (ok) {   // rule S4's test of the first bytes
-        std::ifstream in(part, std::ios::binary);
-        std::string h(4 + 65535, '\0');
-        in.read(h.data(), static_cast<std::streamsize>(h.size()));
-        h.resize(static_cast<size_t>(std::max<std::streamsize>(0, in.gcount())));
-        if (sniff_extract(h) != 1) { ok = false; why = "Not an OpenStreetMap extract (.osm.pbf)"; }
+    if (ok && !stopped()) {   // rule S4's test of the first bytes
+        int s = 0;
+        own([&] {
+            std::ifstream in(part, std::ios::binary);
+            std::string h(4 + 65535, '\0');
+            in.read(h.data(), static_cast<std::streamsize>(h.size()));
+            h.resize(static_cast<size_t>(std::max<std::streamsize>(0, in.gcount())));
+            s = sniff_extract(h);
+        });
+        if (s != 1 && !d->abandoned.load()) { ok = false; why = "Not an OpenStreetMap extract (.osm.pbf)"; }
     }
+    if (stopped()) { ok = false; why.clear(); }
     const bool cancelled = !ok && why.empty();
-    if (!ok) std::remove(part.c_str());
-    if (ok) std::cout << "Road data: downloaded " << L(d->id) << " (" << mb(held) << " in " << (steady_ms() - d->t0_ms + 500) / 1000 << " s)" << std::endl;
-    else if (cancelled) std::cout << "Road data: download of " << L(d->id) << " cancelled at " << mb(held) << std::endl;
-    else std::cerr << "Road data: download of " << L(d->id) << " failed at " << mb(held) << " of " << mb(total) << " - " << L(why) << std::endl;
-    download_end(d, ok, cancelled ? std::string() : why);
+    if (!ok) own([&] { std::remove(part.c_str()); });
+    gated([&] {
+        if (ok) std::cout << "Road data: downloaded " << L(d->id) << " (" << mb(held) << " in " << (steady_ms() - d->t0_ms + 500) / 1000 << " s)" << std::endl;
+        else if (cancelled) std::cout << "Road data: download of " << L(d->id) << " cancelled at " << mb(held) << std::endl;
+        else std::cerr << "Road data: download of " << L(d->id) << " failed at " << mb(held) << " of " << mb(total) << " - " << L(why) << std::endl;
+        download_end(d, ok, cancelled ? std::string() : why);
+    });
+    State& st = S();
     {
-        std::lock_guard<std::mutex> lk(g_dmu);
-        if (g_dl == d) g_dl.reset();
-        g_dl_threads--;
+        std::lock_guard<std::mutex> lk(st.dmu);
+        st.live.erase(std::remove(st.live.begin(), st.live.end(), d), st.live.end());
     }
-    g_dcv.notify_all();
+    st.dcv.notify_all();
+}
+
+// ROADS_GET past the catalogue (rule S35): what needs no request refuses with the ack; otherwise the row
+// `downloading` exists from the ack on and the download's thread asks the server - so Cancel works from
+// the press on. On the uWS loop when the catalogue is in memory, else on the fetch thread after it
+void begin_get(const std::string& req, const CatalogP& c, const std::string& cid) {
+    const Entry* e = find_entry(c, cid);
+    if (!e) { ack(req, false, "No such region in the list."); return; }
+    https::Url base;
+    std::string perr;
+    https::parse_url(c->src, &base, &perr);
+    auto d = std::make_shared<Download>();
+    d->id = e->id;
+    d->name = e->name;
+    d->src = e->cid;
+    d->url = e->url;
+    d->total.store(0);
+    d->t0_ms = steady_ms();
+    State& s = S();
+    std::lock_guard<std::mutex> lk(s.dmu);
+    if (!g_run.load()) { ack(req, false, "Road data is not running"); return; }
+    if (s.live.size() >= DL_LIVE_MAX) { ack(req, false, "The last download is still stopping - try again."); return; }
+    bool refused = true;
+    gated([&] { refused = !download_begin(req, d).empty(); });   // (refused: its ack published)
+    if (refused) return;
+    s.live.push_back(d);
+    try {
+        std::thread(dl_main, d, base).detach();
+    } catch (...) {
+        s.live.pop_back();
+        gated([&] { download_end(d, false, "The receiver is busy - try again"); });
+    }
 }
 
 void job_get(const std::string& req, const std::string& cid) {
     bool stale = false;
     std::string why;
     CatalogP c = catalog(&stale, &why);
-    if (!c) { post_ack(req, false, why); return; }
-    const Entry* e = find_entry(c, cid);
-    if (!e) { post_ack(req, false, "No such region in the list."); return; }
-    {
-        std::lock_guard<std::mutex> lk(g_dmu);
-        if (g_dl) { post_ack(req, false, "A download is already running"); return; }
-    }
-    https::Url base;
-    std::string perr;
-    https::parse_url(c->src, &base, &perr);
-    const Head h = head_of(*e, base, &g_cancel);
-    if (!h.ok) { post_ack(req, false, h.why); return; }
-    auto d = std::make_shared<Download>();
-    d->id = e->id;
-    d->name = e->name;
-    d->src = e->cid;
-    d->url = e->url;
-    d->total.store(h.bytes);
-    d->t0_ms = steady_ms();
-    {
-        std::lock_guard<std::mutex> lk(g_dmu);
-        if (g_dl) { post_ack(req, false, "A download is already running"); return; }
-        if (!g_run.load()) return;
-        if (!download_begin(req, d).empty()) return;   // (refused: its ack published)
-        g_dl = d;
-        g_dl_threads++;
-    }
-    std::thread(dl_main, d, base, h).detach();
+    if (!c) { ack(req, false, why); return; }
+    begin_get(req, c, cid);
 }
 
 void fetch_main() {
     block_sigpipe();
+    State& s = S();
     for (;;) {
         std::function<void()> j;
         {
-            std::unique_lock<std::mutex> lk(g_jmu);
-            g_jcv.wait(lk, [] { return !g_jobs.empty() || !g_run.load(); });
+            std::unique_lock<std::mutex> lk(s.jmu);
+            s.jcv.wait(lk, [&] { return !s.jobs.empty() || !g_run.load(); });
             if (!g_run.load()) break;
-            j = std::move(g_jobs.front());
-            g_jobs.pop_front();
+            j = std::move(s.jobs.front());
+            s.jobs.pop_front();
         }
         try {
             j();
         } catch (const std::exception& e) {
-            std::cerr << "Road data: " << L(e.what()) << std::endl;
+            gated([&] { std::cerr << "Road data: " << L(e.what()) << std::endl; });
         } catch (...) {
-            std::cerr << "Road data: an error in the downloader" << std::endl;
+            gated([&] { std::cerr << "Road data: an error in the downloader" << std::endl; });
         }
     }
+    {
+        std::lock_guard<std::mutex> lk(s.dmu);
+        s.fetch_done = true;
+    }
+    s.dcv.notify_all();
 }
 
 bool post(std::function<void()> fn) {
+    State& s = S();
     {
-        std::lock_guard<std::mutex> lk(g_jmu);
-        if (!g_run.load() || g_jobs.size() >= MAX_JOBS) return false;
-        g_jobs.push_back(std::move(fn));
+        std::lock_guard<std::mutex> lk(s.jmu);
+        if (!g_run.load() || s.jobs.size() >= MAX_JOBS) return false;
+        s.jobs.push_back(std::move(fn));
     }
-    g_jcv.notify_all();
+    s.jcv.notify_all();
     return true;
 }
 
@@ -1289,24 +1523,53 @@ std::string id_of(std::string_view cid) {
 
 void start() {
     if (g_run.load()) return;
+    State& s = S();
+    {
+        std::lock_guard<std::mutex> lk(s.gate_mu);
+        s.closed = false;
+    }
+    {
+        std::lock_guard<std::mutex> lk(s.dmu);
+        s.fetch_done = false;
+    }
     g_cancel.store(false);
     g_run.store(true);
     g_thread = std::thread(fetch_main);
 }
 
+// rule S39: at most 3 s for the fetching part, whatever it is doing; a thread still at work after that
+// (a drive that takes seconds to sync) is left - the gate closes, and it touches nothing more
 void stop() {
     if (!g_run.load()) return;
+    State& s = S();
     g_cancel.store(true);
     {
-        std::lock_guard<std::mutex> lk(g_jmu);
+        std::lock_guard<std::mutex> lk(s.jmu);
         g_run.store(false);
-        g_jobs.clear();
+        s.jobs.clear();
     }
-    g_jcv.notify_all();
-    if (g_thread.joinable()) g_thread.join();
-    std::unique_lock<std::mutex> lk(g_dmu);
-    if (g_dl) g_dl->cancel.store(true);
-    g_dcv.wait_for(lk, std::chrono::seconds(3), [] { return g_dl_threads == 0; });
+    s.jcv.notify_all();
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    bool fetch_ended = false;
+    size_t left = 0;
+    {
+        std::unique_lock<std::mutex> lk(s.dmu);
+        for (auto& d : s.live) d->cancel.store(true);
+        fetch_ended = s.dcv.wait_until(lk, end, [&] { return s.fetch_done; });
+        s.dcv.wait_until(lk, end, [&] { return s.live.empty(); });
+        left = s.live.size();
+    }
+    if (g_thread.joinable()) {
+        if (fetch_ended) g_thread.join();
+        else g_thread.detach();
+    }
+    {
+        std::lock_guard<std::mutex> lk(s.gate_mu);
+        s.closed = true;
+    }
+    if (!fetch_ended || left)
+        std::cerr << "Road data: " << (fetch_ended ? "" : "the region list's request ") << (left ? std::to_string(left) + " download(s) " : "")
+                  << "did not end within 3 s - left to end by themselves" << std::endl;
 }
 
 bool is_command(std::string_view m) { return m.starts_with("ROADS_CAT:") || m.starts_with("ROADS_ASK:") || m.starts_with("ROADS_GET:"); }
@@ -1335,7 +1598,7 @@ std::string handle_command(std::string_view m, bool from_page, uint64_t page) {
                     if (n < 2) at[n] = v;
                     n++;
                 }
-                has_at = n == 2 && std::isfinite(at[0]) && std::isfinite(at[1]) && std::fabs(at[0]) <= 90 && std::fabs(at[1]) <= 1e6;
+                has_at = n == 2 && is_finite_value(at[0]) && is_finite_value(at[1]) && std::fabs(at[0]) <= 90 && std::fabs(at[1]) <= 1e6;
             } else {
                 j.skip();
             }
@@ -1362,7 +1625,8 @@ std::string handle_command(std::string_view m, bool from_page, uint64_t page) {
     bool ok = false;
     if (verb == "ROADS_CAT") ok = post([page, req, has_at, lat = at[0], lon] { job_cat(page, req, has_at, lat, lon); });
     else if (verb == "ROADS_ASK") ok = post([page, req, cid] { job_ask(page, req, cid); });
-    else ok = post([req, cid] { job_get(req, cid); });
+    else if (CatalogP cat = cat_now()) { begin_get(req, cat, cid); ok = true; }   // (rule S35: at once, here)
+    else ok = post([req, cid] { job_get(req, cid); });   // (no list in memory yet: after it, on the fetch thread)
     if (!ok) return refuse("The receiver is busy - try again");
     return "";
 }

@@ -57,8 +57,12 @@ bool request(const Request& req, Response* resp, std::string* err, bool* cancell
 // --- a GET / HEAD whose body goes to a callback (road data's downloads,
 // roads_fetch.cpp; request() above is not changed by it). A non-blocking socket
 // polled in slices of 200 ms: the cancel flag is seen within that at every
-// stage (connect, TLS, headers, body) - only the name lookup can take longer.
-// No byte for idle_timeout_s at any stage is a break. Redirects are not
+// stage (lookup, connect, TLS, headers, body). The name lookup runs on a
+// helper thread of its own that is left to end by itself when the request is
+// cancelled or out of time (it touches only its own heap slot), so stream()
+// itself never waits longer than a slice past the cancel flag.
+// No byte for idle_timeout_s at any stage is a break; times on the steady
+// clock. Informational answers (1xx) are skipped. Redirects are not
 // followed (the caller looks at 3xx and Location). Bodies: Content-Length,
 // chunked, or until the server closes.
 struct StreamRequest {
@@ -67,6 +71,8 @@ struct StreamRequest {
     std::vector<std::pair<std::string, std::string>> headers;   // Host, Connection are added
     const std::atomic<bool>* cancel = nullptr;
     int idle_timeout_s = 60;
+    int64_t deadline_ms = 0;          // steady_ms() by which the whole request ends (timed_out); 0 = none
+    int head_timeout_s = 0;           // the status line and headers must be there this long after the start; 0 = none
     size_t max_head = 65536;          // status line + headers
     // the status line and the headers came (resp->body empty): false = the body is not read
     std::function<bool(const Response& head)> on_head;
@@ -79,9 +85,15 @@ struct StreamResult {
     bool cancelled = false;
     bool timed_out = false;   // no byte for idle_timeout_s
     bool stopped = false;     // on_head / on_body said stop
+    bool connected = false;   // the TCP connection was made (a fault after it is a break, not "no network")
+    // the certificate check's own verdict (SSL_get_verify_result), never read from an error text:
+    // 0 = no certificate failure, 1 = its dates do not hold now (the receiver's clock?), 2 = another verdict
+    int cert = 0;
+    bool not_http = false;    // the answer was not TLS + HTTP (a plain-HTTP portal, garbage, a head too large)
     int64_t body_bytes = 0;   // handed to on_body
-    int64_t length = -1;      // Content-Length (-1: not sent / chunked)
+    int64_t length = -1;      // Content-Length (-1: not sent / chunked / too large to be one)
 };
+int64_t steady_ms();          // the clock of deadline_ms
 // false + *err: no answer, or the body broke off (res says which); true: the
 // answer and its whole body (or on_head / on_body stopped it)
 bool stream(const StreamRequest& req, Response* head, StreamResult* res, std::string* err);
