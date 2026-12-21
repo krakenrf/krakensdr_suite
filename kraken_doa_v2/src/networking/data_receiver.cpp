@@ -15,6 +15,7 @@
 #include "utils/parse_num.hpp"
 #include "globals.hpp"
 #include "config.hpp"
+#include "net_ports.hpp"
 #include "signal_processing/fft_processor.hpp"
 #include "signal_processing/fm_demodulator.hpp"
 #include "signal_processing/audio_mixer.hpp"
@@ -241,7 +242,7 @@ void DataReceiver::data_receiver_thread() {
             if (data_client.is_connected()) data_client.disconnect();
             raw_data_buffer.clear();
             cout << "Data receiver: playing the debug playback (heimdall disconnected)" << endl;
-        } else if (!data_client.connect_to_port(TCP_DATA_PORT)) {
+        } else if (!data_client.connect_to_port(net_ports::heimdall_data())) {
             global_stats.increment_errors(thread_idx);
             this_thread::sleep_for(seconds(1));
             continue;
@@ -1899,7 +1900,7 @@ static std::atomic<uint64_t> control_connects{0};
 
 // Opens the control link (caller holds control_socket_mutex)
 static bool control_connect_locked() {
-    if (!control_client.connect_to_port(TCP_CONTROL_PORT)) return false;
+    if (!control_client.connect_to_port(net_ports::heimdall_control())) return false;
     control_client.set_nonblocking(true);
     control_connects.fetch_add(1);
     return true;

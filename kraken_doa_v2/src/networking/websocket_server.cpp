@@ -12,6 +12,7 @@
 #include "utils/parse_num.hpp"
 #include "globals.hpp"
 #include "config.hpp"
+#include "net_ports.hpp"
 #include "control_handler.hpp"
 #include "message_builders.hpp"
 #include "decoder_log.hpp"
@@ -1988,7 +1989,7 @@ void redirect_to_https(sniff_fd fd) {
         resp = "HTTP/1.1 301 Moved Permanently\r\nLocation: https://" + host + path +
                "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     } else {
-        const std::string body = "This page is served over HTTPS: open https://<this address>:" + std::to_string(WEB_PORT) + "/\n";
+        const std::string body = "This page is served over HTTPS: open https://<this address>:" + std::to_string(net_ports::web()) + "/\n";
         resp = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: " + std::to_string(body.size()) +
                "\r\nConnection: close\r\n\r\n" + body;
     }
@@ -2048,9 +2049,9 @@ void WebSocketServer::web_server_main() {
             }
             return fd + 1;   // "not adopted here": adoptSocket() follows once it is known to be TLS
         });
-        ssl_app.listen(WEB_PORT, LIBUS_LISTEN_EXCLUSIVE_PORT, [](auto* listen_socket) {
+        ssl_app.listen(net_ports::web(), LIBUS_LISTEN_EXCLUSIVE_PORT, [](auto* listen_socket) {
             if (listen_socket) {
-                cout << "HTTPS server listening on port " << WEB_PORT << endl;
+                cout << "HTTPS server listening on port " << net_ports::web() << endl;
                 
                 loop = uWS::Loop::get();
                 // SWEEP_FULL_Z: the compressor's "a part is ready" -> the waiting sockets, on this loop
@@ -2281,14 +2282,14 @@ void WebSocketServer::web_server_main() {
                 // first (the TUI otherwise swallows the message), then leave
                 // without destructors - same rule as main()'s shutdown path.
                 StatusDashboard::end();
-                cerr << "FATAL ERROR: Failed to listen on HTTPS port " << WEB_PORT
+                cerr << "FATAL ERROR: Failed to listen on HTTPS port " << net_ports::web()
                      << " - is another kraken_doa (or kraken_pr) already using it?"
 #ifdef _WIN32
                      // or a port range Hyper-V / WSL / Docker reserved (bind is refused then)
-                     << " (check: netstat -ano -p tcp | findstr :" << WEB_PORT
+                     << " (check: netstat -ano -p tcp | findstr :" << net_ports::web()
                      << " and: netsh interface ipv4 show excludedportrange protocol=tcp)" << endl;
 #else
-                     << " (check: ss -tlnp | grep " << WEB_PORT << ")" << endl;
+                     << " (check: ss -tlnp | grep " << net_ports::web() << ")" << endl;
 #endif
                 platform::fast_exit(1);
             }
@@ -2428,11 +2429,11 @@ void WebSocketServer::doa_http_server_thread() {
             .get("/*", [](auto* res, auto* /*req*/) {
                 res->writeStatus("404 Not Found")->end("Not found");
             })
-            .listen(DOA_HTTP_PORT, LIBUS_LISTEN_EXCLUSIVE_PORT, [](auto* listen_socket) {
+            .listen(net_ports::doa_http(), LIBUS_LISTEN_EXCLUSIVE_PORT, [](auto* listen_socket) {
                 if (listen_socket) {
-                    cout << "DOA HTTP server listening on http://localhost:" << DOA_HTTP_PORT << "/DOA_value.html" << endl;
+                    cout << "DOA HTTP server listening on http://localhost:" << net_ports::doa_http() << "/DOA_value.html" << endl;
                 } else {
-                    cerr << "WARNING: Failed to listen on HTTP port " << DOA_HTTP_PORT << " for DOA_value.html" << endl;
+                    cerr << "WARNING: Failed to listen on HTTP port " << net_ports::doa_http() << " for DOA_value.html" << endl;
                 }
             }).run();
     } catch (const exception& e) {

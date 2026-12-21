@@ -15,6 +15,14 @@ Edit `include/config.hpp`:
 - `DOA_HTTP_PORT`: Plain HTTP DoA value page for Android app (default 8081)
 - `TCP_DATA_PORT`: Heimdall data port (default 8091)
 - `TCP_CONTROL_PORT`: Heimdall control port (default 8092)
+- At run time `KRAKEN_WEB_PORT`, `KRAKEN_DOA_HTTP_PORT`,
+  `KRAKEN_HEIMDALL_DATA_PORT` and `KRAKEN_HEIMDALL_CONTROL_PORT` override
+  these four (`include/net_ports.hpp`; with `KRAKEN_AI_MCP_PORT` and
+  `KRAKEN_GPSD_PORT`): a test receiver runs beside the live stack from the
+  same build (`tools/pagetest/`). A variable that is set but not a port
+  1-65535 (an empty one too) stops the start - never a fallback to 8091 /
+  8092, which would send a test receiver's start-up commands to the live
+  heimdall.
 
 **Signal Processing:**
 - `FFT_SIZE`: FFT size (default 16384)

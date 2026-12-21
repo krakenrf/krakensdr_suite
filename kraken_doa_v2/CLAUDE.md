@@ -51,7 +51,8 @@ make -C plugins PLUGIN=<id>    # one plugin (a failing plugin only warns in the 
 - `tools/`: offline benches and validators (`decim_bench.cpp`,
   `digi_test.cpp`, `replay_validate.mjs`, `pathloss_validate.mjs`,
   `range_validate.mjs`, `rdf_sim.cpp`, `theme_palette.py`,
-  `band_table_check.py`).
+  `band_table_check.py`); `tools/pagetest/` the page-test kit (test
+  receiver on free ports, fake heimdall, headless Chromium on the GPU).
 
 ## Threads and the command path
 
@@ -174,18 +175,21 @@ Sandboxes and secrets
 
 ## Testing a change
 
-No automated suite in the repo; write tests in the job's scratch directory
-(not committed):
-- A TEST build: a copy of the tree with the ports in `include/config.hpp`
-  moved (e.g. 2808x / 2809x) plus `KRAKEN_AI_MCP_PORT`, run from a scratch
-  directory (own `doa_settings.json`), exe renamed (e.g. `kraken_doa_test`):
-  run.sh's and the Windows launcher's stale-process sweeps kill any
-  `kraken_doa`. Never test against the live stack's ports or settings.
-- A fake heimdall in Python streaming synthetic 8091 packets (UCA scene,
-  tones at known bearings, noise flag, retunes) and obeying 8092.
-- UI checks in headless Chromium over DevTools with real mouse / key events
-  (`.click()` doesn't focus); Chromium needs `--no-proxy-server
-  --password-store=basic` or page loads stall on the keyring.
+No automated suite in the repo; the harness is `tools/pagetest/` (read its
+README), the tests themselves go in the job's scratch directory (not
+committed):
+- A TEST receiver: any build, started by `tools/pagetest/stack.py` on a
+  free port block (`KRAKEN_*_PORT`, `include/net_ports.hpp` - no build per
+  port block), from a scratch directory (own `doa_settings.json`, scratch
+  `HOME`), under a job-unique name that isn't `kraken_doa*` (run.sh's and
+  the Windows launcher's stale-process sweeps kill any `kraken_doa`),
+  stopped by pid only. Never test against the live stack's ports or settings.
+- A fake heimdall (`tools/pagetest/fake_heimdall.py`): synthetic 8091
+  packets of a UCA scene (signals at known bearings, noise flag, retunes),
+  obeying 8092.
+- UI checks in headless Chromium over DevTools (`tools/pagetest/cdp.py`)
+  with real mouse / key events (`.click()` doesn't focus), WebGL on the GPU
+  (SwiftShader costs ~7 cores per browser while a map moves).
 - Decoders: `plugins/<id>/build/decoder --file x.cf32 [--channels 5 --uca R]`
   offline, and the debug playback end to end.
 - Pi CPU: compare `perf stat -e cycles:u`, not CPU % (the governor swings it).
