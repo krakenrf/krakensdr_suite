@@ -2362,6 +2362,21 @@ body.edu-on .doa-display .edu {display:block}
 .edu-sep {width:1px;align-self:stretch;background:var(--l2);margin:0 4px}
 .edu-chip.edu-sc[aria-pressed="false"] {border-style:solid}
 .edu-chip.edu-sc[aria-pressed="true"] {background:var(--l4);border-color:var(--ac-t)}
+.edl-btns {display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:6px 0}
+.edl-btns .btn {width:100%;min-width:0}
+.edl-tab {width:100%;border-collapse:collapse;font-size:12px;margin:4px 0;font-variant-numeric:tabular-nums}
+.edl-tab th {color:var(--t4);font-weight:normal;text-align:right;padding:1px 3px}
+.edl-tab td {color:var(--t1);text-align:right;padding:1px 3px;white-space:nowrap}
+.edl-tab th:first-child, .edl-tab td:first-child {text-align:left}
+.edl-tab td.ok {color:var(--ok)}
+.edl-tab td.mv {color:var(--warn)}
+#edl-msg.bad {color:var(--bad)}
+.edu-rx {background:var(--s4);border:1px solid var(--l1);border-radius:7px;margin:0 0 6px;padding:4px 8px}
+.edu-rx-h {display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;color:var(--t2);padding:2px 0}
+.edu-rx-sub {color:var(--t5);font-size:12px;flex:1}
+.edu-rx.closed .edu-rx-b {display:none}
+.edu-rx.closed .edu-rx-chev {transform:rotate(-90deg)}
+canvas.edu-al {display:block;width:100%;height:150px}
 .edu-tab {width:100%;border-collapse:collapse;font-size:13px;margin:4px 0;font-variant-numeric:tabular-nums}
 .edu-tab th {color:var(--t4);font-weight:normal;text-align:right;padding:1px 4px;white-space:nowrap}
 .edu-tab td {color:var(--t1);text-align:right;padding:1px 4px;white-space:nowrap}
@@ -3663,6 +3678,38 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       </div>
     </div>
 
+    <!-- CALIBRATION LAB (Educational mode only; see the CALIBRATION LAB script block): heimdall's manual
+         calibration steps run from here (EDU_CAL:), heimdall's state drawn from {"edu_cal":...} -->
+    <div class="sb-section edu-only" data-sb="edu-lab" id="edl-section">
+      <div class="sb-header" onclick="toggleSection(this)">
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-flask"/></svg><span>Calibration lab</span></span>
+          <span class="help" tabindex="0" role="button" aria-label="Help" onclick="event.stopPropagation()">?<span class="tip">Run heimdall's calibration one step at a time and watch the DoA change. Measure only estimates the lags, phases and gains; Sync samples and Calibrate phase apply them. To see the bare receivers with the noise source off, put 50 Ω terminators on the inputs.</span></span></h3>
+        <span class="sb-toggle"></span>
+      </div>
+      <div class="sb-content">
+        <div class="sb-note" id="edl-state">heimdall not heard yet</div>
+        <div class="ctrl-row">
+          <label for="edl-man">Manual<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">heimdall calibrates only when you run a step. Saved in heimdall.</span></span></label>
+          <input type="checkbox" class="sw" id="edl-man" onchange="eduCalSend(this.checked ? 'mode:manual' : 'mode:auto', this)">
+        </div>
+        <div class="ctrl-row">
+          <label for="edl-ns">Noise source</label>
+          <input type="checkbox" class="sw" id="edl-ns" onchange="eduCalSend(this.checked ? 'noise:1' : 'noise:0', this)">
+        </div>
+        <div class="edl-btns">
+          <button class="btn sm" id="edl-check" onclick="eduCalSend('check', this)" title="Estimate the lags, phases and gains; apply nothing">Measure</button>
+          <button class="btn sm" id="edl-lag" onclick="eduCalSend('lag', this)" title="Line the samples up (the lag servo)">Sync samples</button>
+          <button class="btn sm" id="edl-phase" onclick="eduCalSend('phase', this)" title="Measure and apply each channel's phase">Calibrate phase</button>
+          <button class="btn sm" id="edl-apply" onclick="eduCalSend('apply', this)" title="Apply the last phase measurement">Apply measured</button>
+          <button class="btn sm" id="edl-clear" onclick="eduCalSend('clear', this)" title="Remove the phase correction (the samples stay lined up)">Clear</button>
+          <button class="btn sm" id="edl-scr" onclick="eduCalSend('scramble', this)" title="Shift every channel's samples by a random amount">Scramble lags</button>
+          <button class="btn sm" id="edl-rst" onclick="eduCalSend('restart', this)" title="Restart heimdall: new raw lags, nothing calibrated">Restart heimdall</button>
+        </div>
+        <table class="edl-tab" id="edl-tab"></table>
+        <div class="sb-note" id="edl-msg"></div>
+      </div>
+    </div>
+
     <!-- Beamforming/Diversity -->
     <div class="sb-section coh-only" data-sb="beamforming">
       <div class="sb-header" onclick="toggleSection(this)">
@@ -4895,6 +4942,16 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <button type="button" class="info-close rp-close" onclick="mapToggle(false)" title="Close this pane (the rail's button opens it again)"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></button>
         </div>
         <div class="doa-content">
+          <!-- CALIBRATION LAB: the receivers (Educational only): each channel's samples lined up by its lag -->
+          <div class="edu-rx edu-only" id="edu-rx">
+            <div class="edu-rx-h" onclick="eduRxToggle()" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();eduRxToggle()}">
+              <span>Receivers</span><span class="edu-rx-sub" id="edu-rx-sub"></span><svg class="ic edu-rx-chev" aria-hidden="true"><use href="#i-chev-d"/></svg>
+            </div>
+            <div class="edu-rx-b" id="edu-rx-b">
+              <div class="edu-cap" title="Each square is one sample; a channel's row sits as far from CH0's as its lag">Sample alignment</div>
+              <canvas class="edu-al" id="edu-al"></canvas>
+            </div>
+          </div>
           <div id="doa-displays">
             <!-- DoA displays will be dynamically added here -->
           </div>
@@ -5795,6 +5852,9 @@ let binDoaOn = false, binDoaFrame = null, binDoaState = null;
 let eduOn = false, eduHidden = {};
 const EDU_DP_MIN = 160, EDU_DP_MAX = 900, EDU_DP_DEF = 340, EDU_SIDE_MIN = 260;   // Educational: the DoA plot's width (px) / the curves' least width
 let eduDp = (() => { try { const v = +localStorage.getItem('kraken_edu_dp'); return v >= EDU_DP_MIN && v <= EDU_DP_MAX ? v : EDU_DP_DEF; } catch (e) { return EDU_DP_DEF; } })();   // (the divider)
+let eduCal = null;   // Calibration lab: the last {"edu_cal"} ({state, playback, busy, heimdall:{...}}); null: none yet
+let eduCalPending = '';   // the lab action sent, until its reply
+let eduAl = {t: [], d: [], at: 0};   // the alignment view: each channel's reported lag (t) and the drawn one (d)
 let eduPh = {};   // Educational: each VFO's channel phases over the last EDU_PH_SEC s ({id: [{t, ph, coh}]})
 // the polar plot's scale (per browser): 'lin' - each method from its own minimum (centre) to its peak
 // (rim), as Coherent mode draws MUSIC; 'db' - dB below each peak, down to the lowest level shown
@@ -13819,6 +13879,7 @@ function connect() {
           else if(msg.power) { pwOnState(msg.power); }
           else if(msg.update && typeof msg.update === 'object') { updOnState(msg.update); }   // ⬇ UPDATE
           else if(msg.antenna_bias) { biasOnState(msg.antenna_bias); }
+          else if(msg.edu_cal || msg.edu_cal_reply) { eduCalOn(msg); }   // CALIBRATION LAB
           else if(msg.decoder_secrets || msg.decoder_secrets_notice) { digSecretsOnState(msg); }   // decoder-secrets.md
           else if(msg.submit) { subOnState(msg.submit); }
           else if(msg.decimator_freq_offset) {
@@ -18487,6 +18548,208 @@ function eduDrawPanel(id) {
   eduDrawCov(id, e);
   eduDrawPhases(id, e);
 }
+
+// ============================================================================
+// CALIBRATION LAB (EDU_CAL:, {"edu_cal"}, {"edu_cal_reply"}) - docs/dev/educational-doa.md "The lab".
+// heimdall's manual calibration steps; every control drawn from heimdall's state (no optimistic update)
+// ----------------------------------------------------------------------------
+const EDU_CAL_NAMES = {mode: 'Manual', noise: 'Noise source', check: 'Measure', lag: 'Sync samples', phase: 'Calibrate phase',
+  full: 'Full calibration', apply: 'Apply measured', clear: 'Clear', restart: 'Restart heimdall', scramble: 'Scramble lags',
+  cancel: 'Stop the shift', shift: 'Shift lags'};
+function eduCalSend(action, el) {
+  if (!eduCal || eduCal.state !== 'ok') { eduCalMsg('heimdall is not connected', true); eduCalRender(); return; }
+  eduCalPending = action.split(':')[0];
+  eduCalMsg((EDU_CAL_NAMES[eduCalPending] || eduCalPending) + '…', false);
+  send('EDU_CAL:' + action);
+  eduCalRender();   // a switch goes back to heimdall's state until heimdall's next status says otherwise
+}
+function eduCalMsg(t, bad) {
+  const m = $id('edl-msg');
+  if (m) { m.textContent = t; m.classList.toggle('bad', !!bad); }
+}
+function eduCalOn(msg) {
+  if (msg.edu_cal) { eduCal = msg.edu_cal; eduAlFeed(); }
+  if (msg.edu_cal_reply) {
+    const r = msg.edu_cal_reply;
+    eduCalPending = '';
+    let t = (EDU_CAL_NAMES[r.action] || r.action) + ': ' + r.message;
+    if (r.ok && r.reply && Array.isArray(r.reply.samples)) t += ' (' + r.reply.samples.slice(1).map(v => (v > 0 ? '+' : '') + (+v).toFixed(1)).join(', ') + ' samples)';
+    eduCalMsg(t, !r.ok);
+  }
+  eduCalRender();
+}
+function eduCalRender() {
+  const sec = $id('edl-section');
+  if (!sec) return;
+  const c = eduCal || {state: 'none'}, h = c.heimdall || {}, mc = h.manual_calibration || {};
+  const ok = c.state === 'ok', manual = h.calibration_mode === 'manual', ns = h.noise_source === true;
+  const checking = !!(h.cal_check && h.cal_check.running);   // a Measure (check_calibration) still measuring
+  const running = (!!mc.step && mc.step !== 'none') || checking, busy = !!c.busy || !!eduCalPending;
+  const shifting = !!(h.lag_shift && h.lag_shift.active);
+  const st = $id('edl-state');
+  if (st) {
+    let t;
+    if (c.state === 'none') t = 'heimdall is not connected';
+    else if (c.state === 'old') t = 'heimdall is too old for the lab - update it';
+    else {
+      t = (manual ? 'Manual' : 'Automatic') + ' · ' + (h.calibration_state || mc.state || (h.phase_state === 4 ? 'calibrated' : 'calibrating')) +
+          ' · noise source ' + (ns ? 'on' : 'off');
+      if (checking) t += ' · measuring';
+      else if (running) t += ' · ' + (EDU_CAL_NAMES[mc.step] || mc.step) + ' ' + Math.round(mc.step_s || 0) + ' s';
+      if (shifting) t += ' · shifting lags ' + (h.lag_shift.s_left || 0).toFixed(1) + ' s';
+      if (c.playback) t += ' · playback: the lab waits';
+    }
+    if (st.textContent !== t) st.textContent = t;
+  }
+  const sw = (id, on, en, why) => {
+    const el = $id(id);
+    if (!el) return;
+    if (el.checked !== on) el.checked = on;
+    el.disabled = !en;
+    const lab = el.closest('.ctrl-row');
+    if (lab) lab.title = en ? '' : why;
+  };
+  sw('edl-man', manual, ok && !busy && !running, ok ? 'Wait for the step to finish' : 'heimdall is not connected');
+  sw('edl-ns', ns, ok && manual && !busy && !running, !ok ? 'heimdall is not connected' : !manual ? 'Turn Manual on first' : 'Wait for the step to finish');
+  const meas = !!(mc.measurement && mc.measurement.available), applied = !!(mc.stages && (mc.stages.phase || mc.stages.eq));
+  const btn = (id, en, why) => {
+    const b = $id(id);
+    if (!b) return;
+    if (b.dataset.t0 === undefined) b.dataset.t0 = b.title;
+    b.disabled = !en;
+    b.title = en ? b.dataset.t0 : why;
+    const k = b.id.slice(4);
+    b.classList.toggle('on', eduCalPending === k || (running && mc.step === k) || (checking && k === 'check'));
+  };
+  const why = !ok ? 'heimdall is not connected' : !manual ? 'Turn Manual on first' : running ? 'Wait for the step to finish' : busy ? 'Wait' : shifting ? 'Wait for the shift to finish' : '';
+  const free = ok && manual && !running && !busy && !shifting;
+  btn('edl-check', free && ns, why || 'Turn the noise source on first');
+  btn('edl-lag', free && ns, why || 'Turn the noise source on first');
+  btn('edl-phase', free && ns, why || 'Turn the noise source on first');
+  btn('edl-apply', free && meas, why || 'Measure first');
+  btn('edl-clear', free && applied, why || 'No phase correction to remove');
+  btn('edl-scr', free && 'lag_shift' in h, why || 'heimdall is too old for it - update it');
+  btn('edl-rst', ok && !busy, ok ? 'Wait' : 'heimdall is not connected');
+  const tab = $id('edl-tab');
+  if (tab) {
+    const n = Math.max(0, Math.min(8, +h.num_channels || (h.channel_lag || []).length));
+    const lag = h.channel_lag || [], ls = h.channel_lag_state || [], live = h.channel_measured || [];
+    const mm = (mc.measurement && mc.measurement.channels) || [], comp = h.channel_comp || [];
+    const f = (v, d) => (typeof v === 'number' && isFinite(v)) ? v.toFixed(d) : null;
+    let t = n && ok ? '<tr><th>CH</th><th title="Samples behind CH0">Lag</th><th title="Phase and gain against CH0, as measured">Measured</th><th title="The phase correction in use">Applied</th></tr>' : '';
+    for (let i = 0; i < n && ok; i++) {
+      const m = live[i] || mm[i];
+      const lv = f(lag[i], 1), cls = ls[i] === 'converged' ? 'ok' : (ls[i] === 'servoing' || ls[i] === 'measuring') && lv !== null ? 'mv' : '';
+      const ms = m && f(m.phase_deg, 1) !== null ? f(m.phase_deg, 1) + '° ' + (m.amp_db >= 0 ? '+' : '') + f(m.amp_db, 1) + ' dB' : '-';
+      const ap = applied && comp[i] && f(comp[i].phase_deg, 1) !== null ? f(comp[i].phase_deg, 1) + '°' : '-';
+      t += `<tr><td>CH${i}</td><td class="${cls}">${i === 0 ? 'ref' : lv === null ? '-' : lv}</td><td>${ms}</td><td>${ap}</td></tr>`;
+    }
+    if (tab.innerHTML !== t) tab.innerHTML = t;
+  }
+}
+function eduRxToggle() {
+  const el = $id('edu-rx');
+  if (!el) return;
+  el.classList.toggle('closed');
+  try { localStorage.setItem('kraken_edu_rx', el.classList.contains('closed') ? '0' : '1'); } catch (e) {}
+}
+// The reported lags (heimdall's 2 Hz status); the view moves to them smoothly (eduAlFrame)
+function eduAlFeed() {
+  const h = (eduCal && eduCal.state === 'ok' && eduCal.heimdall) || {};
+  const lag = Array.isArray(h.channel_lag) ? h.channel_lag : [];
+  const n = Math.max(0, Math.min(8, +h.num_channels || lag.length));
+  eduAl.t = Array.from({length: n}, (_, i) => i === 0 ? 0 : (typeof lag[i] === 'number' && isFinite(lag[i]) ? lag[i] : null));
+  eduAl.at = performance.now();
+  if (eduAl.d.length !== n) eduAl.d = eduAl.t.slice();
+}
+let eduAlLast = 0;
+function eduAlFrame(now) {
+  requestAnimationFrame(eduAlFrame);
+  if (!document.body.classList.contains('mode-edu') || now - eduAlLast < 33) return;
+  const card = $id('edu-rx');
+  if (!card || card.classList.contains('closed')) return;
+  const dt = Math.min(0.2, (now - (eduAlLast || now)) / 1000);
+  eduAlLast = now;
+  const k = 1 - Math.exp(-dt / 0.3);
+  let moving = false;
+  for (let i = 0; i < eduAl.t.length; i++) {
+    const t = eduAl.t[i];
+    if (t === null) { eduAl.d[i] = null; continue; }
+    if (eduAl.d[i] === null || eduAl.d[i] === undefined || Math.abs(t - eduAl.d[i]) > 4000) eduAl.d[i] = t;
+    const nd = eduAl.d[i] + (t - eduAl.d[i]) * k;
+    if (Math.abs(nd - eduAl.d[i]) > 1e-3) moving = true;
+    eduAl.d[i] = nd;
+  }
+  if (moving || !eduAl.drawn || eduAl.drawnAt !== eduAl.at) { eduAlDraw(); eduAl.drawn = true; eduAl.drawnAt = eduAl.at; }
+}
+// One row per channel: its samples as squares, the row offset by the channel's lag (samples behind CH0);
+// sample 0 of every row filled with the channel's colour - lined up when the lags are 0. Zooms out to
+// fit the largest lag (square numbers drawn while a square is >= 14 px)
+function eduAlDraw() {
+  const cv = $id('edu-al'), C = cv && eduCanvas(cv);
+  if (!C) return;
+  const {ctx, w, h} = C, n = eduAl.d.length;
+  ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, w, h);
+  ctx.font = EDU_FONT; ctx.textBaseline = 'middle';
+  const sub = $id('edu-rx-sub');
+  if (!n) {
+    ctx.fillStyle = '#707883'; ctx.textAlign = 'center';
+    ctx.fillText(eduCal && eduCal.state === 'ok' ? 'No channels' : 'heimdall is not connected', w / 2, h / 2);
+    if (sub) sub.textContent = '';
+    return;
+  }
+  const known = eduAl.d.slice(1).filter(v => v !== null);
+  const maxLag = known.length ? Math.max(...known.map(Math.abs)) : 0;
+  const L = 40, R = 116, T = 18, B = 4, pw = Math.max(40, w - L - R), rh = Math.min(26, (h - T - B) / n);
+  let span = 24;
+  while (span < 2 * maxLag + 12 && span < 8192) span *= 2;
+  const ps = pw / span, k0 = -span / 2;
+  // the ruler: CH0's sample numbers
+  ctx.strokeStyle = '#333b46'; ctx.fillStyle = '#707883'; ctx.textAlign = 'center';
+  const step = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048].find(st => st * ps >= 34) || 4096;
+  for (let s0 = Math.ceil(k0 / step) * step; s0 <= k0 + span; s0 += step) {
+    const x = L + (s0 - k0) * ps;
+    ctx.beginPath(); ctx.moveTo(x + 0.5, T - 4); ctx.lineTo(x + 0.5, T + n * rh); ctx.stroke();
+    ctx.fillText(String(s0), x, T - 10);
+  }
+  for (let i = 0; i < n; i++) {
+    const y = T + i * rh, d = i === 0 ? 0 : eduAl.d[i], col = i === 0 ? '#b5bfcb' : eduChCol(i);
+    ctx.fillStyle = col; ctx.textAlign = 'left';
+    ctx.fillText('CH' + i, 4, y + rh / 2);
+    if (d === null) {
+      ctx.fillStyle = '#4f5a69'; ctx.fillRect(L, y + 3, pw, rh - 6);
+      ctx.fillStyle = '#707883'; ctx.fillText('-', L + pw + 8, y + rh / 2);
+      continue;
+    }
+    ctx.save(); ctx.beginPath(); ctx.rect(L, y, pw, rh); ctx.clip();
+    if (ps >= 4) {
+      const first = Math.floor(k0 - d) - 1, last = Math.ceil(k0 + span - d) + 1;
+      for (let s1 = first; s1 <= last; s1++) {
+        const x = L + (s1 + d - k0) * ps;
+        ctx.fillStyle = s1 === 0 ? col : '#1b222c';
+        ctx.fillRect(x + 1, y + 3, ps - 2, rh - 6);
+        if (ps >= 14) {
+          ctx.fillStyle = s1 === 0 ? '#05080c' : '#707883'; ctx.textAlign = 'center';
+          ctx.fillText(String(s1), x + ps / 2, y + rh / 2);
+        }
+      }
+    } else {   // zoomed out: the row as a band, sample 0 as a mark
+      ctx.fillStyle = '#1b222c'; ctx.fillRect(L, y + 3, pw, rh - 6);
+      const x = L + (d - k0) * ps;
+      ctx.fillStyle = col; ctx.fillRect(x - 1.5, y + 2, 3, rh - 4);
+    }
+    ctx.restore();
+    ctx.fillStyle = i === 0 ? '#707883' : col; ctx.textAlign = 'left';
+    ctx.fillText(i === 0 ? 'reference' : (d > 0 ? '+' : '') + d.toFixed(1) + ' samples', L + pw + 8, y + rh / 2);
+  }
+  if (sub) {
+    const nsOn = !!(eduCal && eduCal.heimdall && eduCal.heimdall.noise_source === true);
+    const t = known.length ? 'largest lag ' + maxLag.toFixed(1) + ' samples' : n < 2 ? '' : nsOn ? 'heimdall reports no lags now' : 'lags are measured with the noise source on';
+    if (sub.textContent !== t) sub.textContent = t;
+  }
+}
+requestAnimationFrame(eduAlFrame);
+try { if (localStorage.getItem('kraken_edu_rx') === '0') { const el = document.getElementById('edu-rx'); if (el) el.classList.add('closed'); } } catch (e) {}
 
 // MUSIC's covariance as two M x M grids: |R| scaled to a mean diagonal of 1 (equal channel powers: the
 // off-diagonal cells are the pairs' coherence) and arg R in degrees (a cyclic hue). Cells labelled.

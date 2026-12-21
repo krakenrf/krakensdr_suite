@@ -44,6 +44,7 @@
 #include "power.hpp"
 #include "updater.hpp"
 #include "antenna_bias.hpp"
+#include "edu_cal.hpp"
 #include "submit.hpp"
 #include "offline_maps.hpp"
 #include "cert_status.hpp"
@@ -632,6 +633,8 @@ vector<string> ControlHandler::get_connect_sync_messages() {
     out.push_back(updater::state_message());
     // the antenna bias tees as heimdall reports them (also in every system_status)
     out.push_back(antbias::state_message());
+    // Educational mode's Calibration lab: heimdall's calibration state as last heard
+    out.push_back(educal::state_message());
     // Send IQ to KrakenRF: a recording / upload in progress, or the last result
     out.push_back(submit::state_message());
     // the decoders' secret entries: their labels and Keep only
@@ -3415,6 +3418,11 @@ string ControlHandler::apply_command(string_view message) {
         // refused during a playback there
         if (antbias::is_command(message))
             return antbias::handle_command(message, from_page && !g_replaying_settings.load());
+        // Educational mode's Calibration lab (edu_cal.cpp): heimdall's manual
+        // calibration steps - a page's own socket only, not persisted, not
+        // echoed (the pages draw {"edu_cal":...}); refused during a playback
+        if (educal::is_command(message))
+            return educal::handle_command(message, from_page && !g_replaying_settings.load());
         // Send IQ to KrakenRF (submit.cpp, docs/dev/send-iq.md): it sends a
         // recording out of the receiver - a page's own socket only, never the
         // replay, the AI assistant or a scanner; not persisted, not echoed (the

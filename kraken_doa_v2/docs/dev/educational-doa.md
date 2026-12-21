@@ -160,6 +160,57 @@ with the noise source, the grids drawn, N in the caption, the flag gone
 with the noise source off (one signal on the antennas: |R| 0.98), no page
 errors.
 
+**B. The Calibration lab** (`edu_cal.{hpp,cpp}`, page "CALIBRATION LAB"):
+a sidebar box (`data-sb="edu-lab"`, Educational only) and the "Receivers"
+card at the top of the DoA pane (collapsible, localStorage `kraken_edu_rx`).
+- `EDU_CAL:<action>` (mode:manual|auto, noise:1|0, check, lag, phase,
+  full, apply, clear, restart, scramble[:max], cancel, shift:s1,s2,...):
+  a page's own socket only (as `ANT_BIAS:` - not the replay, the assistant,
+  scanners), only in Educational mode, refused during a playback and while
+  one is in flight; never persisted or echoed. Sent to heimdall on a
+  connection of its own (its first reply line is this command's - the
+  shared control socket carries other commands' replies), off the uWS
+  thread; the answer to every page as `{"edu_cal_reply":{action, ok,
+  message, seq, reply}}` (reply: heimdall's JSON, e.g. a scramble's
+  samples)
+- The state: heimdall's 2 Hz status from the shared socket (`educal::ingest`
+  beside `antbias::ingest`), its calibration members copied as they are
+  (`KEYS`: calibration_mode, noise_source, manual_calibration, channel_lag,
+  channel_lag_state, channel_measured, channel_comp, cal_check, lag_shift,
+  channel_sample_corr_ppm, ...), to the pages as `{"edu_cal":{state:
+  ok|none|old, playback, busy, heimdall:{...}}}` while Educational mode is
+  on (at most every 150 ms); a connecting page gets the last one
+- The box: a state line (Manual / Automatic · heimdall's calibration state
+  · noise source; the running step and its seconds; "measuring" while a
+  Measure runs), the Manual and Noise source switches, the steps Measure
+  (check_calibration: estimates, applies nothing), Sync samples (the lag
+  servo), Calibrate phase, Apply measured (the last measurement; heimdall's
+  8092 `apply_calibration` - the 8070 page dropped its button on
+  2026-12-17, in this workflow it is step 6), Clear, Scramble lags (part
+  D), Restart heimdall; each enabled only when heimdall would take it, its
+  title saying why not. A table per channel: the lag (samples behind CH0,
+  green when converged), the measured phase and gain against CH0, the
+  phase correction in use. Every control drawn from heimdall's state; the
+  reply under the table
+- The sample alignment (Receivers card, `eduAlDraw`): a row per channel,
+  each sample a square, the row offset by the channel's lag; sample 0 of
+  each row filled with the channel's colour (heimdall's Phase History
+  colours), so the zeros stand in one column when the lags are 0. The view
+  zooms out to fit the largest lag (numbers in the squares while they are
+  >= 14 px, a band with a mark below 4 px); the rows move smoothly to each
+  2 Hz report (a 0.3 s exponential, `eduAlFrame`, 30 frames / s at most,
+  only in the mode with the card open)
+- Test (`em/t_lab.py`, the real heimdall on the fake librtlsdr, FAKE_LAG
+  0,40,-25,90,10, real mouse clicks, 27 checks): the box only in
+  Educational, its state line, steps disabled with the noise source off,
+  the switch turning heimdall's noise source on, Sync samples running and
+  converging (the view slid 30/-19/68/8 -> 0 in ~6 s), Calibrate phase /
+  Clear / Measure / Apply measured each seen in heimdall's own status,
+  refusals said (unknown action, outside Educational), Restart heimdall
+  (a new heimdall, uncalibrated), the phone layout, no page errors. Open:
+  heimdall reports `channel_lag` null once a lag step converges (part D
+  keeps it measured in manual mode)
+
 ## Sizes (Carl, 2026-12-19: "The lower graphs are too small. I think we should be able to adjust the size of the DoA graph, and increase the font sizes. The DoA graph could be much smaller by default")
 
 Then: "Now the DoA graph is too small. It could probably be placed side by

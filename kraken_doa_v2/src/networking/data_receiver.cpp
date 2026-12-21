@@ -5,6 +5,7 @@
 #include "wb_board.hpp"
 #include "app_version.hpp"
 #include "antenna_bias.hpp"
+#include "edu_cal.hpp"
 #include "station_info.hpp"
 #include "networking/data_receiver.hpp"
 #include "playback.hpp"
@@ -1931,6 +1932,7 @@ static void drain_control_socket_locked() {
             wb_board_ingest(scratch, static_cast<size_t>(n));
             heimdall_version_ingest(scratch, static_cast<size_t>(n));
             antbias::ingest(scratch, static_cast<size_t>(n));
+            educal::ingest(scratch, static_cast<size_t>(n));                      // the Calibration lab's state
             stnident::ingest(scratch, static_cast<size_t>(n));                    // an older heimdall's "Unknown command"
             ControlHandler::ingest_sweep_reply(scratch, static_cast<size_t>(n));   // an older heimdall's refusal
             sweep::ingest_control_reply(scratch, static_cast<size_t>(n));          // the gain curve in its status
