@@ -292,6 +292,8 @@ struct IqSession {
     bool have_last = false;
     uint64_t taken = 0, gap_pending = 0, last_seq = 0;
     bool have_seq = false;
+    uint32_t conn = 0;                // the connection the first sample came on (have_conn)
+    bool have_conn = false;
     // queue
     std::mutex qmu;
     std::condition_variable qcv;
@@ -606,11 +608,6 @@ void writer_main(std::shared_ptr<IqSession> sp) {
             last_data = mono_ms();
             const uint64_t per = static_cast<uint64_t>(c.n) * static_cast<uint64_t>(s.bpc);
             bool ok = !s.halt;
-            if (ok && (c.cap || c.gap || s.segs.empty())) {
-                s.gaps += c.gap;
-                s.segs.push_back({s.written, s.written + s.gaps, c.ci});
-                dirty = true;
-            }
             // every antenna's file must take the block, or none does
             for (int k = 0; k < s.M && ok && s.fat; k++)
                 if (s.fbytes[static_cast<size_t>(k)] + per > FAT_MAX) {
@@ -618,23 +615,38 @@ void writer_main(std::shared_ptr<IqSession> sp) {
                     s.halt = true;
                     ok = false;
                 }
-            for (int k = 0; k < s.M && ok; k++) {
-                const size_t ki = static_cast<size_t>(k);
-                if (s.fat && s.fbytes[ki] + per > FAT_MAX) {
-                    s.request_stop("a file reached the 4 GB limit of the FAT32 drive");
-                    s.halt = true;
-                    ok = false;
-                    break;
-                }
-                const uint8_t* p = c.buf.get() + per * ki;
-                if (!write_all(s.fd[ki], p, per)) {
+            // The block is the commit unit: it goes to every file first, and only
+            // then do the files' lengths, hashes, the sample count and a new
+            // capture segment take it. A write that fails (an I/O error, a drive
+            // pulled, no space) cuts the files that took the block - and the one
+            // that took part of it - back to the length before it: every file
+            // keeps the same number of samples, each hash is of its file, and the
+            // metadata describes exactly that. The recording stops there.
+            int took = 0;   // files written (k < took), and the failed one (k == took)
+            for (; took < s.M && ok; took++) {
+                const size_t ki = static_cast<size_t>(took);
+                if (!write_all(s.fd[ki], c.buf.get() + per * ki, per)) {
                     s.error = std::string("writing failed: ") + strerror(errno);
+                    for (int k = 0; k <= took; k++) {
+                        const size_t kk = static_cast<size_t>(k);
+                        if (::ftruncate(s.fd[kk], static_cast<off_t>(s.fbytes[kk])) != 0 ||
+                            ::lseek(s.fd[kk], static_cast<off_t>(s.fbytes[kk]), SEEK_SET) < 0)
+                            s.error += " (and antenna " + std::to_string(s.ants[kk]) +
+                                       "'s file could not be cut back to the recorded length)";
+                    }
                     s.request_stop(s.error);
                     s.halt = true;
                     ok = false;
-                    break;
                 }
-                s.sha[ki]->update(p, per);
+            }
+            if (ok && (c.cap || c.gap || s.segs.empty())) {
+                s.gaps += c.gap;
+                s.segs.push_back({s.written, s.written + s.gaps, c.ci});
+                dirty = true;
+            }
+            for (int k = 0; k < s.M && ok; k++) {
+                const size_t ki = static_cast<size_t>(k);
+                s.sha[ki]->update(c.buf.get() + per * ki, per);
                 s.fbytes[ki] += per;
                 // writeback of the new 8 MB, wait for the one before, drop it from the cache
                 if (s.fbytes[ki] - s.synced[ki] >= SYNC_STEP) {
@@ -1843,6 +1855,21 @@ void producer_stop(IqSession& s, const std::string& why) {
     s.request_stop(why);
     detail::changed();
 }
+
+// The stream is contiguous only within one connection to heimdall (or one
+// playback): across a reconnect samples are missing, how many nobody can
+// tell - no gap_samples can say it, so the recording ends at the hole.
+// Until its first sample a recording takes the connection it sees (one
+// started during a drop begins on the next)
+const char* const CONN_LOST = "the stream from heimdall was interrupted";
+bool conn_continues(IqSession& s, uint32_t conn) {
+    if (!s.have_conn || s.taken == 0) {
+        s.conn = conn;
+        s.have_conn = true;
+        return true;
+    }
+    return conn == s.conn;
+}
 }  // namespace
 
 void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const PacketInfo& pi) {
@@ -1858,6 +1885,7 @@ void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const Pac
         if (s.taken || s.have_last) return producer_stop(s, "the operating mode changed");
         return;
     }
+    if (!conn_continues(s, pi.conn)) return producer_stop(s, CONN_LOST);
     // heimdall told sets missing before this packet: a gap, like the retune's below
     if (s.taken) s.gap_pending += pi.lost;
     if (pi.retuning) {
@@ -1918,7 +1946,7 @@ void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const Pac
     if (s.limit && s.taken >= s.limit) producer_stop(s, "time limit");
 }
 
-void on_band_block(int vfo, uint64_t seq, const std::complex<float>* const* ch, int m, size_t n, float rate_hz, int bw_hz,
+void on_band_block(int vfo, uint64_t seq, uint32_t conn, const std::complex<float>* const* ch, int m, size_t n, float rate_hz, int bw_hz,
                    double rf_hz, float offset_hz, bool noise, uint32_t phase_state, int tuner) {
     if (band_vfo() != vfo || n == 0) return;
     auto sp = session();
@@ -1939,6 +1967,7 @@ void on_band_block(int vfo, uint64_t seq, const std::complex<float>* const* ch, 
     // session is published) before it reads the VFO's width
     if (std::fabs(rate_hz - s.rate) > 0.5 || bw_hz != static_cast<int>(s.band_bw_hz))
         return producer_stop(s, "the VFO's bandwidth changed");
+    if (!conn_continues(s, conn)) return producer_stop(s, CONN_LOST);
     if (s.have_seq && seq != s.last_seq + 1 && seq > s.last_seq)
         s.gap_pending += static_cast<uint64_t>(std::llround((seq - s.last_seq - 1) * 16384.0 * rate_hz / FS));
     s.last_seq = seq;

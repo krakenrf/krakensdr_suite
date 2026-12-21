@@ -23,6 +23,8 @@ struct RawDataPacket {
     // samples per channel heimdall told missing before this packet (8091 phase_state
     // bits 16-31 x samples): lost before it reached us, counted like our own drops
     uint64_t upstream_lost = 0;
+    // the connection it came on (data receiver's conn_no): another one = a hole of unknown length
+    uint32_t conn = 0;
     float freq_hz[MAX_CHANNELS] = {};                   // each channel's frequency in this packet's header
     std::chrono::steady_clock::time_point timestamp;
 

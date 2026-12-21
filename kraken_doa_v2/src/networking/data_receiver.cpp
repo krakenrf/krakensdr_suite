@@ -205,6 +205,11 @@ void DataReceiver::data_receiver_thread() {
     // before it is about a hole from before we connected (a heimdall before 2026-12-17 sent it) -
     // nothing we had, nothing to tell
     bool conn_first = true;
+    // the connection's number (each connect to heimdall, each switch to or from a
+    // playback is the next): the stream is contiguous only within one. Every packet
+    // carries it (RawDataPacket::conn, rec::PacketInfo::conn) - the hole a reconnect
+    // leaves has no length anyone can tell, so a recording spanning it stops
+    uint32_t conn_no = 0;
 
     // Upper bound for the per-channel sample count in a packet header
     constexpr size_t MAX_SAMPLES_PER_CHANNEL = 65536;
@@ -279,6 +284,7 @@ void DataReceiver::data_receiver_thread() {
         stream_gap = true;
         upstream_pending = 0;
         conn_first = true;
+        conn_no++;
 
         while (running) {
             if (playback::active() != pb) break;   // source switched
@@ -355,6 +361,7 @@ void DataReceiver::data_receiver_thread() {
                 // send right before this packet - its conversion fell behind, a
                 // flush, or this connection was too slow. 0 from an older heimdall.
                 // Acted on once the packet is complete (below)
+                const bool new_conn = conn_first;
                 const uint32_t told_sets = conn_first ? 0u : phase_comp_state >> 16;
                 phase_comp_state &= 0xFFu;
                 uint32_t frequency_change_counter = EndianUtils::read_be32(buffer.data(), offset + 20);
@@ -515,6 +522,7 @@ void DataReceiver::data_receiver_thread() {
                 }
                 RawDataPacket raw_packet;
                 raw_packet.seq = packet_seq;
+                raw_packet.conn = conn_no;
                 raw_packet.num_channels = channels;
                 raw_packet.samples_per_channel = samples;
                 raw_packet.phase_compensation_state = phase_comp_state;
@@ -572,6 +580,7 @@ void DataReceiver::data_receiver_thread() {
                     pi.freq_hz = rf;
                     pi.gain_db = rg;
                     pi.mode = hmode;
+                    pi.conn = conn_no;
                     rec::on_packet(buffer.data() + offset + header_size, channels, samples, pi);
                 }
 
@@ -584,7 +593,9 @@ void DataReceiver::data_receiver_thread() {
                         rg[ch] = EndianUtils::read_le_float(buffer.data(), offset + 32 + ch * 8 + 4);
                     }
                     aicap::on_packet(buffer.data() + offset + header_size, std::min<uint32_t>(channels, MAX_CHANNELS), samples,
-                                     noise_source != 0, is_retuning, rf, rg, hmode != 3 ? told_sets : 0u);
+                                     noise_source != 0, is_retuning, rf, rg,
+                                     // a new connection: a hole of unknown length before it (one, at least)
+                                     new_conn ? std::max(1u, told_sets) : hmode != 3 ? told_sets : 0u);
                 }
 
                 // Signal ID (sigclass_service.hpp): one channel's bytes into
@@ -1493,7 +1504,7 @@ void DataReceiver::decimation_processor_thread() {
                     const int tuner = wideband_enabled ? inst->tuner_channel.load(std::memory_order_relaxed) : -1;
                     const double centre = tuner >= 0 ? static_cast<double>(exact_tuner_hz(tuner)) : static_cast<double>(coherent_tuner_hz());
                     if (m > 0 && ns > 0)
-                        rec::on_band_block(inst->id, raw_packet.seq, ptr, m, ns, result.decimated_data.output_rate_hz,
+                        rec::on_band_block(inst->id, raw_packet.seq, raw_packet.conn, ptr, m, ns, result.decimated_data.output_rate_hz,
                                            result.decimated_data.bandwidth_hz, centre + result.decimated_data.freq_offset_hz,
                                            result.decimated_data.freq_offset_hz, raw_packet.noise_source_active != 0,
                                            raw_packet.phase_compensation_state, tuner);

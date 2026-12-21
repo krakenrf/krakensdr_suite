@@ -195,7 +195,13 @@ loss under high CPU load.
 - **Per-Channel Compensation Threads**: One per non-reference channel, runs state machines
 - **Coherence Watchdog Thread**: Runs `recover_coherence()` (full recalibration) after a detected desync
 - **TCP Status Broadcaster Thread**: Broadcasts status at 2 Hz
-- **TCP Server Threads**: One each for data server, control server, and RTL-TCP server
+- **TCP Server Threads**: One each for data server, control server, and RTL-TCP server.
+  The RTL-TCP thread serves its single client itself (no worker thread since
+  2026-12-22): it owns the client socket (non-blocking, sends with a 10 s
+  no-progress deadline) and closes it once; `stop()` only `shutdown()`s it
+  under `client_mu` and closes the listener after the join (the accept is a
+  200 ms poll). Before, `stop()` closed both sockets under the threads using
+  them and a blocking `send()` after `select()` could outlast the deadline.
 
 **Synchronization:**
 - L1 / L2 / L2-raw queues: lock-free `moodycamel` queues, each paired with an atomic size counter

@@ -57,14 +57,30 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   before the decimation shows as a jump of `RawDataPacket::seq` (new, every
   parsed packet numbered) -> a gap. A VFO bandwidth change stops a band
   recording (SigMF has one rate per file; since 2026-12-05 also a custom
-  width at the same rate - its gain differs), a channel-count change stops both
+  width at the same rate - its gain differs), a channel-count change stops both.
+  A reconnect to heimdall (or a switch to / from a playback) stops both
+  ("the stream from heimdall was interrupted", 2026-12-22): the data
+  receiver numbers its connections (`RawDataPacket::conn`,
+  `PacketInfo::conn`) and the hole has no length anyone can tell, so no
+  `gap_samples` could describe it. Until 2026-12-22 a drop shorter than the
+  5 s no-data stop went on as one contiguous recording, the hole untold (a
+  fake heimdall restarted mid-recording: 11.8 s of samples over ~15 s, no
+  gap, `complete: true`, both kinds). Before its first sample a recording
+  takes whatever connection it sees.
 - Producer -> `IqSession` queue (chunks, channel-major, each optionally
   opening a capture segment) -> ONE writer thread (detached; it resets
   `g_iq` and signals `g_done_cv` itself - joining it from the uWS loop under
   g_mu deadlocked with its own final g_mu): per antenna `write()`, SHA-512
   (OpenSSL EVP, `sigmf::Sha512`), every 8 MB `sync_file_range` WRITE on the
   new range + WAIT on the one before + `POSIX_FADV_DONTNEED` (bounded dirty
-  pages: a 24 MB/s stream otherwise piles up and stalls in bursts). Metadata
+  pages: a 24 MB/s stream otherwise piles up and stalls in bursts). A block
+  is the commit unit: written to every file first, then the lengths, hashes,
+  sample count and a new segment take it; a failed write cuts every file
+  that took it (the failed one's part too) back with `ftruncate`, so the
+  files keep one length and each hash is of its file (until 2026-12-22 an
+  EIO on antenna 2 left ch0 / ch1 one block longer, ch2 half a block longer
+  and ch2's hash not its file's; checked with an LD_PRELOAD write shim on
+  the page-test stack). Metadata
   (all metas + the collection, tmp + rename) at the first segment, at most
   every 2 s when a segment / track point was added, final at the end with
   core:sha512 + stop reason + `krakensdr:complete`. Segments: frequency
