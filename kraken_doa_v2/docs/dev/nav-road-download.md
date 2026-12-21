@@ -248,7 +248,7 @@ their outputs are in the job's scratch (`nav/h/t`, `nav/h/out`).
 | New Zealand (408 MB) from the stand-in, unthrottled | 1 s, then preparing as an upload |
 | New Zealand at 30 MB/s through the page (P15 journey) | download 14 s, ready 19 - 20 s after Download |
 | Fiji (17 MB): download -> ready | 3 s; the road file equals the uploaded one's but for the build time (9 bytes in the header) |
-| an upload's idle end (S32, the sender silent after 2 MB) | 121.5 s after the last byte (rule: 120 - 124 s) |
+| an upload's idle end (S32, the sender silent after 2 MB) | 121.5 - 123.1 s after the last byte (rule: 120 - 125 s) |
 | Cancel of a download (body, stall, backoff, a Retry-After wait) | acked in 0.02 - 0.12 s; the row and the part file gone |
 | the real server (download.geofabrik.de, 2026-12-21) | the index fetched + read in 7.95 s; HEADs of Niue / Nauru / Tokelau 2 - 3 s each (425,687 / 268,043 / 146,245 bytes, dated 2026-12-20); Tokelau downloaded in 4 s, ready 1 s later |
 
@@ -259,39 +259,45 @@ plus the fetch of 3.5 MB (3 s at 10 Mbit/s); memory the same +10.5 MB. A
 and costs little CPU; on a slow SD card the writes pace the network read.
 Preparing is the upload's (`nav-road-store.md`).
 
-Tests (each limit seen failing with a mutant build):
-- `t_wire.py`: the catalogue (one GET, no cookie / referer, the 24 h copy,
-  stale, the 60 s gap, 16 MiB, not JSON, odd entries, markup kept as
-  text, an untrusted certificate), the download end to end (names, `src`,
-  the same road file as an upload), Range / If-Range / 206, a 200 to a
-  resume, 404 / 500 / no length / not an extract, the redirects, 503 +
-  Retry-After, a stall, 9 breaks, Cancel in every wait, a receiver stopped
-  mid-download, a download and an upload at once, a second download, a
-  non-page caller, the one-page answer, the loop's latency: 69 checks, 0
-  failed. With all limit mutants built in (`kraken_doa_nvh_lim`): each
-  limit's check fails.
-- `t_here.py`: 2000 random points and 200 near the 180th meridian against a
-  plain point-in-ring check in Python, named places (Lesotho's hole,
-  Fiji and the Chathams across 180, Antarctica, us/georgia): 13 checks, 0
-  failed (before the exact decimal read: Antarctica missing, 137 points).
-- `t_page.py` (headless Chromium, real keys and clicks): typing filters
-  with no command sent, words in any order, case, accents, an exact name
-  first, at most 8, a parent's word; Enter asks the geocoder once ("At
-  München", Oberbayern first); the keyboard; the outline; Escape; nothing
-  stored; no catalogue (the sentence, Add file still works); markup in a
-  name shown as text; 320 x 640: 31 checks, 0 failed.
-- `p15.py` (rule P15 at 400 x 800 touch and 1400 x 900): 24 checks each, 0
-  failed.
-- `t_s32.py` (a slow, silent and stalled sender, Cancel, an MBTiles
-  upload): 13 checks, 0 failed; without the route's timer 8 of 10 fail.
-- `t_p21.py` (the page through a proxy that slows, stalls and cuts):
-  "Trying again", "Upload stopped after 3 of 17 MB", Try again, a restart,
-  a changed file, Cancel: 18 checks, 0 failed.
-- `t_p17.py` A: this page on a receiver without `get` (a1df3be5) is
-  today's part word for word: 7 checks, 0 failed.
-- Send IQ (`https::request`) before / after: the same requests and
-  results (POST, a streamed 3 MiB PUT, 404, refused, an untrusted
-  certificate, cancel).
+Tests (scratch `nav/h`; `./build_test.sh` builds the receiver, `./run_all.sh`
+runs the suite, `./run_mut.sh` the page and S34 mutants; each check was
+seen failing on a mutant build or page, or while it was written):
+- `t_wire.py` (73 checks): the catalogue (one GET, no cookie / referer, a
+  copy of 6 d 23 h used, one of 7 d 1 h stale with the server failing, the
+  60 s gap, 16 MiB, not JSON, odd entries, markup kept as text, an
+  untrusted certificate), the download end to end, Range / If-Range / 206,
+  a 200 to a resume, 404 / 500 / no length / not an extract, the
+  redirects, 503 + Retry-After, a stall, 9 breaks, Cancel in every wait, a
+  receiver stopped mid-download, a download and an upload at once, a
+  second download, a non-page caller, a bad req, the one-page answer, the
+  loop's latency.
+- `t_here.py` (13): 2000 random points and 200 near the 180th meridian
+  against a plain point-in-ring check, named places (Lesotho's hole, Fiji
+  and the Chathams, Antarctica, us/georgia).
+- `t_page.py` (41, Chromium, real keys and taps): the panel opened sends
+  nothing for 5 s, the field's focus asks once, "Getting the region list"
+  with a slow server and the typed text answered after it, the match
+  rules, the geocoder once, the keyboard, the outline, Download empties
+  the field, nothing stored, no catalogue, markup in a name, 360 x 640
+  (the result, Download and the row's Cancel scrolled into view, hit-tested
+  with `elementFromPoint`, tapped).
+- `p15.py` at 400 x 800, 360 x 640 (touch) and 1400 x 900 (26 each): the
+  directions' journey from nothing; after the tap Download's whole box in
+  the panel's visible box with 4 px to spare, hit-tested; no suggestion for
+  the region once it is the receiver's; Up to date / Newer data + Update.
+- `t_s32.py` (21): a slow, a silent and a stalled sender, Cancel, an
+  MBTiles upload; S34: a new try 6 s after the last byte taken (the old
+  request answered 409 and closed, no `cut`), at 2 s refused 409 with the
+  first going on, another id 503.
+- `t_p21.py` (27, the page through a proxy that slows, stalls, cuts, drops
+  one side, black-holes): Trying again, Upload stopped after X of Y MB, Try
+  again, a restart, a changed file, Cancel; a link the receiver has not
+  seen break ready in 8 s through S34; a black hole ready 126 s after the
+  start (the receiver's timer, its `cut`, the page's new try).
+- `t_p17.py`: A (7) the page on a1df3be5's receiver = a1df3be5's page word
+  for word; B (3) a1df3be5's page on this receiver: no row and no error
+  during a download, the row when the file is there.
+- `sendiq/run.sh`: Send IQ's requests and results before / after the same.
 
 ## 5. Not done, not verified
 
@@ -306,8 +312,13 @@ Tests (each limit seen failing with a mutant build):
   the certificate sentence), a server that sends a different file under
   the same ETag, a full disk while downloading (the write error path
   fails the download; the room check before it is the upload's).
-- At 320 x 640 the map's DF card and a field's tooltip cover part of the
-  result list (the map pane's layout, not this part); nothing sticks out
-  sideways.
-- The page tests' checks were seen failing while the tests were written,
-  not with mutant page builds.
+- On a phone the map's DF card covers the panel's lower rows: the
+  results, Download and Cancel are scrolled clear of it (tested at 360 x
+  640 and 400 x 800), but a long result list scrolls under it.
+- S34's "no `cut` for the replaced upload when its abort handler fires
+  later" is defensive: a mutant without it was not caught (the replaced
+  request is answered and closed, so uWS does not call its abort handler
+  in the tests).
+- A black-holed upload is ended only by the receiver's 120 s timer: the
+  page cannot see the link die before the receiver does (S34 helps once
+  the browser sees the break, as with a reset).
