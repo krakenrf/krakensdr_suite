@@ -659,7 +659,14 @@ Direction finding needs Coherent mode.
     browser, not uploaded). It opens in the same timeline with its own
     speeds (0.5x - 500x), Left / Right step it row by row, its track,
     bearings and heat map are drawn on the map (the map's **Layers** →
-    **Replay** switches those drawings); **Back to live** closes it.
+    **Replay** switches those drawings). The window keeps its live top line
+    and says **Loaded data: <name> · read only**; **Close** or **LIVE**
+    goes back to live. A file on the receiver (an export, a saved
+    recording, a DoA log) can be opened with **Continue writing** instead of
+    **Read only**: the new bearings (and, for a saved recording, the audio)
+    are added to that file from then on - **· writing** - until it is
+    closed; the receiver keeps its own recording too. A file from your
+    computer always opens read only.
   - The graph can show the **relative bearing** (from the array's front) or
     the **bearing from north** by the heading recorded, the GPS course, the
     compass or a fixed heading (**View**).

@@ -12370,3 +12370,70 @@ again, Audio not greyed): 4 / 4. As before: `t_lat16` 8 / 8 -> 8 / 8 (it
 presses only the Audio chip), `t_rec2` 51 / 52 -> 52 / 52 (the base's miss: "the present recording went on", load
 25), `t_bar` 65 / 65 -> 65 / 65 (its "Record switch" press runs only while recording is off: never now),
 `t_banner3` 24 / 24 -> 24 / 24, `t_scope` 24 / 24 -> 24 / 24.
+
+### Loaded data: read only or continue writing (2026-12-21; work order W21, from 5215e29b)
+
+The user: "We also need an option to load in previous log files, and continue writing data to them if we want. So when
+we load data there should probably be an option to load as "read only" (default), or not. We should reconcile the
+loaded data interface, into the same interface that we use during a live session too. Just display a message that we
+are running from loaded data." Where the new data goes: "Append to that file" - from the load on the new bearings
+(and the audio, for a saved recording's zip) are added to that file; the receiver's own recording goes on as before.
+
+**What changed for the user**
+
+| Before (5215e29b) | Now |
+|---|---|
+| A file opened: the top line became File's (Open, View); the strip said "File: <name>" with a folder button, the format, the signal menu, the map layers (Track, Lines, Lobe, Heat, ± km, Power, Follow), the moment's line and the file's heat map line; one lane; the transport said "File · <time>" and "Back to live"; the bar said REPLAYED BEARINGS | The live top line stays (Rec, New, Recordings, Export, View); over the graph only the message "Loaded data: <name> · read only" (or "· writing") and Close - the format in the name's tip; the file's signals are lanes as live (a lane per VFO / frequency, its frequency on its blocks; a press selects it); the transport says "Loaded · <time>" and LIVE (closes it); the bar says LOADED DATA - not live |
+| The file's own heat map engine (an estimate for any rows: "TX ±11 km at the grid's edge" for a fixed station) | The past's heat map (`bhPh`, W19): the selected lane's rows of the heat map's window up to the playhead, read by the same engine from the file's bytes, drawn on the map as live and the past (one place: a direction only, no estimate); the map's line "Heat map · D1 445.7500 · to <time>"; selected ranges (Select, Shift + drag): their heat map |
+| Files on this receiver: Open | A "Read only" / "Continue writing" menu before Open (Read only the default; only when the receiver can write - its status' `append` member); a file from this computer opens read only (its tips say so) |
+| - | Continue writing: the receiver adds every new bearing row to the file (a zip also its audio); the page reads the file again when it changed on disk, the view and the signal kept (at its end: it follows); Close, LIVE, another file stop it; a refusal: the file opens read only, the reason in the message line ("Read only: <why>") |
+
+Kept for a file, with no live equivalent: its own speeds (0.5x - 500x: a log can be hours) and its drawings on the map at
+the playhead (the track, the bearing lines, the lobe - the map's Layers -> Replay switches them; the past's moment is
+drawn from the receiver). Not shown for a file: the frequency filter and the ID chips - a file's lane is one signal
+already, and a DoA log carries no IDs. The heat map needs the file's bytes kept in the page (up to 512 MB).
+
+**The receiver** (`bearing_recs.cpp` "Continue writing", `bearing_history.cpp` `append_start` / `append_stop` /
+`append_release`). `BRG_REC_APPEND:<file>` / `BRG_REC_APPEND_STOP` (NATIVE_APP_API.md), answered with the BRG_REC_ ack;
+the status' `append` member (`v:1` the capability; `ver` +1 each time the file on disk changed). One file at a time.
+
+| File | How it is written | Durable |
+|---|---|---|
+| `.sqlite` / `.db` (a DoA log: SQLite with `entries` and `meta` format_version 1) | a bhist append session: the legacy DoA Recording's writer (`DoaFileWriter`) on the file, the rows handed by sequence number from the load on | SQLite transactions (WAL), a checkpoint every 30 s, at the stop; the old rows are never rewritten |
+| `.csv` of this layout (the last line 17+ fields, field 14 `P<flags>`) | the same session, CSV lines appended | fsync every 30 s and at the stop |
+| `.zip` of manifest version 1 (Save as one file, Export as one file) | bearings.sqlite taken out into a working file (`<name>.app-bearings.tmp`, a session on it); every commit: a snapshot of it (`VACUUM INTO`), a new zip beside it (`<name>.app.tmp`) - the old entries copied as they are (their compressed bytes, CRC), bearings.sqlite new, the audio of every track from the load on as new parts (`audio/...opus`, from the audio store), the manifest's `audio`, `bearings.rows` and `"appended":[{t0, t1, saved}]` - fsync, `fs_replace`, the folder fsynced | a commit at most every 60 s and at most 10 % of the time (`every_s`), the last one at the stop; a crash keeps the last commit (the receiver's own store has the rest) |
+
+Refused, with a reason of at most 80 characters: not in coherent mode, during a playback, a path in the
+name, another file being written ("<x> is being written: close it first"), a DoA Recording session running, the file
+being exported or saved, not enough disk space, a file that can only be read - "an older CSV layout", "another
+receiver version" (a zip's manifest version), "not a DoA log". A marker file (`bearing_append.json`, cwd) names the
+file while it is written: a crash leaves it, the next start closes the file (a -wal folded in, a zip's working files
+removed) and logs "... was being written when the program stopped - closed". A restart never resumes the writing (the
+page says read only). LOG_DELETE of the file being written is refused.
+
+**Tests** (scratch `w21`, stack on 28800-28804, programme scene; results below):
+- `t_app.py` (receiver, WebSocket): exports of a span appended to - old rows / bytes unchanged, new rows, a zip's old
+  entries byte for byte + new audio + manifest; the refusals; one at a time; kill -9 of the receiver mid-write (sqlite,
+  zip around its first commit) - the file opens with its old rows, the next start closes it; an older receiver: no
+  member, the file unchanged.
+- `t_load.py` (headless Chromium, real mouse / keys): a recording saved as one file + an export (.sqlite); each opened
+  read only (the live top line, the message, LOADED DATA, LIVE; the bytes unchanged; Close: live); the .sqlite and the
+  .zip with Continue writing (after 2 min / a commit: old rows unchanged + new rows, new audio; the timeline shows both;
+  Close: valid, opened again read only); kill -9 mid-write. At 5215e29b it fails (no mode menu, File's top line).
+- `t_pan.py` F: View with a file is in the live top line now (`.bh-hl`, at 5215e29b File's `.bh-hf`; at 390 px on
+  its second line, as live) - the check follows `W21_NEW`. `t_rec2.py`: the zip's strip / caption words
+  ("Loaded data:", "Loaded · <signal>") besides the old ones.
+
+Results: `t_app.py` new 46 / 46, kill_sql 9 / 9, kill_zip 11 / 11, an older receiver (5215e29b) 3 / 3; `t_load.py`
+42 / 42 (5215e29b: 15 / 42 - no mode menu, File's top line, "File:", REPLAYED BEARINGS). The journeys t_pan 71 / 71,
+t_rec2 52 / 52, t_rrec 92 / 92, t_bar 65 / 65, t_banner3 24 / 24, t_scope 24 / 24 (a first run 23 / 24: a recording's
+start label, not file related - 24 / 24 again). Not run: a MinGW / zig syntax check (no cross compiler on the machine).
+
+Fix round 1 (on add880f2: W19 / W20 / W22 merged): `t_load.py` 54 / 54 (add880f2: 16 / 54) - now also the file's lanes
+(one per signal, the selected one marked, a press selects), the strip only the message and Close, the file's own heat
+map engine off, the file's heat map at a second equal to the past's at the same second for the same rows (records,
+image, one place, no estimate), selected ranges' heat map, writing: the end followed with the heat map. t_app new 46 / 46,
+kill_sql 9 / 9, kill_zip 11 / 11; t_pan 71 / 71, t_rec2 52 / 52, t_rrec (W20's) 75 / 75, t_bar (W19's) 65 / 65,
+t_banner3 24 / 24, t_scope 24 / 24, t_pasthm (W19's) 45 / 45 (add880f2 45 / 45; a first run under load 42 / 45: the
+map line's second one late with the moment's own label - the page / receiver clock offset, -0.005 s on the rerun).
+t_pan / t_rec2 / t_bar follow W19's hidden "..." with recordings (the file opens from Recordings).

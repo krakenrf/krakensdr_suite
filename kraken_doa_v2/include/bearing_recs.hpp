@@ -61,5 +61,17 @@ void data_changed();                                   // a frequency's history 
                                                        // recordings hold is figured again
 void files_changed();                                  // LOG_DELETE / LOG_LIST: a saved file gone is no longer named
 bool saving();                                         // a save job (or a zip export) runs (the export waits for it, and it for the export)
+// (W21, 2026-12-21) "Continue writing": a loaded file of doa_recordings/ - a DoA log (.sqlite / .db, a .csv of this
+// receiver's layout) or a saved recording's / an export's zip of this version - gets the new bearing rows (a zip also the
+// audio) from now on, beside the store's own recording; one at a time (bearing-history.md "Loaded data: read only or
+// continue writing"). BRG_REC_APPEND:<file> - "" begun, else why not (a refusal also for a file that can only be read:
+// its layout, its version; the asking page's acknowledgement carries it); BRG_REC_APPEND_STOP - its last rows (a zip:
+// the last commit), then closed. coherent: the receiver is in coherent mode; recording: the store records (Rec DoA)
+std::string cmd_append(const std::string& file, bool coherent, bool recording);
+void cmd_append_stop();
+bool append_busy(const std::string& file);             // that file is being written on (LOG_DELETE refuses it)
+// the status' member: ,"append":{"v":1[,"id","state","name","kind","since","t1","rows","bytes","ver","commit_ms","commits",
+// "every_s","err"]} - v: the capability (an older receiver has none: its page offers read only)
+std::string append_member();
 
 }  // namespace brec
