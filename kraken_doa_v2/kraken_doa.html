@@ -33566,8 +33566,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         rows = rdMatch(q);
         if (!rows.length) head = `<div class="off-note">No region of that name. Press Enter to search for a place.</div>`;
       } else {
-        // (P13: a suggestion the receiver already has, in any state, is left out - its row is above)
-        rows = rdHere.map(i => rdCat.byId.get(i)).filter(x => x && !rdRowOf(x.id)).slice(0, 4);
+        // (P13: a suggestion the receiver already has, in any state, is left out - its row is above; P24: only
+        // a region of that origin - a file added under the same id does not hide the catalogue's region)
+        rows = rdHere.map(i => rdCat.byId.get(i)).filter(x => x && !rdOwnRow(x.id)).slice(0, 4);
         if (rows.length) head = `<div class="off-note">At this map view</div>`;
       }
       h += head + (rows.length ? `<div class="ov-res" data-k="rdres">${rows.map(rdResHtml).join('')}</div>` : '');

@@ -101,7 +101,7 @@ std::string http_date(std::string_view v) {
     size_t yd = 0;
     while (i < r.size() && r[i] >= '0' && r[i] <= '9' && yd < 4) { year = year * 10 + (r[i++] - '0'); yd++; }
     if (yd != 4 || day < 1 || day > 31) return "";
-    char b[16];
+    char b[40];   // (room for any int: no truncation warning)
     std::snprintf(b, sizeof b, "%04d-%02d-%02d", year, mon + 1, day);
     return b;
 }
