@@ -15,7 +15,8 @@ orchestrating session). The implementers add their own sections after it
 ## 1. What is recorded
 
 - Per VFO, never the mix: the demodulated audio of every VFO the bearing
-  history is recording at that moment (same gates: `BRG_HIST` on, coherent
+  history is recording at that moment (same gates: `BRG_HIST` on - always
+  since 2026-12-21, W20 -, coherent
   mode, DoA on, the VFO's MUSIC on, not calibrating, the settings replay
   done, no `playback::active()`), while the VFO's squelch is open - with the
   squelch switched off that is all the time. The squelch is the one that
@@ -2232,12 +2233,15 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
   elsewhere is its own entry, "custom"; hidden on a
   receiver without `kbps`); the oldest / newest kept, chunks dropped and a
   fault (`err`, escaped) as notes. The switch (aria-label "Record audio")
-  is also the Bearings top line's **Audio** chip, after **DoA** (since
-  2026-12-20, W16: "Rec: [DoA] [Audio]", a red dot while recorded; both
-  greyed with the tip "Needs DoA recording on" while the bearings are not
-  recorded - a press then switches audio off but never on: no command, the
-  message "Needs DoA recording on"). No speaker on either: the speaker is
-  the playback's (`#bh-aud-on`). bearing-history.md *Rec: DoA / Audio*.
+  is also the Bearings top line's **Audio** chip: "Rec: [Audio]" since
+  2026-12-21 (W20: the bearings are always recorded in coherent mode, so
+  Audio is never greyed). With an older receiver (no `always` in the
+  status) as W16 made it, 2026-12-20: "Rec: [DoA] [Audio]", a red dot while
+  recorded; both greyed with the tip "Needs DoA recording on" while the
+  bearings are not recorded - a press then switches audio off but never on:
+  no command, the message "Needs DoA recording on". No speaker on either:
+  the speaker is the playback's (`#bh-aud-on`). bearing-history.md *Rec:
+  DoA / Audio* and *Always on*.
 - **The transport's audio group** (`#bh-aud`, `baClkRender`, after the
   speed; since the timeline - the replay's strip `baStripHtml` that held
   them before was removed): Audio (`#bh-aud-on`, speaker / mute; the `warn`

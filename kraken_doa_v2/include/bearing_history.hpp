@@ -47,7 +47,8 @@
 // reused - the file stays at about the limit. Queries and exports read through
 // the archives.
 //
-// Commands (control_handler.cpp): BRG_HIST:0|1 (persisted, default on),
+// Commands (control_handler.cpp): BRG_HIST:1 (taken, changes nothing; 0 is
+// refused - W20, 2026-12-21: the recording is always on in coherent mode),
 // BRG_HIST_MB:<MB> (persisted), BRG_HIST_DELETE:<vfo|-1|T<track>>, GET_BRG_HIST,
 // BRG_HIST_EXPORT:<t0>:<t1>:<track|-1>:<csv|sqlite>:<name> (a file in
 // doa_recordings/), BRG_HIST_EXPORT_CANCEL; the LOG_* commands
@@ -166,7 +167,8 @@ void point(DoaRecord&& r);
 // stored - the receiver doesn't know its frequency yet (it takes heimdall's
 // data for its default 100 MHz), rows would land on a wrong track
 void settings_restored();
-void set_enabled(bool on);
+// always true (W20, 2026-12-21: no switch); what pauses it - another mode, a
+// playback, a calibration - is the sampler's and the worker's own
 bool enabled();
 // IDs in the history (docs "IDs in the history", bearing_ids.hpp): rdf_mapper's sampler, a talker's new result -
 // a transmission's frame (f.t_ms = its stamp - FRAME_LAG) or a packet talker's recomputed bearing (f.t_ms = the

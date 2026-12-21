@@ -272,9 +272,12 @@ then:
   is stored (frames flagged F_SANDBOX are only shown in the waterfall,
   the open seconds are dropped, the rings cleared when it ends), deletes
   are refused; an export (it only reads the stored, real rows) works.
-- `BRG_HIST:0`: `frame()` and `music_frame()` return at once and the worker
-  only answers queries and exports - the waterfall stops too. Refused while
-  a LOG_START session runs (its rows are the store's).
+- Since 2026-12-21 (W20, *Always on*) there is no off: `BRG_HIST:0` is
+  refused ("DoA recording is always on"), the status' `on` is always true
+  and `always` says so. Before: `BRG_HIST:0` made `frame()` and
+  `music_frame()` return at once and the worker only answered queries and
+  exports - the waterfall stopped too; refused while a LOG_START session
+  ran (its rows are the store's).
 
 ## Rotation and archives (round 3, 2026-11-25)
 
@@ -1596,7 +1599,7 @@ The exports, the legacy session and the status below still hold.)
 
 ## Protocol
 
-- Commands (control_handler.cpp, uWS loop): `BRG_HIST:0|1`,
+- Commands (control_handler.cpp, uWS loop): `BRG_HIST:0|1` (since W20: 1 a no-op, 0 refused),
   `BRG_HIST_MB:<MB>` (both in the settings schema, after RDF_RANGE_KM:),
   `BRG_HIST_DELETE:<vfo|-1|T<track>>`, `BRG_HIST_EXPORT:<t0>:<t1>:<track|-1>:<csv|sqlite>:<name>`,
   `BRG_HIST_EXPORT_CANCEL` (is_query_command: not echoed, not in
@@ -1655,7 +1658,7 @@ Everything below works on a page's own socket / origin; a receiver from
 before 2026-11-22 has none of it (no `interval_ms` in `brg_hist`: show the
 old DoA Recording box, or nothing).
 
-- (a) Recording status: `brg_hist.on` (recording; `BRG_HIST:0|1`),
+- (a) Recording status: `brg_hist.on` (recording; `BRG_HIST:0|1`; since W20 always true, with `"always":true`),
   `interval_ms` (`LOG_INTERVAL:<s>`, 0.001-60; a live 0 or less: 0.001 - since 2026-12-17 the data points'
   period, 0.1-3600, with `gate` = `{mode, m, s, eff, why}`: *Data points*), `bytes` used of `mb` MB
   (`BRG_HIST_MB:<MB>`, 20-100000), `file` the file's size, `oldest` the
