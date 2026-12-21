@@ -423,6 +423,7 @@ bool reconfigure_num_elements(int new_n, std::string& err) {
     }
     // A running lag shift stops before the handles are closed (registers 0)
     lag_shift_cancel("element-count change");
+    lag_shift_note_synced();   // (reopened: new raw lags)
 
     if (pipeline_down) {
         std::cerr << "Reconfiguring: devices are closed after a failed reconfiguration - reopening "

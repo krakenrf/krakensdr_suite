@@ -590,8 +590,23 @@ string MessageBuilders::build_multi_doa_message() {
     // eigenvalues (largest first), Bartlett[n], Capon[n], MEM[n] (linear f32);
     // with flag 2: phase[M] (deg, each channel against element 0), coherence[M]
     // (0..1), expected phase[M] (deg, a plane wave from MUSIC's peak; NaN: none);
-    // flag 4: the frame came from noise-source samples (no payload); flag 8:
-    // R[M*M] row-major as f32 re, im (MUSIC's covariance)
+    // flag 4: the frame came from noise-source samples, flag 16: the Virtual
+    // source's offsets applied (neither has a payload). Flags 8 / 32 / 64 have
+    // their payloads in the "EDX1" block after every EDU1 entry (an older page
+    // walks the entries knowing only flag 2's payload, and stops after them):
+    // "EDX1" | count | per VFO: id, u32 bytes (skip what you don't know), then
+    // in flag order - 8: R[M*M] row-major as f32 re, im (MUSIC's covariance);
+    // 32: u8 count, u8 x3 0, per estimate u8 method, source, flags, 0, f32 az,
+    // quality; 64: u8 L, u8 x3 0, f32 MUSIC from the smoothed R [n]
+    // bytes of a VFO's entry in the EDX1 block (0: none)
+    auto edu_ext_bytes = [](const MUSICProcessor::EduSpectra& e) -> uint32_t {
+        const size_t Me = e.eig.size();
+        uint32_t b = 0;
+        if (Me > 0 && e.R.size() == Me * Me) b += static_cast<uint32_t>(8 * Me * Me);
+        if (!e.est.empty()) b += 4 + 12 * static_cast<uint32_t>(std::min<size_t>(e.est.size(), 32));
+        if (e.smooth_L > 0 && e.music_s.size() == e.bartlett.size()) b += 4 + 4 * static_cast<uint32_t>(e.music_s.size());
+        return b;
+    };
     uint32_t n_edu = 0;
     for (const auto& data : valid_decimators) n_edu += data.has_edu ? 1u : 0u;
     if (n_edu) {
@@ -621,9 +636,27 @@ string MessageBuilders::build_multi_doa_message() {
             if (ph)
                 for (const std::vector<float>* v : {&e.phase_deg, &e.coherence, &e.expected_deg})
                     for (float x : *v) msg.add_value(x);
+        }
+        // The extension block (flags 8 / 32 / 64)
+        uint32_t n_ext = 0;
+        for (const auto& data : valid_decimators) n_ext += data.has_edu && edu_ext_bytes(data.edu) ? 1u : 0u;
+        if (n_ext) {
+            msg.add_value(uint32_t(0x31584445));   // "EDX1"
+            msg.add_value(n_ext);
+        }
+        for (const auto& data : valid_decimators) {
+            if (!data.has_edu) continue;
+            const uint32_t bytes = edu_ext_bytes(data.edu);
+            if (!bytes) continue;
+            const auto& e = data.edu;
+            const size_t Me = e.eig.size();
+            const bool cov = Me > 0 && e.R.size() == Me * Me;
+            const bool est = !e.est.empty(), sm = e.smooth_L > 0 && e.music_s.size() == e.bartlett.size();
+            msg.add_value(data.id);
+            msg.add_value(bytes);
             if (cov)
                 for (const std::complex<float>& z : e.R) { msg.add_value(z.real()); msg.add_value(z.imag()); }
-            if (est) {   // flag 32: u8 count, u8 x3 0, then per estimate u8 method, source, flags, 0, f32 az, quality
+            if (est) {
                 const size_t k = std::min<size_t>(e.est.size(), 32);
                 msg.add_value(static_cast<uint8_t>(k));
                 for (int z = 0; z < 3; z++) msg.add_value(uint8_t(0));
@@ -633,7 +666,7 @@ string MessageBuilders::build_multi_doa_message() {
                     msg.add_value(x.az); msg.add_value(x.quality);
                 }
             }
-            if (sm) {    // flag 64: u8 L, u8 x3 0, f32 MUSIC from the smoothed R [n]
+            if (sm) {
                 msg.add_value(static_cast<uint8_t>(e.smooth_L));
                 for (int z = 0; z < 3; z++) msg.add_value(uint8_t(0));
                 for (Eigen::Index i = 0; i < e.music_s.size(); i++) msg.add_value(static_cast<float>(e.music_s(i)));

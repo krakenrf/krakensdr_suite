@@ -193,7 +193,7 @@ are decimal; booleans are `1`/`0` unless noted.
 | `EDU_DOA:<0\|1>` | Educational mode: every VFO's MUSIC also computes Bartlett, Capon (MVDR) and MEM from the same covariance, sent as the type 3 frame's trailer (§5.4) - for comparing the methods on the page; nothing operational uses them. Saved, echoed and replayed; off by default; `system_status.edu_doa` carries the state (an older receiver has no such key). |
 | `EDU_STATS:1` | Educational mode: the raw-sample statistics for the next 10 s (renew it every few seconds): about once a second `{"edu_stats":{n, channels, noise, significance, center, ch:[{hist_i, hist_q, i, q, clip, acf, xcorr, lag, peak, phase, window, window_start}]}}` to every page (`include/signal_processing/edu_stats.hpp` holds the definitions; `lag` > 0 = the channel runs behind CH0). Not saved or echoed; `EDU_STATS:0` is accepted and does nothing. |
 | `EDU_SMOOTH:<0\|2..8>` | Educational mode, ULA: spatial smoothing with L-element subarrays for the educational curves and estimates (trailer bit 6); 0 = off. Saved and replayed. |
-| `EDU_OFFSET:off` / `EDU_OFFSET:on=1;bearing=<deg\|none>;phase=<p0>,...;gain=<g0>,...` | Educational mode only: R becomes D R Dᴴ, D = diag(10^(−gain_i/20) e^{j(phase_i + steering phase at bearing)}). `bearing` is MUSIC's azimuth with the array offset (counter-clockwise; compass = 360 − azimuth), `none` = no virtual source; phases in degrees, gains in dB (heimdall's measured, ±40), up to 8 each, missing = 0. Not saved or replayed; switched off with Educational mode; the state goes to every page as `{"edu_offset":{"on","bearing","phase_deg","gain_db"}}`. Those frames are marked like noise-source frames: the DoA log, map, web mapper and the 8081 page skip them. |
+| `EDU_OFFSET:off` / `EDU_OFFSET:on=1;bearing=<deg\|none>;phase=<p0>,...;gain=<g0>,...` | Educational mode only: R becomes D R Dᴴ, D = diag(10^(−gain_i/20) e^{j(phase_i + steering phase at bearing)}). `bearing` is MUSIC's azimuth with the array offset (counter-clockwise; compass = 360 − azimuth), `none` = no virtual source; phases in degrees, gains in dB (heimdall's measured, ±40), up to 8 each, missing = 0. Not saved or replayed; switched off with Educational mode; the state goes to every page as `{"edu_offset":{"on","bearing","phase_deg","gain_db"}}`. Those frames are marked like noise-source frames: the DoA log, map and web mapper skip them, and so does the 8081 page unless Debug is on. |
 | `MUSIC_COVARIANCE_ALPHA:<a>` | Temporal covariance smoothing across updates: `R_avg = (1-a)*R_avg + a*R_frame`. `a` is the newest-frame weight, clamped to `0.05..1.0`; `1.0` = off (default). The average resets on retune/topology/config changes. |
 | `EDGE_CLIP:<pct>` | Wideband stitch edge clip. |
 
@@ -523,7 +523,7 @@ Then, repeated `count` times:
 | elements | uint8 | M |
 | topology | uint8 | 0 UCA (also the Wideband topology), 1 ULA, 2 custom |
 | half_plane | uint8 | 0 both, 1 forward, 2 backward (the mask in force; masked bins are `0.0`) |
-| flags | uint8 | bit 0: a 3D custom array - each azimuth is the maximum over elevation, as MUSIC's; bit 1: the channel phases follow the MEM curve; bit 2: computed from noise-source samples (no payload); bit 3: the covariance follows the phases; bit 4: the Virtual source's offsets were applied to R (synthetic: not a real bearing; no payload); bit 5: the parametric estimates follow (u8 count, 3 x u8 0, then per estimate u8 method 1 ESPRIT / 2 Root-MUSIC / 3 UCA-ESPRIT, u8 source, u8 flags 1 visible / 2 mirror / 4 biased / 8 alias, u8 0, f32 azimuth as type 3's, f32 quality); bit 6: ULA spatial smoothing (u8 L, 3 x u8 0, f32 MUSIC from the smoothed R [n]; the three curves are from it too) |
+| flags | uint8 | bit 0: a 3D custom array - each azimuth is the maximum over elevation, as MUSIC's; bit 1: the channel phases follow the MEM curve; bit 2: computed from noise-source samples (no payload); bit 3: the covariance is in the EDX1 block; bit 4: the Virtual source's offsets were applied to R (synthetic: not a real bearing; no payload); bit 5: the parametric estimates are in the EDX1 block; bit 6: ULA spatial smoothing - the three curves are from the smoothed R, its MUSIC is in the EDX1 block |
 | signal_dim | int8 | the signal-subspace dimension MUSIC used for this frame |
 | est_sources | int8 | the automatic estimate (`MUSIC_SIGNAL_SOURCES:0`), -1 with a set number |
 | reserved | uint16 | 0 |
@@ -535,7 +535,25 @@ Then, repeated `count` times:
 | phase | float32 × M | flags bit 1 only: arg R[i,0] - channel i against ANT0, degrees (−180..180; ANT0 = 0) |
 | coherence | float32 × M | flags bit 1 only: \|R[i,0]\| / √(R[i,i] R[0,0]), 0..1 |
 | expected | float32 × M | flags bit 1 only: arg(aᵢ a₀*) of the steering vector at MUSIC's peak - the phases a plane wave from MUSIC's bearing gives (degrees; NaN: none) |
-| covariance | float32 × 2M² | flags bit 3 only: MUSIC's R (forward-backward averaged, trace-normalised, time-averaged), row-major, re then im per entry |
+
+After the `count` entries, when some entry has bits 3, 5 or 6 set, the
+**EDX1 block** (its own block so that a reader knowing only bit 1's payload -
+every page before it - walks the entries right and stops before it):
+
+| Field | Type | Notes |
+|---|---|---|
+| magic | uint32 | `0x31584445` ("EDX1") |
+| count | uint32 | entries following |
+
+Then, repeated `count` times: uint32 id (the EDU1 entry's), uint32 bytes (the
+payload's length: skip what you don't read), then in this order, each only
+with its EDU1 flag bit:
+
+| Field | Type | Notes |
+|---|---|---|
+| covariance | float32 × 2M² | bit 3: MUSIC's R (forward-backward averaged, trace-normalised, time-averaged), row-major, re then im per entry |
+| estimates | u8 count, 3 × u8 0, then 12 bytes each | bit 5: u8 method (1 ESPRIT, 2 Root-MUSIC, 3 UCA-ESPRIT), u8 source, u8 flags (1 visible, 2 mirror, 4 biased, 8 alias), u8 0, float32 azimuth (as type 3's), float32 quality; at most 32 |
+| smoothed MUSIC | u8 L, 3 × u8 0, float32 × n | bit 6: ULA spatial smoothing with L-element subarrays: MUSIC from the smoothed R |
 
 All three come from the same R, eigendecomposition and steering vectors as
 this frame's `pseudospectrum`, with the same half-plane mask and offset;

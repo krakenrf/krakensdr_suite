@@ -233,7 +233,14 @@ register holds (`SDRDevice::sample_corr`) for the status.
   values than channels, a non-number or |s_i| > 2000 is refused.
 - `ppm`: optional, default 50, > 0; rounded to whole register counts
   (2^-24 = 0.0596 ppm each; 50 -> 839 counts = 50.0083 ppm) and clamped to
-  1 .. 0x1FFF counts (0.0596 .. 488.22 ppm, the fork's own clamp).
+  1 .. 0x1FFF counts (0.0596 .. 488.22 ppm, the fork's own clamp; clamped
+  as a double, so a huge ppm can't wrap to the slowest rate).
+- Bounds (review, 2026-12-21): a shift that would take more than
+  `LAG_SHIFT_MAX_SECONDS` (120 s; a tiny ppm) is refused, and so is one that
+  would put a channel more than 2000 samples from its last sync (what the
+  shifts moved since a lag / full step finished, automatic mode came back
+  or the channels were reopened: `lag_shift_note_synced()`): repeated
+  shifts no longer walk the streams out of the correlation's reach.
 - scramble: |s_i| uniform in [max/4, max], random sign, in 0.1 samples;
   `max_samples` in (0, 2000], default 100.
 - Reply (success): `{"status":"success","message":"lag shift started" |
@@ -244,12 +251,18 @@ register holds (`SDRDevice::sample_corr`) for the status.
   `"no lag shift running"` (success either way). Errors: the usual
   `{"status":"error","message":<reason>}`.
 
-Timing: all registers are written back to back (each span timed from its
+Timing: all registers are written back to back, the longest span first
+(the timer can end a span only after the last write, so a short span goes
+last and isn't stretched by the others' writes), each span timed from its
 own write: the middle of that write call, a USB control transfer of ~1-2 ms
 on hardware), then a timer thread (`lag-shift`, realtime priority
 `RT_PRIO_LAG_SHIFT` best-effort) sleeps to each channel's end - a condition
 variable to 2 ms before it, a plain sleep for the rest - and writes 0. A
-cancel (or an event below) writes 0 to every channel at once. The status's
+cancel (or an event below) writes 0 to every channel at once. The shift
+counts as running from before the first write: a cancel arriving during the
+writes waits for them and then stops every channel (the first build missed
+such a cancel - a recovery could then start the servo on a shifting
+register). The status's
 `achieved` is the move computed from the actual write times, so it is right
 even when a span ended late.
 

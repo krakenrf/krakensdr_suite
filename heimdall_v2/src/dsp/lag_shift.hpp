@@ -24,6 +24,8 @@ constexpr int LAG_SHIFT_REG_MAX_COUNTS = 0x1FFF;
 // |shift| per channel (samples) and the default rate (ppm of the sample clock)
 constexpr double LAG_SHIFT_MAX_SAMPLES = 2000.0;
 constexpr double LAG_SHIFT_DEFAULT_PPM = 50.0;
+// The longest a shift may run (s): a tiny ppm would block the steps for hours
+constexpr double LAG_SHIFT_MAX_SECONDS = 120.0;
 
 // Starts a shift. samples[i] = channel i's shift (index REF_CHANNEL is 0;
 // shorter than the channel count: the rest 0), ppm > 0 (clamped to the
@@ -38,6 +40,10 @@ bool lag_shift_active();
 // Every register of a running shift back to 0 now; the part moved so far
 // stays. `reason` goes to the log and the status. False if none ran.
 bool lag_shift_cancel(const char* reason);
+// The channels were sample-synchronised (a lag step done, automatic mode, a
+// reopen): what earlier shifts moved no longer counts against the bound
+// (|moved since the sync + the shift| <= LAG_SHIFT_MAX_SAMPLES per channel).
+void lag_shift_note_synced();
 
 // The status fields (leading commas): "lag_shift":{...} and
 // "channel_sample_corr_ppm":[...] for the active channels.

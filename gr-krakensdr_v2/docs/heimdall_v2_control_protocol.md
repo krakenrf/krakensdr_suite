@@ -455,8 +455,9 @@ allowed; afterwards `channel_lag[i]` reads its old value + `samples[i]`) by
 running its sample-clock register (the lag servo's actuator) at -sign x
 `ppm` for |s| / (ppm x 1e-6 x 2400000) s, all channels at once, then writing
 it back to exactly 0 - timed by heimdall. `samples[0]` (the reference) must
-be 0; a shorter list means 0 for the rest; |s| <= 2000; more values than
-channels is refused. `ppm` optional (default 50, > 0), rounded to whole
+be 0; a shorter list means 0 for the rest; |s| <= 2000, and at most 2000
+from the channel's last sample sync summed over the shifts since; more
+values than channels is refused, so is a shift longer than 120 s. `ppm` optional (default 50, > 0), rounded to whole
 register counts of 2^-24 (0.0596 ppm) and clamped to 1..8191 counts
 (0.0596..488.22 ppm). `scramble_lags`: |s_i| uniform in [max/4, max] (0.1
 sample steps), random sign; `max_samples` in (0, 2000], default 100.

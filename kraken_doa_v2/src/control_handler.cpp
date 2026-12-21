@@ -451,7 +451,7 @@ static void edu_offset_command(string_view v) {
                 size_t used = 0;
                 double x = 0.0;
                 try { x = std::stod(one, &used); } catch (...) { used = 0; }
-                if (used != one.size() || !std::isfinite(x) || std::fabs(x) > 1e4 || out->size() >= DOA_NUM_ELEMENTS)
+                if (one.empty() || used != one.size() || !std::isfinite(x) || std::fabs(x) > 1e4 || out->size() >= DOA_NUM_ELEMENTS)
                     throw CommandRejected("EDU_OFFSET: bad number '" + one + "'");
                 out->push_back(x);
                 if (c == string_view::npos) break;

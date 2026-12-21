@@ -150,9 +150,9 @@ void on_packet(const uint8_t* data, uint32_t channels, uint32_t samples, bool no
         g_channels = static_cast<int>(channels);
         g_n = n;
         g_noise = noise;
-        g_have = true;
+        g_busy.store(true, std::memory_order_release);   // (before g_have, under the lock: the worker's
+        g_have = true;                                   // false after its compute must come last)
     }
-    g_busy.store(true, std::memory_order_release);
     g_last_take.store(t, std::memory_order_relaxed);
     g_cv.notify_one();
 }

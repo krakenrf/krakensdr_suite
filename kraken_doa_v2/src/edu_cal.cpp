@@ -176,9 +176,9 @@ void run(std::string action, std::string cmd) {
             const ssize_t n = c.receive_data(buf, sizeof buf);   // 500 ms timeout
             if (n == 0) { err = "heimdall closed the connection"; break; }
             if (n < 0) {
-                if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
-                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;   // (the 500 ms timeout)
+                err = "heimdall's control port: receive failed";
+                break;
             }
             rx.append(buf, static_cast<size_t>(n));
             size_t nl;

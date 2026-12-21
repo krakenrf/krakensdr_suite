@@ -5913,6 +5913,7 @@ const EDU_DP_MIN = 160, EDU_DP_MAX = 900, EDU_DP_DEF = 340, EDU_SIDE_MIN = 260; 
 let eduDp = (() => { try { const v = +localStorage.getItem('kraken_edu_dp'); return v >= EDU_DP_MIN && v <= EDU_DP_MAX ? v : EDU_DP_DEF; } catch (e) { return EDU_DP_DEF; } })();   // (the divider)
 let eduCal = null;   // Calibration lab: the last {"edu_cal"} ({state, playback, busy, heimdall:{...}}); null: none yet
 let eduCalPending = '';
+let eduCalAt = 0, eduCalPendingAt = 0, eduCalShownOk = false;   // when the last {"edu_cal"} came / the pending action was sent (ms)
 let eduSmooth = 0;   // the receiver's EDU_SMOOTH: (subarray size, 0 = off)
 let eduOff = null;   // Virtual source: the receiver's {"edu_offset"} ({on, bearing, phase_deg, gain_db}); null: none yet   // the lab action sent, until its reply
 let eduAl = {t: [], d: [], at: 0};
@@ -18174,6 +18175,7 @@ stnRender();
 // peak, and the eigenvalues. A click on a legend entry hides / shows that method everywhere (per
 // browser). Display only: nothing else on the page reads these curves.
 const EDU_MAGIC = 0x31554445;   // "EDU1"
+const EDX_MAGIC = 0x31584445;   // "EDX1": flags 8 / 32 / 64's payloads, after every EDU1 entry
 const EDU_RANGE_DB = 40;        // the dB polar plot's ring labels before its first floor (eduFloor)
 const EDU_FLOOR_DB = -60;
 const EDU_FONT = '11px Arial';  // the panel's graphs' labels       // the linear plot's and the eigenvalue chart's floor
@@ -18195,7 +18197,7 @@ function eduMark(ctx, x, y, shape, sz) {
   else { ctx.moveTo(x, y + sz); ctx.lineTo(x + sz, y - sz * 0.8); ctx.lineTo(x - sz, y - sz * 0.8); }
   ctx.closePath(); ctx.fill(); ctx.stroke();
 }
-function eduEstShown(e) { return (e.est || []).filter(x => !eduHidden[EDU_EST[x.m] ? EDU_EST[x.m].k : ''] && EDU_EST[x.m]); }
+function eduEstShown(e) { return (e.par || []).filter(x => !eduHidden[EDU_EST[x.m] ? EDU_EST[x.m].k : ''] && EDU_EST[x.m]); }
 let eduLastAt = 0;     // when a frame with the trailer last came
 try { eduHidden = JSON.parse(localStorage.getItem('kraken_edu_hide') || '{}') || {}; } catch (e) { eduHidden = {}; }
 
@@ -18244,7 +18246,7 @@ function eduScan(v, buf, o, count) {
     if (o + 24 > L) break;
     const id = v.getUint32(o, true), n = v.getUint32(o + 4, true), M = v.getUint8(o + 8);
     const fl = v.getUint8(o + 11);
-    const e = {n, M, topo: v.getUint8(o + 9), half: v.getUint8(o + 10), is3d: (fl & 1) !== 0,
+    const e = {n, M, fl, topo: v.getUint8(o + 9), half: v.getUint8(o + 10), is3d: (fl & 1) !== 0,
                sdim: v.getInt8(o + 12), est: v.getInt8(o + 13), offset: v.getFloat32(o + 16, true)};
     o += 20;
     if (n < 3 || n > 3600 || o + 4 * (M + 3 * n) > L) break;
@@ -18253,24 +18255,32 @@ function eduScan(v, buf, o, count) {
     if (fl & 2) { if (o + 12 * M > L) break; e.phase = f32(M); e.coh = f32(M); e.exp = f32(M); }
     e.noise = (fl & 4) !== 0;   // flag 4: computed from noise-source samples
     e.offsets = (fl & 16) !== 0;   // flag 16: the Virtual source's offsets were applied to R
-    // flag 8: MUSIC's covariance, M x M row-major (re, im)
-    if (fl & 8) { if (o + 8 * M * M > L) break; e.R = f32(2 * M * M); }
-    // flag 32: the parametric estimates (method 1 ESPRIT, 2 Root-MUSIC, 3 UCA-ESPRIT; shown azimuths)
-    e.est = [];
-    if (fl & 32) {
-      if (o + 4 > L) break;
-      const k = v.getUint8(o); o += 4;
-      if (o + 12 * k > L) break;
-      for (let j = 0; j < k; j++, o += 12)
-        e.est.push({m: v.getUint8(o), src: v.getUint8(o + 1), fl: v.getUint8(o + 2), az: v.getFloat32(o + 4, true), q: v.getFloat32(o + 8, true)});
-    }
-    // flag 64: ULA spatial smoothing (subarray size L): the curves and this MUSIC are from the smoothed R
-    if (fl & 64) {
-      if (o + 4 + 4 * n > L) break;
-      e.smoothL = v.getUint8(o); o += 4;
-      e.musicS = f32(n);
-    }
     out[id] = e;
+  }
+  // The EDX1 block (an older page stops before it): per VFO id, its byte count, then in flag order
+  // 8: MUSIC's covariance, M x M row-major (re, im); 32: the parametric estimates (method 1 ESPRIT,
+  // 2 Root-MUSIC, 3 UCA-ESPRIT; shown azimuths); 64: ULA spatial smoothing (subarray size L): the
+  // curves and this MUSIC are from the smoothed R
+  if (o + 8 <= L && v.getUint32(o, true) === EDX_MAGIC) {
+    const kx = v.getUint32(o + 4, true); o += 8;
+    for (let i = 0; i < kx; i++) {
+      if (o + 8 > L) break;
+      const e = out[v.getUint32(o, true)], bytes = v.getUint32(o + 4, true), end = o + 8 + bytes;
+      o += 8;
+      if (end > L) break;
+      if (e) {
+        const fl = e.fl, M = e.M, n = e.n;
+        if ((fl & 8) && o + 8 * M * M <= end) e.R = f32(2 * M * M);
+        e.par = [];
+        if ((fl & 32) && o + 4 <= end) {
+          const k = v.getUint8(o); o += 4;
+          for (let j = 0; j < k && o + 12 <= end; j++, o += 12)
+            e.par.push({m: v.getUint8(o), src: v.getUint8(o + 1), fl: v.getUint8(o + 2), az: v.getFloat32(o + 4, true), q: v.getFloat32(o + 8, true)});
+        }
+        if ((fl & 64) && o + 4 + 4 * n <= end) { e.smoothL = v.getUint8(o); o += 4; e.musicS = f32(n); }
+      }
+      o = end;
+    }
   }
   eduLastAt = Date.now();
   return out;
@@ -18633,7 +18643,7 @@ function eduDrawPanel(id) {
            `<td>${an ? eduFmt(p, an.az) : '-'}</td><td>${w}</td><td>${s2}</td></tr>`;
     }
     for (const m of [1, 2, 3]) {   // the parametric estimates: every source's bearing (mirror in brackets)
-      const xs = (e.est || []).filter(x => x.m === m);
+      const xs = (e.par || []).filter(x => x.m === m);
       if (!xs.length) continue;
       const st = EDU_EST[m], biased = xs.some(x => x.fl & 4), shape = st.shape === 'diamond' ? '<path d="M7 0 L13 4 L7 8 L1 4 Z"' : '<path d="M7 8 L12 1 L2 1 Z"';
       const az = xs.map(x => { const t = eduFmt(p, x.az); return (x.fl & 2) ? '(' + t + ')' : (x.fl & 1) ? t : '~' + t; }).join(' ');
@@ -18683,9 +18693,16 @@ function eduDrawPanel(id) {
 const EDU_CAL_NAMES = {mode: 'Manual', noise: 'Noise source', check: 'Measure', lag: 'Sync samples', phase: 'Calibrate phase',
   full: 'Full calibration', apply: 'Apply measured', clear: 'Clear', restart: 'Restart heimdall', scramble: 'Scramble lags',
   cancel: 'Stop the shift', shift: 'Shift lags'};
+// the lab's state as shown: heimdall unheard for 6 s (stopped, the control socket gone) = not connected
+function eduCalNow() {
+  if (eduCal && eduCal.state === 'ok' && Date.now() - eduCalAt > 6000) return Object.assign({}, eduCal, {state: 'none', busy: ''});
+  return eduCal;
+}
 function eduCalSend(action, el) {
-  if (!eduCal || eduCal.state !== 'ok') { eduCalMsg('heimdall is not connected', true); eduCalRender(); return; }
+  const now = eduCalNow();
+  if (!now || now.state !== 'ok') { eduCalMsg('heimdall is not connected', true); eduCalRender(); return; }
   eduCalPending = action.split(':')[0];
+  eduCalPendingAt = Date.now();
   eduCalMsg((EDU_CAL_NAMES[eduCalPending] || eduCalPending) + '…', false);
   send('EDU_CAL:' + action);
   eduCalRender();   // a switch goes back to heimdall's state until heimdall's next status says otherwise
@@ -18695,7 +18712,7 @@ function eduCalMsg(t, bad) {
   if (m) { m.textContent = t; m.classList.toggle('bad', !!bad); }
 }
 function eduCalOn(msg) {
-  if (msg.edu_cal) { eduCal = msg.edu_cal; eduAlFeed(); eduOffRender(); }
+  if (msg.edu_cal) { eduCal = msg.edu_cal; eduCalAt = Date.now(); eduAlFeed(); eduOffRender(); }
   if (msg.edu_cal_reply) {
     const r = msg.edu_cal_reply;
     eduCalPending = '';
@@ -18708,7 +18725,9 @@ function eduCalOn(msg) {
 function eduCalRender() {
   const sec = $id('edl-section');
   if (!sec) return;
-  const c = eduCal || {state: 'none'}, h = c.heimdall || {}, mc = h.manual_calibration || {};
+  if (eduCalPending && Date.now() - eduCalPendingAt > 8000) eduCalPending = '';   // (its reply lost: a reconnect)
+  const c = eduCalNow() || {state: 'none'}, h = c.state === 'ok' ? (c.heimdall || {}) : {}, mc = h.manual_calibration || {};
+  eduCalShownOk = c.state === 'ok';
   const ok = c.state === 'ok', manual = h.calibration_mode === 'manual', ns = h.noise_source === true;
   const checking = !!(h.cal_check && h.cal_check.running);   // a Measure (check_calibration) still measuring
   const running = (!!mc.step && mc.step !== 'none') || checking, busy = !!c.busy || !!eduCalPending;
@@ -18902,6 +18921,12 @@ function eduStWanted() {
   return document.body.classList.contains('mode-edu') && card && !card.classList.contains('closed') && !document.hidden;
 }
 setInterval(() => { if (eduStWanted() && typeof send === 'function') send('EDU_STATS:1'); }, 4000);
+// the lab goes to "not connected" when heimdall falls silent, and a lost reply frees its buttons
+setInterval(() => {
+  if (!document.body.classList.contains('mode-edu')) return;
+  const ok = !!eduCalNow() && eduCalNow().state === 'ok';
+  if (ok !== eduCalShownOk || (eduCalPending && Date.now() - eduCalPendingAt > 8000)) eduCalRender();
+}, 1000);
 function eduStGrid(ctx, L, T, pw, ph) {
   ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, L + pw + 8, T + ph + 30);
   ctx.strokeStyle = '#333b46'; ctx.lineWidth = 1; ctx.strokeRect(L + 0.5, T + 0.5, pw, ph);

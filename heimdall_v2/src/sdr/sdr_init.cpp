@@ -1183,6 +1183,7 @@ void handle_settings_change() {
     // small changes - and mark it STALE so both UIs warn the user to
     // recalibrate manually.
     if (manual_cal_only()) {
+        lag_shift_cancel("settings changed");   // (as begin_retune_cooldown: the 8070 gain / EQ path)
         manual_cal_note_settings_changed();
         if (get_phase_compensation_state() == PhaseCompensatorState::CONVERGED) {
             manual_cal_stale.store(true, std::memory_order_release);

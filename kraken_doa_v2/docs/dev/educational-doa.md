@@ -230,8 +230,11 @@ corrects them).
   off switches it off; refused outside the mode
 - Frames with offsets are marked like noise-source frames (`result_noise_`):
   the DoA log, bearing history, map, web mapper, Voice to Text, the
-  assistant and the 8081 page skip them; trailer flag 16 says so and the
-  plot reads "Offsets" (amber, beside "Noise source")
+  assistant and the 8081 page skip them (8081 serves them with Debug on, as
+  it does noise-source frames); trailer flag 16 says so and the plot reads
+  "Offsets" (amber, beside "Noise source"). The beamformer still steers by
+  every frame's peak (as it did by the noise source's): with offsets on it
+  points at the virtual bearing
 - The page box: Offsets switch, Bearing (tick + number, in the page's
   angle convention - `binDoaShown` converts to MUSIC's azimuth both ways),
   a phase input per channel, Error σ + Random (Gaussian, CH0 stays 0),
@@ -494,8 +497,14 @@ as an option.
   3D, 2 phases follow, 4 noise-source frame, 8 covariance follows, 16 Virtual source offsets applied, 32 estimates follow, 64 smoothed MUSIC follows) | i8 signal dimension | i8 auto estimate (-1 = set) | u16 0 | f32
   offset | f32 eigenvalues[M] (largest first) | f32 Bartlett[n] | f32
   Capon[n] | f32 MEM[n] (linear) [| flag 2: f32 phase[M], coherence[M],
-  expected[M]] [| flag 8: f32 R[M*M] re, im, row-major]. ~4.4 KB per VFO at
-  5 frames / s
+  expected[M]]. Then, when an entry has flag 8, 32 or 64: u32 0x31584445
+  "EDX1" | u32 count | per VFO: u32 id | u32 bytes | [flag 8: f32 R[M*M]
+  re, im, row-major] [flag 32: the estimates] [flag 64: L, smoothed MUSIC]
+  (NATIVE_APP_API.md has the bytes). ~4.4 KB per VFO at 5 frames / s
+- Why EDX1 (review, 2026-12-21): the first build wrote those payloads inside
+  each EDU1 entry; a page from before them walks the entries knowing only
+  flag 2's payload, so with two VFOs it read the second entry from the
+  first's R. In a block after the entries, an older page stops before it
 - Why a trailer and not a new message type: the page's binary dispatch
   falls through to the type 0 FFT parser for an unknown type (an older page
   in an open tab would draw a new type as a spectrum), and a per-VFO tail

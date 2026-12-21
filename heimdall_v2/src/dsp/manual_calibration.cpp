@@ -216,6 +216,7 @@ void finish_step_locked(const char* result, const std::string& message) {
     } else if (st == ManualStep::LAG) {
         set_initial_complete(true);
     }
+    if (ok && (st == ManualStep::LAG || st == ManualStep::FULL)) lag_shift_note_synced();
     const bool coherent = operating_mode.load() == OperatingMode::COHERENT;
     if (!run.noise_was_on && bias_tee_enabled.load(std::memory_order_acquire))
         set_bias_tee_all_devices(false, devices);
@@ -386,6 +387,7 @@ std::string manual_cal_set_mode(bool manual, std::string& msg) {
     } else {
         if (run.step != ManualStep::NONE) finish_step_locked("cancelled", "calibration mode set to auto");
         lag_shift_cancel("calibration mode set to auto");
+        lag_shift_note_synced();   // (the servo syncs every channel)
         calibration_mode_setting.store(0, std::memory_order_release);
         manual_cal_stale.store(false, std::memory_order_release);
         // the normal automatic calibration, from scratch (the watchdog's

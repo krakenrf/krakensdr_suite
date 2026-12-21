@@ -46,6 +46,10 @@ std::mutex shift_mutex;         // sh, the worker; order: see lag_shift.hpp
 std::condition_variable shift_cv;
 std::atomic<bool> shift_active{false};
 Shift sh;
+// What the shifts moved each channel since its last sample sync (samples;
+// the bound LAG_SHIFT_MAX_SAMPLES keeps the streams inside the correlation's
+// reach). Guarded by shift_mutex
+std::array<double, NUM_DEVICES> since_sync{};
 bool worker_started = false;
 
 double secs(Clock::duration d) { return std::chrono::duration<double>(d).count(); }
@@ -76,6 +80,7 @@ void stop_channel_locked(int i) {
     c.t_off = d ? write_timed(d, 0.0f) : Clock::now();
     c.on = false;
     c.achieved = (c.counts < 0 ? 1.0 : -1.0) * sh.rate * secs(c.t_off - c.t_on);
+    since_sync[i] += c.achieved;
 }
 
 std::string samples_json(bool achieved) {
@@ -151,6 +156,12 @@ std::string lag_shift_begin(const std::vector<double>& samples, double ppm, std:
     for (size_t i = 0; i < samples.size(); i++) s[i] = samples[i];
     for (int i = 0; i < n; i++) {
         if (i == REF_CHANNEL || s[i] == 0.0) continue;
+        if (std::abs(since_sync[i] + s[i]) > LAG_SHIFT_MAX_SAMPLES) {
+            char b[160];
+            std::snprintf(b, sizeof(b), "channel %d would be %.0f samples from its last sync (at most %.0f): "
+                          "run the lag step first", i, since_sync[i] + s[i], LAG_SHIFT_MAX_SAMPLES);
+            return b;
+        }
         SDRDevice* d = device_of(i);
         if (!d || !d->dev) return "channel " + std::to_string(i) + " is not open";
         std::lock_guard<std::mutex> cl(d->compensation_mutex);
@@ -159,8 +170,20 @@ std::string lag_shift_begin(const std::vector<double>& samples, double ppm, std:
     }
 
     // The rate: whole register counts (exact in the register), at least 1
-    const int counts = std::clamp(static_cast<int>(std::lround(ppm * 1e-6 / LAG_SHIFT_REG_STEP)), 1,
-                                  LAG_SHIFT_REG_MAX_COUNTS);
+    // (clamped as a double: a huge ppm must not wrap in the int conversion)
+    const int counts = static_cast<int>(std::clamp(std::round(ppm * 1e-6 / LAG_SHIFT_REG_STEP), 1.0,
+                                                   static_cast<double>(LAG_SHIFT_REG_MAX_COUNTS)));
+    {
+        double longest = 0;
+        for (int i = 0; i < n; i++) if (i != REF_CHANNEL) longest = std::max(longest, std::abs(s[i]));
+        const double secs_needed = longest / (counts * LAG_SHIFT_REG_STEP * SAMPLE_RATE);
+        if (secs_needed > LAG_SHIFT_MAX_SECONDS) {
+            char b[160];
+            std::snprintf(b, sizeof(b), "at %.2f ppm the shift would take %.0f s (at most %.0f): raise ppm",
+                          counts * LAG_SHIFT_REG_STEP * 1e6, secs_needed, LAG_SHIFT_MAX_SECONDS);
+            return b;
+        }
+    }
     sh = Shift{};
     sh.n = n;
     sh.ppm = counts * LAG_SHIFT_REG_STEP * 1e6;
@@ -187,10 +210,22 @@ std::string lag_shift_begin(const std::vector<double>& samples, double ppm, std:
         correlation_result.channel_states[i] = LagCompensatorState::MEASURING;
     }
 
-    // Every register on, back to back. A positive register count shortens a
-    // channel's lag (the servo's convention), so a shift of +s runs at
-    // -counts. Each span is timed from its own write.
-    for (int i = 0; i < n; i++) {
+    // Active from here: a cancel arriving during the writes below waits for
+    // shift_mutex and then stops every register (it used to see "not active"
+    // and return, leaving the shift to run)
+    shift_active.store(true, std::memory_order_release);
+
+    // Every register on, back to back, the longest span first (the worker
+    // can end a span only after the last write: the shortest goes last). A
+    // positive register count shortens a channel's lag (the servo's
+    // convention), so a shift of +s runs at -counts. Each span is timed from
+    // its own write.
+    std::array<int, NUM_DEVICES> order{};
+    for (int i = 0; i < n; i++) order[i] = i;
+    std::stable_sort(order.begin(), order.begin() + n,
+                     [&](int a, int b) { return std::abs(s[a]) > std::abs(s[b]); });
+    for (int k = 0; k < n; k++) {
+        const int i = order[k];
         Chan& c = sh.ch[i];
         c.planned = (i == REF_CHANNEL) ? 0.0 : s[i];
         if (i == REF_CHANNEL || s[i] == 0.0) continue;
@@ -201,7 +236,6 @@ std::string lag_shift_begin(const std::vector<double>& samples, double ppm, std:
         c.t_end = c.t_on + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(dur));
         sh.seconds = std::max(sh.seconds, dur);
     }
-    shift_active.store(true, std::memory_order_release);
     if (!worker_started) {
         worker_started = true;
         std::thread(worker_loop).detach();   // (heimdall never joins its workers: main _Exits)
@@ -214,6 +248,11 @@ std::string lag_shift_begin(const std::vector<double>& samples, double ppm, std:
     std::cout << "Lag shift: started, " << samples_json(false) << " samples at " << sh.ppm << " ppm ("
               << sh.seconds << " s)" << std::endl;
     return "";
+}
+
+void lag_shift_note_synced() {
+    std::lock_guard<std::mutex> lk(shift_mutex);
+    since_sync.fill(0.0);
 }
 
 bool lag_shift_cancel(const char* reason) {
