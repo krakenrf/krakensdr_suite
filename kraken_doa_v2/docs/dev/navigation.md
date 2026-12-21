@@ -1586,10 +1586,13 @@ V32. **Sharp at any tilt.** In every view on the camera, the line work
     contrast takes at most 1.5 device pixels more than the same edge in
     North up + Top down, anywhere in the free part below the faded far
     end. A line's width follows the ground's scale at its place (it
-    narrows with distance as the roads do), never under 1 CSS px. What
-    may stay a stretched picture: picture tiles (rule V10) and colour
-    fields that are soft by nature (the heat map; the viewshed, signal
-    and range layers). Rule V8 (within 2 px of the base map), rule V9
+    narrows with distance as the roads do), never under its own width
+    or 1 CSS px, whichever is less. A see-through wide line (a route's
+    casing) is one filled outline on the ground: no darker patches
+    where its pieces meet. What may stay a stretched picture: picture
+    tiles (rule V10), colour fields that are soft by nature (the heat
+    map; the viewshed, signal and range layers) and pictures (icons) -
+    these lie under the sharp line work. Rule V8 (within 2 px of the base map), rule V9
     (text) and rule V13 (cost, measured again with the 100,000-point
     route, the rings and the lobe on the screen) hold for it. Where
     two things overlap, what lies on top in North up lies on top here -
