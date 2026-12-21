@@ -298,28 +298,39 @@ worker - conventions, lag sign, significance in its header;
 - `EDU_STATS:1`: a page wants them for 10 s (the card open, the page
   visible: renewed every 4 s, at once on opening); `EDU_STATS:0` accepted
   as a no-op (another page may still want them). Neither saved nor echoed.
-  While wanted and Educational mode is on, the ingest thread copies one
-  non-retuning 8091 block a second (its first 65536 sets: on this rig
-  16384) for a worker thread, which runs `edu_stats::compute` (Lmax 1024,
-  ACF 32 lags, a 64-sample window centred on the block's middle) and sends
-  `{"edu_stats":{n, channels, noise, significance, ms, center, ch:[{hist_i,
-  hist_q, i:{mean,std,skew,kurt}, q:{...}, clip, acf, xcorr, lag, peak,
-  phase, window, window_start}]}}` to every page (~60 KB). Nothing is
-  kept; a playback's samples count too
-- The card: Histograms (a panel per channel: I bars, Q line, the Gaussian
-  of the same mean and spread, σ), Autocorrelation (|ρ(k)|, the 3/√N
-  line), Cross-correlation with CH0 (|c(l)| zoomed to the peaks, >= ±32
-  lags, the 1/√N chance line), a table (lag, |c|, phase, σ I / Q, skew,
-  kurtosis, clipped share). These are the letter's steps 2, 3 and 5:
-  lag, phase and gain estimated from the samples without applying anything
-  - heimdall's Measure (check_calibration) only reports a drift verdict,
-  and its stored measurement is phase-only
-- The sample alignment now places row i at -lag (a channel L samples
-  behind sits L to the left), so one column is one instant of the signal;
-  the squares are coloured by the raw I values (a diverging blue / amber
-  ramp, ±2.5 σ), sample 0 outlined. The colours match down a column only
-  once the lags AND the phases are calibrated (I of a channel at phase φ
-  correlates with CH0's by cos φ) - the lesson the letter's steps 6 / 7 make
+  While wanted and Educational mode is on, the ingest thread copies a
+  non-retuning 8091 block 10 times a second for a worker thread, which runs
+  `edu_stats::compute` (Lmax 1024, no autocorrelation, no window) and sends
+  to every page: each time `{"edu_xc":{n, channels, noise, significance, ms,
+  ch:[{lag, peak, phase, l0, c[65]}]}}` (8192 samples; `c` = |c(l)| for
+  l = l0 .. l0 + 64, around the integer peak; CH0 `{"lag":0}`; ~2 KB), once
+  a second instead from 65536 samples (on this rig 16384) also
+  `{"edu_stats":{n, channels, noise, xcorr_lags, significance, ms, ch:[{hist_i,
+  hist_q, i:{mean,std,skew,kurt}, q:{...}, clip, lag, peak, phase}]}}`
+  (~12 KB). Nothing is kept; a playback's samples count too
+- The card, top to bottom (Carl, 2026-12-21): Sample alignment; the lag
+  graphs (one per channel, heimdall's Cross-Correlation graphs zoomed to
+  the peak: |c| over the 65 lags, the peak's lag dashed, its title the lag
+  and |c|, the 1/√N chance line, the y scale falling slowly); Phase vs CH0
+  (moved from the DoA panel: the lowest VFO's phasors and 30 s history);
+  Histograms (a panel per channel: I bars, Q line, the Gaussian of the same
+  mean and spread, σ); the table (lag, |c|, phase, σ I / Q, skew,
+  kurtosis, clipped share). These are the letter's steps 2, 3 and 5: lag,
+  phase and gain estimated from the samples without applying anything -
+  heimdall's Measure (check_calibration) only reports a drift verdict, and
+  its stored measurement is phase-only
+- The sample alignment: row i at -lag (a channel L samples behind sits L to
+  the left), so the numbers line up in columns once the lags are 0. Always
+  zoomed in - squares as wide as their numbers (6 on a phone, ~18 on a
+  desktop) - so a far channel shows its sample numbers (e.g. 856 .. 880) and
+  an arrow beside the row toward its sample 0; sample 0 filled in the
+  channel's colour, CH0's 0 column dashed. The targets: the fast peaks
+  (`edu_xc`, 10 / s) on the noise source with a clear peak (|c| > 0.05 and
+  8 / √N), else heimdall's `channel_lag`; the drawn position eases to them
+  (0.15 s). Removed on Carl's word (2026-12-21): the squares coloured by
+  the raw I values (blue / amber) and the autocorrelation graph - both
+  added in the first build of part C, "not useful and annoying"; the
+  zoom-out to fit the largest lag; the one-plot cross-correlation
 - Correct gains (part E) takes its gains from heimdall's live
   `channel_measured` (FFT graphs on), else from these statistics on the
   noise source (rms ratio against CH0). heimdall's `channel_measured`,
@@ -329,12 +340,15 @@ worker - conventions, lag sign, significance in its header;
   phase-only stored measurement. (The first build used heimdall's amp_db
   as the gain: Correct gains would have doubled the errors - found by the
   gains test before it shipped)
-- Tests: `em/t_c.py` (rig, FAKE_LAG 0,40,-25,90,10, 17 checks):
+- Tests: `em/t_c.py` (rig, FAKE_LAG 0,40,-25,90,10, 22 checks):
   statistics arrive with the card open; antennas: |kurtosis| < 0.06,
   nothing clipped; noise source: the statistics' lags 40 / -25 / 90 / 10
-  equal heimdall's `channel_lag` to 0.001, |c| 0.99, the windows at the
-  lags, their I matching CH0's by cos(phase) before phase calibration and
-  r > 0.9 after Sync + Calibrate phase; statistics lags 0.01 after Sync;
+  equal heimdall's `channel_lag`, |c| 0.99; the lag graphs: 29 updates in
+  3 s, the largest gap 105 ms, 4 graphs, each window around its peak, the
+  peaks at heimdall's lags; the alignment's targets = those peaks; during
+  Sync samples (sampled every 50 ms) the largest step 2.9 samples; Phase vs
+  CH0 drawn in the card and gone from the DoA panel; no autocorrelation;
+  after Sync + Calibrate phase the lags 0.01 and the peaks' phases 0;
   closing the card stops them after the request runs out, opening brings
   them at once; Coherent mode none; a bad value rejected; phone layout.
   `em/t_g.py` (rig with per-device noise-source gains 0 / +3 / -2 / +1 /
@@ -342,8 +356,10 @@ worker - conventions, lag sign, significance in its header;
   σ ratios +2.94 / -2.07 / +0.95 / -3.97 dB; R's diagonal spread 6.9 dB
   uncorrected, 0.02 dB with Correct gains; after Calibrate phase the lab
   table reads CH1 -137.5° (heimdall's correction +137.5°) with no dB
-- Cost: the worker measured 7.8 ms per 5 x 65536 block on x86 (Pi 4
-  estimate 30-55 ms, i.e. 3-5 % of a core at 1/s, only while a card is open)
+- Cost, only while a page has the card open in Educational mode: the fast
+  pass 1.2 ms per 5 x 8192 block on x86 (1.2 % of a core at 10 / s), the
+  full one 7.8 ms per 5 x 65536 once a second. Pi 4 estimated (not
+  measured) 4-6 x: roughly 5-7 % + 3-5 % of a core
 
 ## Sizes (Carl, 2026-12-19: "The lower graphs are too small. I think we should be able to adjust the size of the DoA graph, and increase the font sizes. The DoA graph could be much smaller by default")
 

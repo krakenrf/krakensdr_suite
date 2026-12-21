@@ -2383,10 +2383,11 @@ body.edu-on .doa-display .edu {display:block}
 .edu-rx.closed .edu-rx-b {display:none}
 .edu-rx.closed .edu-rx-chev {transform:rotate(-90deg)}
 canvas.edu-al {display:block;width:100%;height:150px}
-.edu-st-row {display:flex;gap:8px;flex-wrap:wrap}
-.edu-st-c {flex:1 1 280px;min-width:0}
 canvas.edu-hist {display:block;width:100%;height:130px}
-canvas.edu-acf, canvas.edu-xc {display:block;width:100%;height:170px}
+.edu-lagg {display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:6px}
+canvas.edu-lg {display:block;width:100%;height:140px}
+.edu-rx canvas.edu-pz {flex:0 0 190px;width:190px;height:190px}
+.edu-rx canvas.edu-phh {flex:1 1 220px;min-width:0;height:190px}
 .edu-st-tab {max-width:720px}
 .edu-tab {width:100%;border-collapse:collapse;font-size:13px;margin:4px 0;font-variant-numeric:tabular-nums}
 .edu-tab th {color:var(--t4);font-weight:normal;text-align:right;padding:1px 4px;white-space:nowrap}
@@ -4998,16 +4999,15 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <span>Receivers</span><span class="edu-rx-sub" id="edu-rx-sub"></span><svg class="ic edu-rx-chev" aria-hidden="true"><use href="#i-chev-d"/></svg>
             </div>
             <div class="edu-rx-b" id="edu-rx-b">
-              <div class="edu-cap" title="Each square is one sample, coloured by its raw I value: the colours match down a column once the samples and the phases are calibrated">Sample alignment</div>
+              <div class="edu-cap" title="Each square is one sample, numbered; a channel's samples slide into line with CH0's as its lag is calibrated">Sample alignment</div>
               <canvas class="edu-al" id="edu-al"></canvas>
-              <div class="edu-cap" id="edu-st-cap" title="One block of the raw samples, once a second">Raw samples</div>
-              <div class="edu-st-row">
-                <div class="edu-st-c"><div class="edu-cap" title="Each channel's I (bars) and Q (line) bytes, with a Gaussian of the same mean and spread">Histograms</div><canvas class="edu-hist" id="edu-hist"></canvas></div>
-              </div>
-              <div class="edu-st-row">
-                <div class="edu-st-c"><div class="edu-cap" title="How alike each channel is to itself k samples later; white noise drops to ~0 at once">Autocorrelation</div><canvas class="edu-acf" id="edu-acf"></canvas></div>
-                <div class="edu-st-c"><div class="edu-cap" title="Each channel against CH0 over the lag; the peak's lag is the channel's sample offset">Cross-correlation with CH0</div><canvas class="edu-xc" id="edu-xc"></canvas></div>
-              </div>
+              <div class="edu-cap" id="edu-xc-cap" title="Each channel correlated with CH0 against the lag in samples; the peak's lag is the channel's sample offset">Cross-correlation with CH0</div>
+              <div class="edu-lagg" id="edu-lagg"></div>
+              <div class="edu-cap" title="Arrow: the phase now; shorter = less coherent. Ring: the phase expected from MUSIC's bearing">Phase vs CH0 · ○ expected</div>
+              <div class="edu-phr"><canvas class="edu-pz" id="edu-pz-rx" title="Each channel's phase now"></canvas><canvas class="edu-phh" id="edu-phh-rx" title="Each channel's phase, last 30 s"></canvas></div>
+              <div class="edu-chl" id="edu-chl-rx"></div>
+              <div class="edu-cap" id="edu-st-cap" title="Each channel's I (bars) and Q (line) bytes, with a Gaussian of the same mean and spread">Histograms</div>
+              <canvas class="edu-hist" id="edu-hist"></canvas>
               <table class="edl-tab edu-st-tab" id="edu-st-tab"></table>
             </div>
           </div>
@@ -5917,7 +5917,8 @@ let eduCalAt = 0, eduCalPendingAt = 0, eduCalShownOk = false;   // when the last
 let eduSmooth = 0;   // the receiver's EDU_SMOOTH: (subarray size, 0 = off)
 let eduOff = null;   // Virtual source: the receiver's {"edu_offset"} ({on, bearing, phase_deg, gain_db}); null: none yet   // the lab action sent, until its reply
 let eduAl = {t: [], d: [], at: 0};
-let eduSt = null, eduStAt = 0;   // the last {"edu_stats"} (raw-sample statistics) and when it came   // the alignment view: each channel's reported lag (t) and the drawn one (d)
+let eduSt = null, eduStAt = 0;   // the last {"edu_stats"} (raw-sample statistics) and when it came
+let eduXc = null, eduXcAt = 0, eduLgTop = [];   // the last {"edu_xc"} (the lag graphs), when it came, each graph's y scale   // the alignment view: each channel's reported lag (t) and the drawn one (d)
 let eduPh = {};   // Educational: each VFO's channel phases over the last EDU_PH_SEC s ({id: [{t, ph, coh}]})
 // the polar plot's scale (per browser): 'lin' - each method from its own minimum (centre) to its peak
 // (rim), as Coherent mode draws MUSIC; 'db' - dB below each peak, down to the lowest level shown
@@ -13948,7 +13949,8 @@ function connect() {
           else if(msg.antenna_bias) { biasOnState(msg.antenna_bias); }
           else if(msg.edu_cal || msg.edu_cal_reply) { eduCalOn(msg); }   // CALIBRATION LAB
           else if(msg.edu_offset) { eduOff = msg.edu_offset; eduOffRender(); }   // VIRTUAL SOURCE
-          else if(msg.edu_stats) { eduSt = msg.edu_stats; eduStAt = Date.now(); eduStDraw(); eduAl.drawn = false; }
+          else if(msg.edu_stats) { eduSt = msg.edu_stats; eduStAt = Date.now(); eduStDraw(); }
+          else if(msg.edu_xc) { eduXc = msg.edu_xc; eduXcAt = Date.now(); eduXcDraw(); eduAlFeed(); }   // the lag graphs, 10 / s
           else if(msg.decoder_secrets || msg.decoder_secrets_notice) { digSecretsOnState(msg); }   // decoder-secrets.md
           else if(msg.submit) { subOnState(msg.submit); }
           else if(msg.decimator_freq_offset) {
@@ -18431,10 +18433,7 @@ function eduPanelHtml(id) {
     `<div class="edu-cap">Covariance R · magnitude (mean diagonal 1) · phase</div>` +
     `<div class="edu-phr"><canvas class="edu-rm" id="edu-rm-${id}" title="|R|: each pair of channels' correlation"></canvas>` +
     `<canvas class="edu-rm" id="edu-ra-${id}" title="arg R: each pair of channels' phase difference"></canvas></div>` +
-    `<div class="edu-cap" title="Arrow: the phase now; shorter = less coherent. Ring: the phase expected from MUSIC's bearing">Phase vs CH0 · ○ expected</div>` +
-    `<div class="edu-phr"><canvas class="edu-pz" id="edu-pz-${id}" title="Each channel's phase now"></canvas>` +
-    `<canvas class="edu-phh" id="edu-phh-${id}" title="Each channel's phase, last ${EDU_PH_SEC} s"></canvas></div>` +
-    `<div class="edu-chl" id="edu-chl-${id}"></div>`;
+    '';
 }
 // The divider between the DoA plot and the curves: its position is the plot's width (every VFO's card)
 function eduSetSize(v, save = true) {
@@ -18500,7 +18499,14 @@ function eduPhPush(id, e) {
 }
 // the phasor diagram (phase now: angle; coherence: length; the expected phase: a ring on the rim) and
 // the history (phase over the last EDU_PH_SEC s; the expected phase: a tick on the right edge)
-function eduDrawPhases(id, e) {
+// the VFO whose phases the Receivers card shows: the lowest id with Educational data
+function eduRxVfo() {
+  let b = null;
+  for (const k in doaPlots) { const p = doaPlots[k]; if (p && p.edu && (b === null || +k < b)) b = +k; }
+  return b;
+}
+// key: the canvases' id suffix; hid: whose history (eduPh)
+function eduDrawPhases(id, e, hid = id) {
   const has = e.phase && e.phase.length === e.M;
   const pz = $id(`edu-pz-${id}`), Z = pz && eduCanvas(pz);
   if (Z) {
@@ -18545,7 +18551,7 @@ function eduDrawPhases(id, e) {
     }
     ctx.textAlign = 'center'; ctx.textBaseline = 'top';
     ctx.fillText(-EDU_PH_SEC + ' s', L + 12, T + ph + 3); ctx.fillText('now', L + pw - 12, T + ph + 3);
-    const hist = eduPh[id] || [], now = Date.now();
+    const hist = eduPh[hid] || [], now = Date.now();
     for (let i = 1; i < e.M; i++) {
       ctx.fillStyle = eduChCol(i);
       for (const s of hist) {
@@ -18683,7 +18689,7 @@ function eduDrawPanel(id) {
     }
   }
   eduDrawCov(id, e);
-  eduDrawPhases(id, e);
+  if (+id === eduRxVfo()) eduDrawPhases('rx', e, id);   // (in the Receivers card)
 }
 
 // ============================================================================
@@ -18806,8 +18812,15 @@ function eduRxToggle() {
 function eduAlFeed() {
   const h = (eduCal && eduCal.state === 'ok' && eduCal.heimdall) || {};
   const lag = Array.isArray(h.channel_lag) ? h.channel_lag : [];
-  const n = Math.max(0, Math.min(8, +h.num_channels || lag.length));
-  eduAl.t = Array.from({length: n}, (_, i) => i === 0 ? 0 : (typeof lag[i] === 'number' && isFinite(lag[i]) ? lag[i] : null));
+  const x = eduXc && eduXc.noise && Date.now() - eduXcAt < 1000 ? eduXc : null;   // (on the antennas a peak can mislead)
+  const n = Math.max(0, Math.min(8, +h.num_channels || lag.length || (x ? x.ch.length : 0)));
+  const sig = x ? x.significance || 0 : 0;
+  eduAl.t = Array.from({length: n}, (_, i) => {
+    if (i === 0) return 0;
+    const c = x && x.ch[i];
+    if (c && isFinite(c.lag) && isFinite(c.peak) && c.peak > Math.max(0.05, 8 * sig)) return c.lag;
+    return typeof lag[i] === 'number' && isFinite(lag[i]) ? lag[i] : null;
+  });
   eduAl.at = performance.now();
   if (eduAl.d.length !== n) eduAl.d = eduAl.t.slice();
 }
@@ -18819,7 +18832,7 @@ function eduAlFrame(now) {
   if (!card || card.classList.contains('closed')) return;
   const dt = Math.min(0.2, (now - (eduAlLast || now)) / 1000);
   eduAlLast = now;
-  const k = 1 - Math.exp(-dt / 0.3);
+  const k = 1 - Math.exp(-dt / 0.15);
   let moving = false;
   for (let i = 0; i < eduAl.t.length; i++) {
     const t = eduAl.t[i];
@@ -18831,10 +18844,9 @@ function eduAlFrame(now) {
   }
   if (moving || !eduAl.drawn || eduAl.drawnAt !== eduAl.at) { eduAlDraw(); eduAl.drawn = true; eduAl.drawnAt = eduAl.at; }
 }
-// One row per channel: its samples as squares, numbered from the block's middle; a channel L samples
-// behind CH0 sits L to the left, so the same signal stands in one column (the squares' colours: the
-// raw I values, from {"edu_stats"}) and the numbers line up when the lags are 0. Sample 0 outlined in
-// the channel's colour. Zooms out to fit the largest lag (numbers while a square is >= 14 px)
+// One row per channel: its samples as numbered squares; a channel L samples behind CH0 sits L to the
+// left, so the numbers line up in columns when the lags are 0. Always zoomed in (squares as wide as
+// their numbers); sample 0 filled in the channel's colour, an arrow at the edge when it is out of view
 function eduAlDraw() {
   const cv = $id('edu-al'), C = cv && eduCanvas(cv);
   if (!C) return;
@@ -18850,18 +18862,12 @@ function eduAlDraw() {
   }
   const known = eduAl.d.slice(1).filter(v => v !== null);
   const maxLag = known.length ? Math.max(...known.map(Math.abs)) : 0;
-  const L = 40, R = 116, T = 18, B = 4, pw = Math.max(40, w - L - R), rh = Math.min(26, (h - T - B) / n);
-  let span = 24;
-  while (span < 2 * maxLag + 12 && span < 8192) span *= 2;
-  const ps = pw / span, k0 = -span / 2;
-  // the ruler: CH0's sample numbers
-  ctx.strokeStyle = '#333b46'; ctx.fillStyle = '#707883'; ctx.textAlign = 'center';
-  const step = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048].find(st => st * ps >= 34) || 4096;
-  for (let s0 = Math.ceil(k0 / step) * step; s0 <= k0 + span; s0 += step) {
-    const x = L + (s0 - k0) * ps;
-    ctx.beginPath(); ctx.moveTo(x + 0.5, T - 4); ctx.lineTo(x + 0.5, T + n * rh); ctx.stroke();
-    ctx.fillText(String(s0), x, T - 10);
-  }
+  const L = 44, R = 122, T = 6, B = 6, pw = Math.max(40, w - L - R), rh = Math.min(26, (h - T - B) / n);
+  const ps0 = Math.max(26, ctx.measureText(String(-Math.ceil(maxLag + 40))).width + 10);
+  const span = Math.max(6, 2 * Math.floor(pw / ps0 / 2)), ps = pw / span, k0 = -span / 2;
+  const xc = L + (-k0 + 0.5) * ps;   // CH0's sample 0: the column every channel's 0 should reach
+  ctx.strokeStyle = '#333b46'; ctx.setLineDash([3, 3]);
+  ctx.beginPath(); ctx.moveTo(xc + 0.5, T); ctx.lineTo(xc + 0.5, T + n * rh); ctx.stroke(); ctx.setLineDash([]);
   for (let i = 0; i < n; i++) {
     const y = T + i * rh, d = i === 0 ? 0 : eduAl.d[i], col = i === 0 ? '#b5bfcb' : eduChCol(i);
     ctx.fillStyle = col; ctx.textAlign = 'left';
@@ -18872,28 +18878,24 @@ function eduAlDraw() {
       continue;
     }
     ctx.save(); ctx.beginPath(); ctx.rect(L, y, pw, rh); ctx.clip();
-    const vals = eduAlValues(i);   // {s: first sample number, v: [-1..1]} or null
-    if (ps >= 4) {
-      const first = Math.floor(k0 + d) - 1, last = Math.ceil(k0 + span + d) + 1;
-      for (let s1 = first; s1 <= last; s1++) {
-        const x = L + (s1 - d - k0) * ps, j = vals ? s1 - vals.s : -1;
-        const has = vals && j >= 0 && j < vals.v.length;
-        ctx.fillStyle = has ? eduAlCol(vals.v[j]) : (!vals && s1 === 0) ? col : '#1b222c';
-        ctx.fillRect(x + 1, y + 3, ps - 2, rh - 6);
-        if (s1 === 0 && vals) { ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.strokeRect(x + 1, y + 3, ps - 2, rh - 6); }
-        if (ps >= 14) {
-          ctx.fillStyle = (!vals && s1 === 0) ? '#05080c' : has ? '#e6edf3' : '#707883'; ctx.textAlign = 'center';
-          ctx.fillText(String(s1), x + ps / 2, y + rh / 2);
-        }
-      }
-    } else {   // zoomed out: the row as a band, sample 0 as a mark
-      ctx.fillStyle = '#1b222c'; ctx.fillRect(L, y + 3, pw, rh - 6);
-      const x = L + (-d - k0) * ps;
-      ctx.fillStyle = col; ctx.fillRect(x - 1.5, y + 2, 3, rh - 4);
+    const first = Math.floor(k0 + d) - 1, last = Math.ceil(k0 + span + d) + 1;
+    ctx.textAlign = 'center';
+    for (let s1 = first; s1 <= last; s1++) {
+      const x = L + (s1 - d - k0) * ps, zero = s1 === 0;
+      ctx.fillStyle = zero ? col : '#1b222c';
+      ctx.fillRect(x + 1, y + 3, ps - 2, rh - 6);
+      ctx.fillStyle = zero ? '#05080c' : '#b5bfcb';
+      ctx.fillText(String(s1), x + ps / 2, y + rh / 2);
     }
     ctx.restore();
+    const xz = L + (-d - k0 + 0.5) * ps, ym = y + rh / 2;   // sample 0 out of view: an arrow toward it
+    if (xz < L || xz > L + pw) {
+      const left = xz < L, tip = left ? L - 11 : L + pw + 11, s2 = left ? 1 : -1;   // (beside the row, not over a number)
+      ctx.fillStyle = col; ctx.beginPath();
+      ctx.moveTo(tip, ym); ctx.lineTo(tip + s2 * 8, ym - 6); ctx.lineTo(tip + s2 * 8, ym + 6); ctx.closePath(); ctx.fill();
+    }
     ctx.fillStyle = i === 0 ? '#707883' : col; ctx.textAlign = 'left';
-    ctx.fillText(i === 0 ? 'reference' : (d > 0 ? '+' : '') + d.toFixed(1) + ' samples', L + pw + 8, y + rh / 2);
+    ctx.fillText(i === 0 ? 'reference' : (d > 0 ? '+' : '') + d.toFixed(1) + ' samples', L + pw + 15, ym);
   }
   if (sub) {
     const nsOn = !!(eduCal && eduCal.heimdall && eduCal.heimdall.noise_source === true);
@@ -18901,21 +18903,66 @@ function eduAlDraw() {
     if (sub.textContent !== t) sub.textContent = t;
   }
 }
+// The lag graphs: one per channel, |c| against CH0 near its peak ({"edu_xc"}, 10 / s), the peak's lag
+// marked - heimdall's Cross-Correlation graphs, zoomed to the peak
+function eduXcDraw() {
+  const box = $id('edu-lagg'), x = eduXc;
+  if (!box || !x || !Array.isArray(x.ch)) return;
+  const M = x.ch.length;
+  if (box.childElementCount !== Math.max(0, M - 1)) {
+    let t = '';
+    for (let i = 1; i < M; i++) t += `<canvas class="edu-lg" id="edu-lg-${i}"></canvas>`;
+    box.innerHTML = t;
+    eduLgTop = [];
+  }
+  const cap = $id('edu-xc-cap');
+  if (cap) {
+    const t = `Cross-correlation with CH0 · N = ${x.n} · ` + (x.noise ? 'noise source' : 'antennas');
+    if (cap.textContent !== t) cap.textContent = t;
+  }
+  const sig = x.significance || 0;
+  for (let i = 1; i < M; i++) {
+    const c = x.ch[i], cv = $id(`edu-lg-${i}`), C = cv && eduCanvas(cv);
+    if (!C || !Array.isArray(c.c) || c.c.length < 2) continue;
+    const {ctx, w, h} = C, L = 40, T = 20, B = 18, pw = w - L - 8, ph = h - T - B, K = c.c.length, col = eduChCol(i);
+    eduStGrid(ctx, L, T, pw, ph);
+    let top = Math.min(1, Math.max(4 * sig, ...c.c.map(v => +v || 0)) * 1.15) || 1;
+    const prev = eduLgTop[i];   // (the scale drops slowly: no jumping on noise)
+    top = eduLgTop[i] = prev && top < prev ? prev * 0.9 + top * 0.1 : top;
+    ctx.font = EDU_FONT; ctx.fillStyle = '#707883'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    for (const v of [0, top / 2, top]) ctx.fillText(v < 0.1 ? v.toFixed(3) : v.toFixed(2), L - 3, T + ph * (1 - v / top));
+    const xOf = (l) => L + pw * (l - c.l0) / (K - 1);
+    const step = [1, 2, 4, 5, 8, 10, 16, 20].find(st => pw * st / (K - 1) >= 34) || 32;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.strokeStyle = '#333b46';
+    for (let l = Math.ceil(c.l0 / step) * step; l <= c.l0 + K - 1; l += step) {
+      const xx = xOf(l);
+      ctx.beginPath(); ctx.moveTo(xx + 0.5, T); ctx.lineTo(xx + 0.5, T + ph); ctx.stroke();
+      ctx.fillText(String(l), xx, T + ph + 3);
+    }
+    if (sig > 0 && sig < top) {   // the chance level: |c| of two independent channels is ~1/sqrt(N) rms
+      const y = T + ph * (1 - sig / top);
+      ctx.strokeStyle = '#707883'; ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(L + pw, y); ctx.stroke(); ctx.setLineDash([]);
+      ctx.textAlign = 'right'; ctx.textBaseline = 'bottom'; ctx.fillText('1/√N', L + pw - 2, y - 1);
+    }
+    ctx.save(); ctx.beginPath(); ctx.rect(L, T, pw, ph); ctx.clip();
+    if (isFinite(c.lag)) {
+      const xx = xOf(c.lag);
+      ctx.strokeStyle = col; ctx.globalAlpha = 0.6; ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(xx, T); ctx.lineTo(xx, T + ph); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+    }
+    ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.beginPath();
+    c.c.forEach((v, j) => { const xx = L + pw * j / (K - 1), yy = T + ph * (1 - Math.min(1, (+v || 0) / top)); if (j) ctx.lineTo(xx, yy); else ctx.moveTo(xx, yy); });
+    ctx.stroke(); ctx.lineWidth = 1;
+    ctx.restore();
+    ctx.fillStyle = col; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText(`CH${i} · peak ` + (isFinite(c.lag) ? (c.lag > 0 ? '+' : '') + c.lag.toFixed(2) : '-') +
+                 ' · |c| ' + (isFinite(c.peak) ? c.peak.toFixed(3) : '-'), L, 4);
+  }
+}
 requestAnimationFrame(eduAlFrame);
 try { if (localStorage.getItem('kraken_edu_rx') === '0') { const el = document.getElementById('edu-rx'); if (el) el.classList.add('closed'); } } catch (e) {}
 
 // RAW-SAMPLE STATISTICS ({"edu_stats"}, EDU_STATS:1 while the Receivers card is open; part C)
-// channel i's alignment values: its window's DC-removed I / (2.5 std), numbered from the block's middle
-function eduAlValues(i) {
-  const st = eduSt;
-  if (!st || Date.now() - eduStAt > 4000 || !st.ch[i] || !st.ch[i].window || !st.ch[i].window.length) return null;
-  const c = st.ch[i], sd = c.i && c.i.std > 0 ? c.i.std : 1;
-  return {s: c.window_start - st.center, v: c.window.map(v => Math.max(-1, Math.min(1, v / (2.5 * sd))))};
-}
-function eduAlCol(t) {   // a diverging ramp: blue below the mean, amber above
-  const a = Math.abs(t);
-  return t < 0 ? `hsl(210,65%,${Math.round(16 + 44 * a)}%)` : `hsl(32,80%,${Math.round(16 + 42 * a)}%)`;
-}
 function eduStWanted() {
   const card = $id('edu-rx');
   return document.body.classList.contains('mode-edu') && card && !card.classList.contains('closed') && !document.hidden;
@@ -18935,7 +18982,7 @@ function eduStDraw() {
   const st = eduSt;
   const cap = $id('edu-st-cap');
   if (cap) {
-    const t = !st ? 'Raw samples: waiting' : `Raw samples · N = ${st.n} per channel · ` + (st.noise ? 'noise source' : 'antennas');
+    const t = !st ? 'Histograms: waiting' : `Histograms · N = ${st.n} per channel · ` + (st.noise ? 'noise source' : 'antennas');
     if (cap.textContent !== t) cap.textContent = t;
   }
   if (!st || !st.ch || !st.ch.length) return;
@@ -18978,69 +19025,6 @@ function eduStDraw() {
       ctx.fillStyle = colOf(i); ctx.textAlign = 'left';
       ctx.fillText(`CH${i}  σ ${c.i.std.toFixed(1)}`, x0 + 4, y0 + 2);
     }
-  }
-  // --- autocorrelation
-  const A = $id('edu-acf'), CA = A && eduCanvas(A);
-  if (CA) {
-    const {ctx, w, h} = CA, L = 34, T = 8, B = 20, pw = w - L - 8, ph = h - T - B, K = st.acf_lags || 1;
-    eduStGrid(ctx, L, T, pw, ph);
-    ctx.font = EDU_FONT; ctx.fillStyle = '#707883'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-    for (const v of [0, 0.5, 1]) { const y = T + ph * (1 - v); ctx.fillText(v.toFixed(1), L - 3, y); }
-    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-    for (let k = 0; k <= K; k += Math.max(1, Math.round(K / 8))) ctx.fillText(String(k), L + pw * k / K, T + ph + 4);
-    const lim = 3 * sig;
-    if (lim > 0 && lim < 1) {
-      const y = T + ph * (1 - lim);
-      ctx.strokeStyle = '#707883'; ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(L + pw, y); ctx.stroke(); ctx.setLineDash([]);
-      ctx.textAlign = 'right'; ctx.textBaseline = 'bottom'; ctx.fillText('3/√N', L + pw - 2, y - 1);
-    }
-    for (let i = 0; i < M; i++) {
-      const a = st.ch[i].acf || [];
-      ctx.strokeStyle = colOf(i); ctx.lineWidth = 1.4; ctx.beginPath();
-      a.forEach((v, k) => { const xx = L + pw * k / K, yy = T + ph * (1 - Math.max(0, Math.min(1, v || 0))); if (k) ctx.lineTo(xx, yy); else ctx.moveTo(xx, yy); });
-      ctx.stroke();
-    }
-  }
-  // --- cross-correlation with CH0: zoomed to the peaks (at least +-32 lags)
-  const X = $id('edu-xc'), CX = X && eduCanvas(X);
-  if (CX) {
-    const {ctx, w, h} = CX, L = 34, T = 8, B = 20, pw = w - L - 8, ph = h - T - B, Lm = st.xcorr_lags || 1;
-    eduStGrid(ctx, L, T, pw, ph);
-    let span = 32;
-    for (let i = 1; i < M; i++) if (isFinite(st.ch[i].lag)) span = Math.max(span, Math.abs(st.ch[i].lag) * 1.3 + 8);
-    span = Math.min(Lm, Math.ceil(span));
-    let top = 4 * sig;
-    for (let i = 1; i < M; i++) if (isFinite(st.ch[i].peak)) top = Math.max(top, st.ch[i].peak);
-    top = Math.min(1, top * 1.1) || 1;
-    ctx.font = EDU_FONT; ctx.fillStyle = '#707883'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-    for (const v of [0, top / 2, top]) ctx.fillText(v < 0.1 ? v.toFixed(3) : v.toFixed(2), L - 3, T + ph * (1 - v / top));
-    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-    const step = [1, 2, 5, 10, 20, 50, 100, 200, 500].find(st2 => (2 * span / st2) <= pw / 36) || 1000;
-    ctx.strokeStyle = '#333b46';
-    for (let l = -Math.floor(span / step) * step; l <= span; l += step) {
-      const xx = L + pw * (l + span) / (2 * span);
-      ctx.beginPath(); ctx.moveTo(xx + 0.5, T); ctx.lineTo(xx + 0.5, T + ph); ctx.stroke();
-      ctx.fillText(String(l), xx, T + ph + 4);
-    }
-    if (sig > 0 && sig < top) {   // the chance level: |c| of two independent channels is ~1/sqrt(N) rms
-      const y = T + ph * (1 - sig / top);
-      ctx.strokeStyle = '#707883'; ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(L + pw, y); ctx.stroke(); ctx.setLineDash([]);
-      ctx.textAlign = 'right'; ctx.textBaseline = 'bottom'; ctx.fillStyle = '#707883'; ctx.fillText('1/√N', L + pw - 2, y - 1);
-    }
-    ctx.save(); ctx.beginPath(); ctx.rect(L, T, pw, ph); ctx.clip();
-    for (let i = 1; i < M; i++) {
-      const a = st.ch[i].xcorr || [];
-      ctx.strokeStyle = colOf(i); ctx.lineWidth = 1.3; ctx.beginPath();
-      let first = true;
-      for (let l = -span; l <= span; l++) {
-        const v = a[l + Lm];
-        if (v === undefined || v === null) continue;
-        const xx = L + pw * (l + span) / (2 * span), yy = T + ph * (1 - Math.min(1, v / top));
-        if (first) { ctx.moveTo(xx, yy); first = false; } else ctx.lineTo(xx, yy);
-      }
-      ctx.stroke();
-    }
-    ctx.restore();
   }
   // --- the table
   const tab = $id('edu-st-tab');

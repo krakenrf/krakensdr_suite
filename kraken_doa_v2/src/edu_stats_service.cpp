@@ -5,6 +5,7 @@
 #include "networking/websocket_server.hpp"
 #include "signal_processing/edu_stats.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -21,10 +22,12 @@ namespace edustats {
 namespace {
 
 constexpr int64_t WANT_MS = 10000;    // a request holds this long
-constexpr int64_t EVERY_MS = 1000;    // one block per second at most
-constexpr int MAX_SEND_SAMPLES = 65536;   // per channel (the block's first ones when longer)
-constexpr int WINDOW = 64;            // alignment window (samples)
+constexpr int64_t FAST_MS = 100;      // the lag graphs: a cross-correlation 10 times a second
+constexpr int64_t FULL_MS = 1000;     // the full statistics (histograms, moments) once a second
+constexpr int FULL_SAMPLES = 65536;   // per channel (the block's first ones when longer)
+constexpr int FAST_SAMPLES = 8192;    // per channel for the fast pass (FFT 16384: n + the lags)
 constexpr int XCORR_LAGS = 1024;
+constexpr int XC_HALF = 32;           // the lag graphs get |c| at the peak +- this many lags
 
 int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -33,13 +36,14 @@ int64_t now_ms() {
 
 std::atomic<int64_t> g_want_until{0};
 std::atomic<int64_t> g_last_take{0};
+std::atomic<int64_t> g_last_full{0};
 std::atomic<bool> g_busy{false};       // a block is with the worker
 
 std::mutex g_mu;
 std::condition_variable g_cv;
 std::vector<uint8_t> g_block;          // channels x (2 n) bytes
 int g_channels = 0, g_n = 0;
-bool g_noise = false, g_have = false, g_stop = false;
+bool g_noise = false, g_have = false, g_stop = false, g_full = false;
 std::thread g_thread;
 std::once_flag g_started;
 
@@ -64,9 +68,8 @@ std::string to_json(const edu_stats::Result& r, bool noise, double ms) {
     std::string s;
     s.reserve(64 * 1024);
     s += "{\"edu_stats\":{\"n\":" + std::to_string(r.n) + ",\"channels\":" + std::to_string(r.channels) +
-         ",\"noise\":" + (noise ? "true" : "false") + ",\"acf_lags\":" + std::to_string(r.acf_lags) +
-         ",\"xcorr_lags\":" + std::to_string(r.xcorr_lags) + ",\"window\":" + std::to_string(r.window) +
-         ",\"anchor\":" + std::to_string(r.anchor) + ",\"center\":" + std::to_string(r.n / 2) + ",\"significance\":";
+         ",\"noise\":" + (noise ? "true" : "false") + ",\"xcorr_lags\":" + std::to_string(r.xcorr_lags) +
+         ",\"significance\":";
     fmt_num(s, r.significance);
     s += ",\"ms\":";
     fmt_num(s, ms, "%.1f");
@@ -83,13 +86,42 @@ std::string to_json(const edu_stats::Result& r, bool noise, double ms) {
         s += "},\"q\":{\"mean\":"; fmt_num(s, x.q.mean); s += ",\"std\":"; fmt_num(s, x.q.std);
         s += ",\"skew\":"; fmt_num(s, x.q.skew); s += ",\"kurt\":"; fmt_num(s, x.q.kurt);
         s += "},\"clip\":"; fmt_num(s, x.clip_frac);
-        s += ",\"acf\":"; fmt_arr(s, x.acf_mag);
-        s += ",\"xcorr\":"; fmt_arr(s, x.xcorr_mag, "%.3g");
         s += ",\"lag\":"; fmt_num(s, x.peak_lag, "%.3f");
         s += ",\"peak\":"; fmt_num(s, x.peak_mag);
         s += ",\"phase\":"; fmt_num(s, x.peak_phase_deg, "%.1f");
-        s += ",\"window\":"; fmt_arr(s, x.window, "%.1f");
-        s += ",\"window_start\":" + std::to_string(x.window_start) + "}";
+        s += "}";
+    }
+    s += "]}}";
+    return s;
+}
+
+// {"edu_xc"}: the lag graphs - each channel's cross-correlation with CH0 near its peak
+std::string xc_json(const edu_stats::Result& r, bool noise, double ms) {
+    std::string s;
+    s.reserve(4096);
+    s += "{\"edu_xc\":{\"n\":" + std::to_string(r.n) + ",\"channels\":" + std::to_string(r.channels) +
+         ",\"noise\":" + (noise ? "true" : "false") + ",\"significance\":";
+    fmt_num(s, r.significance);
+    s += ",\"ms\":";
+    fmt_num(s, ms, "%.2f");
+    s += ",\"ch\":[";
+    const int Lm = r.xcorr_lags;
+    for (size_t c = 0; c < r.ch.size(); c++) {
+        const auto& x = r.ch[c];
+        if (c) s += ',';
+        if (c == 0 || x.xcorr_mag.size() != static_cast<size_t>(2 * Lm + 1)) { s += "{\"lag\":0}"; continue; }
+        size_t k = 0;   // the integer peak (index l + Lm)
+        for (size_t j = 1; j < x.xcorr_mag.size(); j++) if (x.xcorr_mag[j] > x.xcorr_mag[k]) k = j;
+        const int l0 = std::clamp(static_cast<int>(k) - Lm - XC_HALF, -Lm, Lm - 2 * XC_HALF);
+        s += "{\"lag\":"; fmt_num(s, x.peak_lag, "%.3f");
+        s += ",\"peak\":"; fmt_num(s, x.peak_mag);
+        s += ",\"phase\":"; fmt_num(s, x.peak_phase_deg, "%.1f");
+        s += ",\"l0\":" + std::to_string(l0) + ",\"c\":[";
+        for (int l = l0; l <= l0 + 2 * XC_HALF; l++) {
+            if (l != l0) s += ',';
+            fmt_num(s, x.xcorr_mag[static_cast<size_t>(l + Lm)], "%.3g");
+        }
+        s += "]}";
     }
     s += "]}}";
     return s;
@@ -101,7 +133,7 @@ void worker() {
     std::vector<uint8_t> block;
     for (;;) {
         int channels = 0, n = 0;
-        bool noise = false;
+        bool noise = false, full = false;
         {
             std::unique_lock<std::mutex> lk(g_mu);
             g_cv.wait(lk, [] { return g_stop || g_have; });
@@ -110,19 +142,22 @@ void worker() {
             channels = g_channels;
             n = g_n;
             noise = g_noise;
+            full = g_full;
             g_have = false;
         }
         const uint8_t* ptr[edu_stats::MAX_CHANNELS];
         for (int c = 0; c < channels; c++) ptr[c] = block.data() + static_cast<size_t>(c) * 2 * n;
         edu_stats::Params p;
         p.xcorr_lags = XCORR_LAGS;
-        p.window = WINDOW;
-        p.anchor = n / 2 - WINDOW / 2;   // CH0's window centred on the block's middle
+        p.acf_lags = 0;   // (no autocorrelation, no alignment window: the page shows neither)
+        p.window = 0;
         const auto t0 = std::chrono::steady_clock::now();
         const bool ok = edu_stats::compute(ptr, channels, n, p, ws, res, nullptr);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        if (ok && doa_educational.load(std::memory_order_relaxed))
-            WebSocketServer::broadcast_json_message(to_json(res, noise, ms));
+        if (ok && doa_educational.load(std::memory_order_relaxed)) {
+            WebSocketServer::broadcast_json_message(xc_json(res, noise, ms));
+            if (full) WebSocketServer::broadcast_json_message(to_json(res, noise, ms));
+        }
         g_busy.store(false, std::memory_order_release);
     }
 }
@@ -137,9 +172,10 @@ void on_packet(const uint8_t* data, uint32_t channels, uint32_t samples, bool no
         channels > static_cast<uint32_t>(edu_stats::MAX_CHANNELS) ||
         !doa_educational.load(std::memory_order_relaxed))
         return;
-    if (t - g_last_take.load(std::memory_order_relaxed) < EVERY_MS || g_busy.load(std::memory_order_acquire)) return;
+    if (t - g_last_take.load(std::memory_order_relaxed) < FAST_MS || g_busy.load(std::memory_order_acquire)) return;
     std::call_once(g_started, [] { g_thread = std::thread(worker); });
-    const int n = static_cast<int>(std::min<uint32_t>(samples, MAX_SEND_SAMPLES));
+    const bool full = t - g_last_full.load(std::memory_order_relaxed) >= FULL_MS;
+    const int n = static_cast<int>(std::min<uint32_t>(samples, full ? FULL_SAMPLES : FAST_SAMPLES));
     {
         std::lock_guard<std::mutex> lk(g_mu);
         if (g_stop) return;
@@ -150,10 +186,12 @@ void on_packet(const uint8_t* data, uint32_t channels, uint32_t samples, bool no
         g_channels = static_cast<int>(channels);
         g_n = n;
         g_noise = noise;
+        g_full = full;
         g_busy.store(true, std::memory_order_release);   // (before g_have, under the lock: the worker's
         g_have = true;                                   // false after its compute must come last)
     }
     g_last_take.store(t, std::memory_order_relaxed);
+    if (full) g_last_full.store(t, std::memory_order_relaxed);
     g_cv.notify_one();
 }
 

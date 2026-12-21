@@ -1,11 +1,13 @@
 #pragma once
 // Educational mode's receiver statistics (part C of docs/dev/educational-doa.md):
-// about once a second, while a page asks (EDU_STATS:1, renewed every few
-// seconds while its Receivers card is open), one block of heimdall's raw 8091
-// samples is copied and handed to a worker thread, which computes
-// edu_stats::compute (histograms, moments, autocorrelation, cross-correlation
-// against CH0, the alignment windows) and sends {"edu_stats":{...}} to every
-// page. Nothing is kept or sent anywhere else; a playback's samples count too.
+// while a page asks (EDU_STATS:1, renewed every few seconds while its
+// Receivers card is open), a block of heimdall's raw 8091 samples is copied
+// 10 times a second and handed to a worker thread, which runs
+// edu_stats::compute: every time {"edu_xc"} (each channel's cross-correlation
+// with CH0 near its peak - the lag graphs, from 8192 samples), once a second
+// also {"edu_stats"} (histograms, moments, the peaks, from 65536 samples), to
+// every page. Nothing is kept or sent anywhere else; a playback's samples
+// count too.
 #include <cstdint>
 #include <string_view>
 
