@@ -456,8 +456,8 @@ signals with our 1s polling." An option, off by default.
   scene (a 200 kHz WBFM VFO) the sampler takes a frame every 100 ms (its
   10 Hz pass is the limit): a 200 ms burst gave 3-4 frames.
 - **Time:** a row's time is its frames' stamps - `FRAME_LAG_S` (0.3 s). A
-  burst's first frames are published 75-175 ms after the key-up, so its
-  point lies 125-230 ms before the edge (the lag fits a running signal; not
+  burst's first frames are published 68-174 ms after the key-up, so its
+  point lies 126-232 ms before the edge (the lag fits a running signal; not
   changed here). Without the option a burst's first row is the mean of its
   first period: up to +280 ms after the edge for a 1.5 s burst.
 - **Page:** the checkbox "On squelch open" under "A data point every ..."
@@ -475,19 +475,23 @@ signals with our 1s polling." An option, off by default.
   | 2500 ms | 3 | 3 | 3 |
   | 200 ms every 0.6 s | 4 for 8 bursts | 4 for 8 | 8 for 8 |
   Every row a bearing of the map (heat-map records = rows: 49 / 49 / 53),
-  every bearing 300 (the array frame of az 60). On (2 runs, 39 bursts
+  every bearing 300 (the array frame of az 60). On (3 runs, 39 bursts
   each): every burst's first row's frames published 73-174 ms after its
   key-up; 5215e29b (2 runs) and off: 169-269 ms for the 200 ms bursts
   every 3 s, 330-577 ms for all others. Off against 5215e29b: the same rows
   per burst, every field but the time, the frame counts and the spectrum
-  equal, times within 133 ms (5215e29b against itself: 113 ms) - two live
-  runs are never byte-identical (frame timing).
+  equal, times within 71-133 ms (2 runs; 5215e29b against itself: 113
+  ms) - two live runs are never byte-identical (frame timing). The
+  journeys t_rec2 52/52, t_scope 24/24 (one run 23/24: a timeline label
+  not drawn yet under load 18 - 24/24 again), t_bar 65/65, t_hm 5/5 on
+  5215e29b and on this build; t_sql (the checkbox by clicks at 1920 and
+  390 px, a reload, the new page on 5215e29b's receiver: no checkbox).
   By distance (a fake gpsd: due north at 15 m/s, automatic gate ~52 m):
   5215e29b 22 rows, 10 of them between bursts (one window over two or
   three bursts), no row inside 27 of the 28 bursts under 1 s; on 50 rows,
-  every burst its point (2 frames, 125-230 ms before its key-up), the
-  1500 / 2500 ms bursts one more for the rest (ended by the next burst's
-  edge, a bearing of the map).
+  every burst its point (2 frames, 132-232 ms before its key-up; 2 runs),
+  the 1500 / 2500 ms bursts one more for the rest (ended by the next
+  burst's edge, a bearing of the map).
 
 **Record gate: distance or time (2026-12-16; REPLACED on 2026-12-17 by
 *Data points* above - `RDF_GATE*`, `rdf.gate`, the DF panel's select line
