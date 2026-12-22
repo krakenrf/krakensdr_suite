@@ -7728,6 +7728,13 @@ replay's was 26), a playhead move after it 0.02 - 0.24 s. Two faults of the own 
 estimates moved the record gate (rows that are not data points: one record more than whole estimates give - now whole
 there), and it worked through the file's rest after its last image.
 
+**The engine's two loops (2026-12-23).** Of a drive's whole-timeline job 52 % was `RdfGrid.addRect` and 26 %
+`marginal` (9 offset planes x 82k cells a record). Both now go row by row, plane by plane (scratch rows that stay in
+the cache), with atan2 / exp / log from a table and a short series (~2 ulp), a term under e^-37.5 of the largest left
+out (it adds nothing to a double), `Math.round` as an integer's floor. 1500-row drive CSV: 13.7 -> 6.9 s, all 217 images
+identical in every cell, the estimates too. Not done: WebAssembly SIMD (a binary in the page), a worker per part of the
+timeline (the window and the gate depend on the records before). The C++ engine is unchanged.
+
 **Not exact / open.** The live map's latency (a record reaches it 1 - 3 s after its second) makes the live map at
 "now" lack the newest second or two that the past at that second has, and its window's start differs by as much.
 The DF panel's VFO select still decides which VFO's raster the live map draws; the past follows the timeline's lane.
@@ -12626,3 +12633,26 @@ notice appears), with the column's width limit (`.below`: clear of the map's but
 drive mode's `--dv-ot` (the column is hidden there). `t_offn.py`: LIVE, LIVE with a frequency filter (one row), PAST,
 a loaded file, drive mode, at 1920 and 390 px - the notice shown, under the column, over none of the map's buttons:
 56 / 56.
+
+### A drag of the graph (2026-12-23)
+
+A drag to another time showed nothing in what came into the view until its answer was here: a question at most every
+300 ms, the answer, an image at most every 300 ms (`BH_IMG_GAP`). With answers of 5 - 10 ms that is ~0.3 s behind the
+pointer; with 600 ms (a Pi, a slow link) the view was whole ~1.05 s after the release.
+
+`bhNb` holds what lies beside the view: the answers of the same subject, frame and row length (at most `BH_NB_MAX`),
+and, with no other question out, `BH_NB_AHEAD` view lengths on either side asked ahead (`bhNbPump`, the side dragged to
+first) - the view's own `BRG_HIST_Q`, one at a time with it, nothing new on the receiver. Drawn under the view's answer
+where that does not reach (`bhNbDraw`, `bhNbPeak`), on its colour scale, only up to the seconds stored when it was asked
+(`askR` - `BH_LT_LAG`). Answers slower than `BH_NB_SLOW`: a drag asks these alone, the view's own at its end. Hide
+silence: the same uniform rows on its axis until the view's segments come. A delete, another subject or recording
+clears them (`bhNbReset`; an answer out then is dropped: `gen`).
+
+Measured (a real mouse drag of 70 % of the view, four in a row; questions held back 600 ms): whole 954 - 1082 ms after
+the release -> 9 - 11 ms, at most 67 % blank -> 0; Hide silence 653 - 1056 -> 1 - 20 ms. The parts against the view's own
+answers at 10 min, 1 h, 6 h and 24 h: the recorded rows the same, cells within 1 of 255. At rest nothing is asked.
+Until the release the side strip (the bearings of the span shown) is the last answer's on a slow receiver. The lanes'
+rows still come after the view stands (`BH_LN_DEB`).
+
+The timeline's popovers (`bhPopPlace`) that open above their button are held by their lower edge: Storage, a line added
+after it opened, grew down over its button.

@@ -37806,6 +37806,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // n x n cells of a WINDOW (half-width `half`) onto a metric frame around
     // (lat0, lon0) - the window starts at (cx, cy) in the frame and slides by
     // whole cells (scroll), so the heat map follows the vehicle smoothly
+    // atan2 / exp / log for the cells' loops: a table and a short series, within ~2 ulp of Math's (a cell's fixed-point
+    // term, its float32 marginal: the same but where a value lies on a rounding edge)
+    const ATN = new Float64Array(66).map((_, i) => Math.atan(i / 64));
+    const EXN = new Float64Array(64 * 38 + 2).map((_, i) => Math.exp(-i / 64));
+    const LGN = new Float64Array(64 * 33 + 2).map((_, i) => Math.log(1 + i / 64));
+    let scrI = new Int32Array(0), scrF = new Float64Array(0), scrM = new Float64Array(0), scrS = new Float64Array(0);
+    const ellD = new Float64Array(RB), ellE = new Float64Array(RB);
     class RdfGrid {
       constructor(lat0, lon0, half, n, cx = 0, cy = 0) {
         const K = rdfOpt.offsets.length;
@@ -37846,6 +37853,43 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         const near2 = Math.max(rdfOpt.near_m, 1.5 * this.cell) ** 2, n = this.n, cells = n * n, K = this.K;
         const xoff = rdfOpt.offsets.map(o => (gamma - o) / RBD), INV = RB / (2 * Math.PI);
         const L = this.L, E = this.e, N = this.nn, S = RDF_OFF_STEP, span = S > 0 ? (K - 1) * S : 0, SC = RDF_L_SCALE;
+        if (S > 0) {
+          // (offsets S bins apart: row by row the cells' bins and fractions, then each plane's row - plane k reads
+          // S * (K - 1 - k) bins past the last one, at the same fraction; the scratch rows stay in the cache)
+          if (scrI.length < n) { scrI = new Int32Array(n); scrF = new Float64Array(n); }
+          const I = scrI, F = scrF, xo = xoff[K - 1], HP = Math.PI / 2, w = i1 - i0;
+          for (let q = 0; q < RB; q++) { ellE[q] = ell[q] * SC + 1048576.5; ellD[q] = (ell[q + 1] - ell[q]) * SC; }   // (Math.round as an integer's floor)
+          for (let j = j0; j < j1; j++) {
+            const c0 = j * n + i0;
+            for (let u = 0; u < w; u++) {
+              const dx = E[c0 + u] - er, dy = N[c0 + u] - nr;
+              if (dx * dx + dy * dy < near2) { I[u] = -1; continue; }   // near_value 0
+              const ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy, sw = ax > ay, q = sw ? ay / ax : ax / ay, ti = (q * 64 + 0.5) | 0, tc = ti / 64;
+              const z = (q - tc) / (1 + q * tc), z2 = z * z;
+              let a = ATN[ti] + (z - z * z2 * (1 / 3 - z2 * (0.2 - z2 / 7)));   // atan(min / max)
+              if (sw) a = HP - a;
+              if (dy < 0) a = Math.PI - a;
+              if (dx < 0) a = -a;
+              let x = a * INV + xo;
+              x -= RB * Math.floor(x / RB);
+              let i = x | 0;
+              if (i >= RB) i -= RB;
+              I[u] = i; F[u] = x - i;
+            }
+            for (let k = 0, o = c0; k < K; k++, o += cells) {
+              const sh = span - k * S;
+              for (let u = 0; u < w; u++) {
+                let b = I[u];
+                if (b < 0) continue;
+                b += sh;
+                if (b >= RB) b -= RB;
+                const v = ((ellE[b] + F[u] * ellD[b]) | 0) - 1048576;
+                L[o + u] += sg < 0 ? -v : v;
+              }
+            }
+          }
+          return;
+        }
         for (let j = j0; j < j1; j++)
           for (let c = j * n + i0, ce = j * n + i1; c < ce; c++) {
             const dx = E[c] - er, dy = N[c] - nr;
@@ -37913,12 +37957,40 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         if (this.fp) this.fpL();
         const cells = this.n * this.n, K = this.K, L = this.L, lp = this.lprior;
         const m = this.mc && this.mc.length === cells ? this.mc : new Float32Array(cells);
-        for (let c = 0; c < cells; c++) {
-          let mx = -Infinity;
-          for (let k = 0; k < K; k++) { const v = L[k * cells + c] * RDF_L_INV + lp[k]; if (v > mx) mx = v; }
-          let s = 0;
-          for (let k = 0; k < K; k++) s += Math.exp(L[k * cells + c] * RDF_L_INV + lp[k] - mx);
-          m[c] = mx + Math.log(s);
+        if (K > 32) {
+          for (let c = 0; c < cells; c++) {
+            let mx = -Infinity;
+            for (let k = 0; k < K; k++) { const v = L[k * cells + c] * RDF_L_INV + lp[k]; if (v > mx) mx = v; }
+            let s = 0;
+            for (let k = 0; k < K; k++) s += Math.exp(L[k * cells + c] * RDF_L_INV + lp[k] - mx);
+            m[c] = mx + Math.log(s);
+          }
+        } else {
+          // (row by row, plane by plane; a term under e^-37.5 of the largest adds nothing to a double)
+          const n = this.n;
+          if (scrM.length < n) { scrM = new Float64Array(n); scrS = new Float64Array(n); }
+          const X = scrM, S = scrS;
+          for (let c0 = 0; c0 < cells; c0 += n) {
+            let l = lp[0];
+            for (let u = 0; u < n; u++) { X[u] = L[c0 + u] * RDF_L_INV + l; S[u] = 0; }
+            for (let k = 1, o = c0 + cells; k < K; k++, o += cells) {
+              l = lp[k];
+              for (let u = 0; u < n; u++) { const v = L[o + u] * RDF_L_INV + l; if (v > X[u]) X[u] = v; }
+            }
+            for (let k = 0, o = c0; k < K; k++, o += cells) {
+              l = lp[k];
+              for (let u = 0; u < n; u++) {
+                const d = X[u] - (L[o + u] * RDF_L_INV + l);   // (0 or more: e^-d)
+                if (d > 37.5) continue;
+                const i = (d * 64) | 0, z = i / 64 - d;
+                S[u] += EXN[i] * (1 + z * (1 + z * (0.5 + z * (1 / 6 + z * (1 / 24 + z * (1 / 120 + z / 720))))));
+              }
+            }
+            for (let u = 0; u < n; u++) {
+              const s = S[u], i = ((s - 1) * 64) | 0, v = 1 + i / 64, y = (s - v) / (s + v), y2 = y * y;
+              m[c0 + u] = X[u] + LGN[i] + 2 * y * (1 + y2 * (1 / 3 + y2 * (0.2 + y2 / 7)));
+            }
+          }
         }
         this.mc = m;
         this.mcVer = this.ver;
@@ -44773,13 +44845,15 @@ function bhPopPlace() {
   const pop = $id(BH_POPS[bhPopOn][0]), btn = $id(BH_POPS[bhPopOn][1]);
   const r = btn.getBoundingClientRect();
   if (!r.width && !r.height) { bhPopClose(false); return; }
+  pop.style.bottom = '';
   popPlace(pop, r, {align: 'left', shrink: true});
   // (the window is low on the page: a popover taller than the room under its button opens above it when there
-  // is more room there - it scrolls inside either way)
+  // is more room there - it scrolls inside either way; held by its lower edge: a line added later grows it upwards)
   pop.style.maxHeight = '';
   const h = pop.offsetHeight, below = innerHeight - 8 - (r.bottom + 4), above = r.top - 4 - 8;
   if (h > below && above > below) {
-    pop.style.top = Math.round(Math.max(8, r.top - 4 - h)) + 'px';
+    pop.style.top = 'auto';
+    pop.style.bottom = Math.round(innerHeight - r.top + 4) + 'px';
     pop.style.maxHeight = Math.round(above) + 'px';
   } else pop.style.maxHeight = Math.round(Math.max(0, below)) + 'px';
 }
@@ -46370,7 +46444,7 @@ function bhLnDelete(track, mhz) {
              text: [`Everything kept for ${(+mhz).toFixed(4)} MHz is deleted from the receiver. This cannot be undone.`]}).then(yes => {
     if (!yes) return;
     send('BRG_HIST_DELETE:T' + track);
-    bhHist = null;
+    bhHist = null; bhNbReset();
     bhAtCache.clear();
     bhIdDeleted();
     if (bhUi.flt && bhUi.tk && bhUi.tk.id === track) { bhUi.flt = false; bhUi.tk = null; bhSave(); bhReconcile(); }
@@ -46496,7 +46570,7 @@ function bhScopeT(t) { return bhTime(t, true, !bhSameDay(t, bhNow())); }
 // why: 'new' a new recording, 'show' an earlier one, 'cur' the present one again, 'all', 'gone', 'load'
 function bhScopeChanged(why) {
   bhScp.key = bhScopeKey();
-  bhHist = null; bhHistReq = bhReq; bhQFly = null; bhQWait = false;
+  bhHist = null; bhHistReq = bhReq; bhQFly = null; bhQWait = false; bhNbReset();
   bhId.list = null; bhId.tr = null; bhId.found = null;
   for (const k of ['q', 't']) { bhId.k[k].done = null; }
   bhLn.sig = ''; bhLnFrqK = '';
@@ -46828,7 +46902,7 @@ function bhReconcile() {
     bhCurVfo = v;
     bhCurGS = gs;
     bhTrack = tr;
-    bhHist = null;
+    bhHist = null; bhNbReset();
     bhHistReq = bhReq;
     if (bhUi.sil) bhSilWant(0);   // (Hide silence: the new subject's runs - its layout; the old one drawn until they come)
     bhAtCache.clear();
@@ -48301,7 +48375,7 @@ function bhSetFrame(f) {
     if (bhPin) { bhPin = null; bhClkAsk(); }   // (the playhead's moment in the new frame)
     bhHoverView = null;
     bhApplyView();
-    if (!bhRpView()) { bhHist = null; bhQuery(0); }
+    if (!bhRpView()) { bhHist = null; bhNbReset(); bhQuery(0); }
     if (bhBcAsk()) bhLnWant(0, true);   // (Bearing colours: the lanes' bearings in the new frame)
   }
   bhRenderSide();
@@ -49194,7 +49268,7 @@ function bhBins(t0, t1, px, max) {
 const BH_Q_LOST = 20000;
 let bhQFly = null, bhQWait = false, bhQSent = 0;   // {req, at, key}; a need waiting; questions sent (tests)
 // the store changed (a delete): the answer out is not the store's now - a need for the same view is asked again
-function bhQForget() { if (bhQFly) bhQFly.key = ''; }
+function bhQForget() { if (bhQFly) bhQFly.key = ''; bhNbReset(); }
 function bhQuery(delay) {
   clearTimeout(bhQueryT);
   bhQueryT = setTimeout(() => {
@@ -49235,6 +49309,150 @@ setInterval(() => {   // following the present: a fresh histogram every 5 s
   if (bhReady && bhShown() && !bhRpView() && (bhArchWait || (bhReq > bhHistReq && performance.now() - bhQAt > 700))) bhDrawSoon();
 }, 500);
 
+// --- the graph beside the view (bearing-history.md "A drag of the graph") ---------------------------------------------
+// A drag showed nothing in what came into the view until its answer was here and drawn. Kept: the answers of the same
+// subject, frame and row length (bhNb.l, newest first, at most BH_NB_MAX), and with no other question out a view's
+// length on either side asked ahead (the side dragged to first) - BRG_HIST_Q as the view's own, one at a time with it.
+// Answers slower than BH_NB_SLOW: a drag asks these alone (what is missing, and past it), the view's own at its end.
+// Drawn under the view's answer where that does not reach, on its colour scale, up to the seconds the receiver had
+// stored then. Hide silence: the same uniform rows on its axis, until the view's own segments come
+const BH_NB_MAX = 8, BH_NB_SLOW = 150, BH_NB_AHEAD = 1, BH_NB_OVER = 0.1;
+let bhNb = {l: [], gen: 0, t: null, ms: 0, sent: 0, t1: 0, dir: -1};
+function bhNbReset() { bhNb.l = []; bhNb.gen++; }
+function bhNbBin() {
+  const [t0, t1] = bhRange(), g = bhGeom();
+  return bhBins(t0, t1, Math.max(20, Math.min(bhIdCap() ? 999 : 1000, Math.round(g.y1 - g.y0)))).bin;
+}
+function bhNbLike(P, H) { return P.vfo === H.vfo && P.track === H.track && P.frame === H.frame && Math.abs(P.bin / (H.sg ? bhNbBin() : (H.t1 - H.t0) / H.rows) - 1) < 0.02; }
+// a drag on a slow receiver: only these are asked
+function bhNbOnly() { return !!bhGrab && !bhGrab.rp && bhNb.ms > BH_NB_SLOW && !!bhHist && bhHist.vfo === bhGSubj() && (bhHist.sg || Math.abs(bhNbBin() / ((bhHist.t1 - bhHist.t0) / bhHist.rows) - 1) < 0.02); }
+// what of an answer is final: [a, b) - from where its reading stopped, to what was stored when it was asked
+function bhNbAdd(H) {
+  if (!H || H.sg || !(H.rows > 0) || (H.aflags & 2)) return;
+  const bin = (H.t1 - H.t0) / H.rows, a = H.cutT !== null ? H.cutT : H.t0;
+  const b = H.askR !== null && H.askR - BH_LT_LAG < H.t1 ? H.t1 - Math.ceil((H.t1 - H.askR + BH_LT_LAG) / bin) * bin : H.t1;
+  if (!(b > a)) return;
+  bhNb.l = bhNb.l.filter(P => !(P.vfo === H.vfo && P.frame === H.frame && Math.abs(P.bin / bin - 1) < 0.02 && P.a >= a && P.b <= b));
+  bhNb.l.unshift({vfo: H.vfo, track: H.track, frame: H.frame, bin, a, b, H, img: null, ik: ''});
+  if (bhNb.l.length > BH_NB_MAX) bhNb.l.length = BH_NB_MAX;
+}
+// the answer shown until now, replaced: kept where the new one does not hold nearly all of it (following the present)
+function bhNbKeep(was, H) {
+  if (!was || was.sg || was.vfo !== H.vfo) return;
+  if (Math.min(was.t1, H.t1) - Math.max(was.t0, H.t0) < 0.9 * (was.t1 - was.t0)) bhNbAdd(was);
+}
+// how far from t the parts and the answer reach without a gap, older (d -1) or newer (1)
+function bhNbReach(H, t, d) {
+  const S = [{a: H.t0, b: H.t1}, ...bhNb.l.filter(P => bhNbLike(P, H))];
+  for (let n = 0; n <= S.length; n++) {
+    const x = d < 0 ? Math.min(t, ...S.filter(P => P.a < t && P.b >= t - 0.01).map(P => P.a)) : Math.max(t, ...S.filter(P => P.b > t && P.a <= t + 0.01).map(P => P.b));
+    if (x === t) break;
+    t = x;
+  }
+  return t;
+}
+function bhNbSoon() { if (!bhNb.t) bhNb.t = setTimeout(bhNbPump, 0); }
+function bhNbPump() {
+  bhNb.t = null;
+  const H = bhHist;
+  if (!bhReady || !bhShown() || opMode !== 'coherent' || bhRpView() || bhPending() || !H || H.vfo !== bhGSubj() || !(H.rows > 0) ||
+      bhQFly || bhQWait || bhPinch || !(ws && ws.readyState === 1)) return;
+  const [t0, t1, span] = bhRange(), mx = bhIdCap() ? 999 : 1000;
+  if (t1 !== bhNb.t1) { bhNb.dir = t1 < bhNb.t1 ? -1 : 1; bhNb.t1 = t1; }
+  const bin = bhNbBin();
+  if (!H.sg && Math.abs(bin / ((H.t1 - H.t0) / H.rows) - 1) >= 0.02) return;   // (another zoom: its own answer first)
+  const [sa, sb] = bhScope(), lo = Math.max(1, Math.ceil(sa)), hi = Math.min(Math.floor(bhNow()) - BH_LT_LAG, sb);
+  for (const d of [bhNb.dir, -bhNb.dir]) {
+    const e = bhNbReach(H, d < 0 ? Math.min(t0, H.t1) : Math.max(t1, H.t0), d);
+    if (d < 0 ? e <= Math.max(lo, t0 - BH_NB_AHEAD * span) + bin : e >= Math.min(hi, t1 + BH_NB_AHEAD * span) - bin) continue;
+    const len = Math.max(span, Math.min(1.5 * span, (mx - 2) * bin - BH_NB_OVER * span));
+    let b = Math.ceil((d < 0 ? e + BH_NB_OVER * span : e + len) / bin) * bin, a = Math.floor((d < 0 ? e - len : e - BH_NB_OVER * span) / bin) * bin;
+    b = Math.min(b, Math.ceil(hi / bin) * bin);
+    while (a < lo) a += bin;
+    let rows = Math.round((b - a) / bin);
+    if (rows > mx) { if (d < 0) a = b - mx * bin; else b = a + mx * bin; rows = mx; }
+    if (rows < 1 || (bhIdIsH(H.vfo) && b - a > bhIdSpanMax())) continue;
+    const req = ++bhReq, fc = BH_FRAME_CODE[bhLiveFrame()];
+    bhQFly = {req, at: performance.now(), key: 'nb:' + req, nb: true};
+    bhQSubj[req & 15] = {req, gs: H.vfo, askR: bhNow(), sg: null, nb: true, gen: bhNb.gen};
+    bhNb.sent++;
+    send(`BRG_HIST_Q:${req}:${H.vfo}:${a}:${b}:${rows}` + (fc ? ':' + fc : ''));
+    return;
+  }
+}
+// an answer asked ahead: kept, never the graph's own. true: it was one
+function bhNbOn(v, buf, req) {
+  const qs = bhQSubj[req & 15];
+  if (!qs || qs.req !== req || !qs.nb) return false;
+  bhHistReq = Math.max(bhHistReq, req);
+  const H = qs.gen === bhNb.gen ? bhHParse(v, buf, qs.gs, req) : null;
+  if (H && bhHist && H.track === bhHist.track && H.vfo === bhHist.vfo) {
+    bhNbAdd(H);
+    const [t0, t1] = bhRange();
+    if (H.t1 > t0 && H.t0 < t1) bhDrawSoon();
+    bhNbSoon();
+  }
+  return true;
+}
+// what of the view [v0, v1) the answer drawn (I) leaves open, and the part that has it: [{P, a, b}]
+function bhNbParts(H, I, v0, v1) {
+  let open = [[v0, Math.min(v1, I.t0)], [Math.max(v0, I.t1), v1]].filter(x => x[1] > x[0]);
+  const out = [];
+  for (const P of open.length ? bhNb.l : []) {
+    if (!bhNbLike(P, H)) continue;
+    const nx = [];
+    for (const [a, b] of open) {
+      const x = Math.max(a, P.a), y = Math.min(b, P.b);
+      if (!(y > x)) { nx.push([a, b]); continue; }
+      out.push({P, a: x, b: y});
+      if (x > a) nx.push([a, x]);
+      if (b > y) nx.push([y, b]);
+    }
+    open = nx;
+  }
+  return out;
+}
+function bhNbDraw(c, g, H, I, ik, tw, t1, span, hb, A) {
+  const mw = g.x1 - g.x0, mh = g.y1 - g.y0, yOf = A ? A.y : t => g.y0 + (t1 - t) / span * mh;
+  for (const {P, a, b} of bhNbParts(H, I, t1 - span, t1)) {
+    // (the view's colour scale: a cell is 255 log1p(4 v) / log1p(4 vmax) - re-scaled where it differs by over 3 %)
+    const f = bhUi.norm === 'row' || !(H.vmax > 0) || !(P.H.vmax > 0) ? 1 : Math.log1p(4 * P.H.vmax) / Math.log1p(4 * H.vmax);
+    if (!P.img || P.ik !== ik || Math.abs(P.f / f - 1) > 0.03) {   // (made once)
+      const n = P.H.rows, k = P.H.cols, src = P.H.cells, rmax = new Float32Array(n).fill(255);
+      let cells = src;
+      if (bhUi.norm === 'row') for (let r = 0; r < n; r++) { let m = 1; for (let j = 0; j < k; j++) m = Math.max(m, src[r * k + j]); rmax[r] = m; }
+      else if (Math.abs(f - 1) > 0.01) { cells = new Uint8Array(src.length); for (let i = 0; i < src.length; i++) cells[i] = Math.min(255, Math.round(src[i] * f)); }
+      P.img = bhImage(n, k, tw, cells, rmax, P.H.mon); P.ik = ik; P.f = f;
+    }
+    if (A) {
+      c.save();
+      c.beginPath(); c.rect(g.x0, yOf(b), mw, yOf(a) - yOf(b)); c.clip();
+      for (const x of [g.x0 - hb, g.x0 - hb + mw]) bhAxBlit(c, A, yOf, P.img, P.H.t0, P.H.t1, x, mw);
+      c.restore();
+      continue;
+    }
+    const ya = yOf(P.H.t1), h = yOf(P.H.t0) - ya;
+    c.save();
+    c.beginPath(); c.rect(g.x0, yOf(b), mw, yOf(a) - yOf(b)); c.clip();
+    c.drawImage(P.img, g.x0 - hb, ya, mw, h);
+    c.drawImage(P.img, g.x0 - hb + mw, ya, mw, h);
+    c.restore();
+  }
+}
+// their strongest bearings: the peak line goes on
+function bhNbPeak(c, g, H, t1, span, xOf) {
+  if (bhRpView() || H.sg) return;
+  const mh = g.y1 - g.y0;
+  for (const {P, a, b} of bhNbParts(H, H, t1 - span, t1)) {
+    const pts = [];
+    for (let r = 0; r < P.H.rows; r++) {
+      const t = P.H.t1 - (r + 0.5) * P.bin, k = P.H.pk[r];
+      if (t < a || t >= b) continue;
+      pts.push(k < 0 ? null : {r, k, b: k * 360 / P.H.cols, x: xOf(k), y: g.y0 + (t1 - t) / span * mh});
+    }
+    bhPeakLine(c, g, pts, null, 1);
+  }
+}
 // one sub-1 answer (a histogram of [t0, t1) in rows): its rows, the trailer, the peaks - or null (too short). gs: the
 // subject asked; req: the question (the live tail's start). A segmented answer's segments are each one of these
 function bhHParse(v, buf, gs, req) {
@@ -49326,7 +49544,10 @@ function bhOnSeg(v, buf) {
   const req = v.getUint32(8, true), form = v.getUint32(12, true);
   if (form === 3) { bhIdOnSegTraces(v, buf); return; }
   if (form !== 1) return;
-  if (bhQFly && req >= bhQFly.req) { bhQFly = null; if (bhQWait) bhQuery(0); }
+  if (bhQFly && req >= bhQFly.req) {
+    if (bhQFly.req === req && !bhQFly.nb) bhNb.ms = performance.now() - bhQFly.at;
+    bhQFly = null; if (bhQWait) bhQuery(0);
+  }
   if (req <= bhHistReq || req > bhReq) return;
   const qs = bhQSubj[req & 15];
   if (!qs || qs.req !== req || !qs.sg) return;   // (asked uniform, or another question's: not this one's answer)
@@ -49360,6 +49581,7 @@ function bhOnSeg(v, buf) {
   bhHistReq = req;
   bhHistSet(bhSegWrap(S, P, gs, req, cols || 360, one));
   bhSegFillAsk(bhHist, qs, 0);
+  bhNbSoon();
 }
 // A segmented answer with segments not answered (len 0: the read bound or the 2 MiB answer bound spent on the newer
 // ones - TL_AXIS_WIRE "Changed after the review" 1): drawn as not known (hatched), and the missing segments alone asked
@@ -49445,6 +49667,7 @@ function bhSilHistDraw(c, g, A, H, t1, span, mw, mh) {
   c.save();
   c.beginPath(); c.rect(g.x0, g.y0, mw, mh); c.clip();
   c.imageSmoothingEnabled = false;
+  bhNbDraw(c, g, H, H, ik, mw * dpr, t1, span, hb, A);
   for (let i = 0; i < S.length; i++) {
     const Hk = S[i], a = H.sg ? H.sd[i].a : H.t0, b = H.sg ? H.sd[i].b : H.t1;
     if (b <= v0 || a >= t1) continue;
@@ -49518,8 +49741,12 @@ function bhOnBinary(v, buf) {
     // (the question out answered - before any check of the answer's size: a short or odd answer still ends the
     // question, or no other would be asked for BH_Q_LOST; the one waiting goes now)
     const req = v.getUint32(8, true);
-    if (bhQFly && req >= bhQFly.req) { bhQFly = null; if (bhQWait) bhQuery(0); }
+    if (bhQFly && req >= bhQFly.req) {
+      if (bhQFly.req === req && !bhQFly.nb) bhNb.ms = performance.now() - bhQFly.at;
+      bhQFly = null; if (bhQWait) bhQuery(0);
+    }
     if (buf.byteLength < 60) return;
+    if (bhNbOn(v, buf, req)) return;
     // the newest answer so far (while the span is dragged, the answers to
     // the questions before the last one are shown too, at their own times)
     if (req <= bhHistReq || req > bhReq) return;
@@ -49530,7 +49757,9 @@ function bhOnBinary(v, buf) {
     // (asked before a retune; an ID on every frequency: track 0 - its subject names no track)
     if (bhTrack !== null && H.track !== bhTrack && !(typeof gs === 'string' && gs[0] === 'X')) return;
     bhHistReq = req;
+    bhNbKeep(bhHist, H);
     bhHistSet(H);
+    bhNbSoon();
     return;
   }
   if (sub === 5) { bhOnSeg(v, buf); return; }
@@ -49978,6 +50207,7 @@ function bhDrawHist() {
     // bin k = the bearing k: centred on the axis' k (half a bin before it; the
     // first half of bin 0 comes back at the far edge, at 360)
     const hb = 0.5 * mw / H.cols;
+    if (!rp) bhNbDraw(c, g, H, I, ik, mw * dpr, t1, span, hb);
     // (TL2-PERF: composed once at device pixels and moved in whole pixels - bhGlBlit; else drawn here as before)
     if (!bhGlBlit(c, g, off, hb, ya, yb)) {
       c.drawImage(off, g.x0 - hb, ya, mw, yb - ya);
@@ -50215,7 +50445,7 @@ function bhArchMarks(c, g, t1, span) {
       c.restore();
     }
   }
-  bhArchWait = !!(bhQFly && performance.now() - bhQAt > 700 && at1 > 0 && t1 - span <= at1);
+  bhArchWait = !!(bhQFly && !bhQFly.nb && performance.now() - bhQAt > 700 && at1 > 0 && t1 - span <= at1);
   if (bhArchWait) {
     c.save();
     bhRealT(c);
@@ -50484,6 +50714,7 @@ function bhDrawPeak(c, g, H, t1, span) {
     put(r + off, bk, H.t1 - r * bin);
   }
   bhPeakPts.segs = bhPeakLine(c, g, pts, null, 1);
+  bhNbPeak(c, g, H, t1, span, xOf);
   bhDrawPeakSpan(c, g, H);
 }
 // the span's strongest bearing in the strip below: a tick + its bearing
@@ -52381,8 +52612,10 @@ function bhGrabMove(y) {
   bhViewSet(bhGrab.sp ? bhGrab.t1 + (y - bhGrab.y) * bhGrab.sp : bhGrab.t1 + (y - bhGrab.y) / mh * bhGrab.span);
   bhDrawSoon();
   // a fresh histogram at most every 300 ms while dragging (the old one is drawn at its times meanwhile)
+  if (bhNbOnly()) { clearTimeout(bhQueryT); bhQWait = false; bhNbSoon(); return; }
   const since = Date.now() - bhLastQ;
   bhQuery(since >= 300 ? 0 : 300 - since);
+  bhNbSoon();
 }
 function bhGrabEnd() {
   if (!bhGrab) return;
