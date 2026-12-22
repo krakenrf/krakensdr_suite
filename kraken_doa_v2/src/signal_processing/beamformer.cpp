@@ -5,7 +5,8 @@
 // were recovered from the disassembly:
 //   - Speed of light 299792458 m/s, geometry in mm (x0.001 to meters)
 //   - UCA elements at 0/72/144/216/288 deg, ULA centered [-2..2]*spacing
-//     (the UCA angles are now mirrored clockwise - see uca_angle_sign())
+//     (the UCA angles are now mirrored clockwise - see uca_angle_sign() -
+//     and the ULA runs left to right)
 //   - Steering phase: 2*pi*(x*cos(theta) + y*sin(theta)) with positions
 //     in wavelengths; weights applied conjugated (phase alignment)
 //   - Setter change thresholds: angle 0.1 deg, radius/spacing 0.1 mm,
@@ -332,12 +333,14 @@ void Beamformer::computeElementPositions() {
             element_y_[k] = y[k] / wavelength_m;
         }
     } else {
-        // ULA (and CUSTOM before positions arrive): centered on the origin along x
+        // ULA (and CUSTOM before positions arrive): centered on the origin,
+        // element_x_ = the distance to the LEFT (90 deg): element 0 is leftmost,
+        // as MUSIC steers it (buildAzimuthSteeringLocked)
         const double spacing_wl =
             (static_cast<double>(element_spacing_mm_) * 0.001) / wavelength_m;
         const double center = (num_elements_ - 1) / 2.0;
         for (int k = 0; k < num_elements_; k++) {
-            element_x_[k] = (k - center) * spacing_wl;
+            element_x_[k] = (center - k) * spacing_wl;
             element_y_[k] = 0.0;
         }
     }

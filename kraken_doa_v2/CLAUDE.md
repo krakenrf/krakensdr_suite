@@ -106,6 +106,9 @@ The page (`kraken_doa.html`)
   (`helpTip()`) or a `title`. A `title` becomes `data-tip` on first use, so
   read help text with `tipText(el)`, never `el.title`. A new sidebar box
   needs its own `data-sb` key (`docs/dev/sidebar.md`).
+- Text is short: a tooltip one sentence (<= 90 characters), a `?` tip at
+  most three (<= 280), a message <= 80, a refusal <= 100; no mechanism or
+  history (`docs/dev/sidebar.md` *Text length*).
 - Pictograms via `icon('name')`, never emoji (`docs/dev/icons.md`).
 - No browser dialogs: `uiConfirm` / `uiAlert` / `uiPrompt` (promises; the
   verb on the button).

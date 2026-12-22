@@ -34,7 +34,8 @@ private:
 KRAKEN_PLUGIN(DstarPlugin, {.id = "dstar",
                    .name = "D-STAR",
                    .category = "Two-way radio",
-                   .description = "D-STAR digital voice (6.25 kHz). Callsigns from the radio header (MY / UR / RPT1 / RPT2), the slow-data text message and GPS / DPRS. Voice: AMBE (mbelib, README \"Digital voice codecs\"). Bandwidth 12 kHz.",
+                   .description = "D-STAR digital voice: callsigns, text message and GPS. Voice needs the AMBE "
+                                  "codec (README \"Digital voice codecs\"). Bandwidth 12 kHz.",
                    .version = "2.0",
                    .sample_rate = 48000,
                    .min_vfo_rate = 12000,

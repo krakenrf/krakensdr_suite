@@ -640,10 +640,9 @@ private:
 KRAKEN_PLUGIN(Ais, {.id = "ais",
                     .name = "AIS (ships)",
                     .category = "Marine & distress",
-                    .description = "Marine AIS on both channels (161.975 / 162.025 MHz, GMSK 9600 bit/s): MMSI, name, "
-                                   "callsign, type, position, speed, course, destination; base stations, aids to "
-                                   "navigation, SAR aircraft, AIS-SART / MOB / EPIRB. Picking it tunes the VFO to "
-                                   "162.000 MHz at 100 kHz; ships appear on the 🗺 Map, each with its own DoA",
+                    .description = "Marine AIS (161.975 / 162.025 MHz): ships, base stations, aids to navigation,"
+                                   " SAR aircraft and AIS-SART. Picking it tunes to 162.000 MHz at 100 kHz; ships"
+                                   " appear on the map, each with its DoA",
                     .version = "1.1",
                     .sample_rate = FS,
                     .min_vfo_rate = FS,

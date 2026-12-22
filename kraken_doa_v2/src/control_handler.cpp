@@ -1961,7 +1961,7 @@ void ControlHandler::handle_message_impl(string_view message) {
         cout << "MUSIC custom-array output mode set to " << mode_str << " for all processors" << endl;
     }
     else if (message.starts_with("ARRAY_OFFSET:")) {
-        // Array orientation offset added to the reported DoA (degrees).
+        // How far the array is turned on its mount, degrees clockwise.
         float offset = wrap_degrees(parse_float(message, 13));  // MUSIC wraps it the same way
         forEachMusicProcessor([&](auto* mp) { mp->setArrayOffset(offset); });
         set_applied("ARRAY_OFFSET:", offset, 2);

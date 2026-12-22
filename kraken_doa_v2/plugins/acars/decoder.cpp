@@ -437,8 +437,8 @@ private:
 KRAKEN_PLUGIN(Acars, {.id = "acars",
                       .name = "ACARS (VHF 2400 bit/s)",
                       .category = "Aviation",
-                      .description = "Aircraft datalink on VHF AM (129-137 MHz, ARINC 618): 2400 bit/s MSK, "
-                                     "registrations, flight IDs, labels, message text; a DoA per aircraft",
+                      .description = "Aircraft datalink on VHF AM (129-137 MHz): registrations, flight IDs, "
+                                     "message text; a DoA per aircraft",
                       .version = "1.0",
                       .sample_rate = FS,
                       .min_vfo_rate = 12500,

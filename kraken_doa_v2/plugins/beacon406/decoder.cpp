@@ -429,12 +429,10 @@ private:
 KRAKEN_PLUGIN(Beacon406, {.id = "beacon406",
                           .name = "406 MHz distress beacons (EPIRB / ELT / PLB)",
                           .category = "Marine & distress",
-                          .description = "Cospas-Sarsat 406 MHz beacons on every 406.0-406.1 MHz channel: distress "
-                                         "alerts vs self-tests, 15-hex beacon ID, country, type, MMSI / aircraft "
-                                         "address / serial / call sign, the encoded position on the 🗺 Map, a DoA per "
-                                         "beacon; second-generation bursts detected. Picking it tunes the VFO to "
-                                         "406.050 MHz at 100 kHz. A distress beacon must be reported to the rescue "
-                                         "coordination centre - this decoder reports nothing itself",
+                          .description = "Cospas-Sarsat 406 MHz beacons: distress or self-test, beacon ID, "
+                                         "country, type, position on the map, a DoA per beacon. Picking it tunes "
+                                         "to 406.050 MHz at 100 kHz. Report a distress beacon to the rescue "
+                                         "coordination centre: this decoder reports nothing",
                           .version = "1.0",
                           .sample_rate = FS,
                           .min_vfo_rate = FS,

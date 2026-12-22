@@ -605,8 +605,8 @@ void sampler() {
                 std::vector<tdoa::CalPacket> cps;
                 td->take_cal(&cps);
                 if (cal_on && std::strcmp(cal_state, "ok") == 0) {
-                    // steering angle = heading - array offset - compass bearing
-                    const double off = mp.getArrayOffset(), f_hz = mp.getEffectiveFrequency();
+                    // steering angle = heading - off - compass bearing (off counter-clockwise, the array offset clockwise)
+                    const double off = -mp.getArrayOffset(), f_hz = mp.getEffectiveFrequency();
                     for (const auto& c : cps)
                         array_cal::add(c.R, c.id, c.lat, c.lon, c.alt_m, sl.lat, sl.lon, st_alt, sl.heading, fixed, off, f_hz);
                 }

@@ -1270,7 +1270,8 @@ bool MUSICProcessor::buildAzimuthSteeringLocked(double freq_hz, Eigen::MatrixXcd
             return false;
         }
         if (current_topology == ArrayTopology::ULA) {
-            // Element 0 at origin (leftmost), subsequent elements to the right
+            // Facing forward: element 0 leftmost, the others to its right (as the
+            // original krakensdr_doa). x_pos = the distance to the right
             double d = element_spacing_mm / 1000.0;
             for (int elem = 0; elem < M; elem++) {
                 x_pos[elem] = elem * d;  // 0, d, 2d, 3d, 4d, ...
@@ -1307,8 +1308,9 @@ bool MUSICProcessor::buildAzimuthSteeringLocked(double freq_hz, Eigen::MatrixXcd
             for (int elem = 0; elem < M; elem++) {
                 double phase;
                 if (current_topology == ArrayTopology::ULA) {
-                    // ULA: phase depends only on x position (linear array)
-                    phase = 2.0 * M_PI * x_pos[elem] * sin(theta_rad);
+                    // ULA: right is -90 deg (angles are counter-clockwise), hence the
+                    // minus. Beamformer::computeElementPositions must match
+                    phase = -2.0 * M_PI * x_pos[elem] * sin(theta_rad);
                 } else {
                     // UCA and CUSTOM: phase depends on both x and y positions (2D array);
                     // a calibrated element's cable delay lags it by 2 pi f tau
@@ -1454,17 +1456,17 @@ static bool keepHalfPlane(ULAOutputMode mode, float angle) {
 
 void MUSICProcessor::setArrayOffset(float degrees) {
     lock_guard<mutex> config_lock(config_mutex_);
-    // Normalize to [0, 360)
-    degrees = wrap_degrees(degrees);
+    // Clockwise in, added to counter-clockwise angles: negated, in [0, 360)
+    degrees = wrap_degrees(-degrees);
     if (abs(array_offset_deg_ - degrees) > 0.001f) {
         array_offset_deg_ = degrees;
-        cout << "MUSIC array offset angle set to " << degrees << " degrees" << endl;
+        cout << "MUSIC array offset angle set to " << wrap_degrees(-degrees) << " degrees clockwise" << endl;
     }
 }
 
 float MUSICProcessor::getArrayOffset() const {
     lock_guard<mutex> config_lock(config_mutex_);
-    return array_offset_deg_;
+    return wrap_degrees(-array_offset_deg_);
 }
 
 void MUSICProcessor::applyOutputTransforms() {

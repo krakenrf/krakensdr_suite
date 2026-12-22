@@ -57,7 +57,7 @@ def positions(cfg, M):
     t = cfg.get('topology', 'uca')
     if t == 'ula':
         d = float(cfg.get('spacing_m', 0.3))
-        return np.array([[m * d, 0.0] for m in range(M)]), 'ula'
+        return np.array([[-m * d, 0.0] for m in range(M)]), 'ula'   # element 0 leftmost (distance to the left)
     if t == 'custom':
         return np.array(cfg['positions'][:M], dtype=float), 'custom'
     r = float(cfg.get('radius_m', 0.294))

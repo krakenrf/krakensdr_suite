@@ -133,10 +133,11 @@ void doa_music_impl::generate_steering(double freq_mhz)
 
     // Element positions (kraken_doa_v2 conventions):
     //  - UCA: element k at angle -2*pi*k/M (clockwise ring), ANT0 on +x
-    //  - ULA: elements along +x, x_k = k * spacing
+    //  - ULA: ANT0 leftmost facing forward, the others to its right:
+    //    x_k = -k * spacing (the distance towards 90 deg, left)
     for (int k = 0; k < M; k++) {
         if (d_is_ula) {
-            d_xpos[k] = (double)k * r;
+            d_xpos[k] = -(double)k * r;
             d_ypos[k] = 0.0;
         } else {
             const double a = UCA_ANGLE_SIGN * 2.0 * M_PI * (double)k / (double)M;

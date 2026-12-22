@@ -127,14 +127,14 @@ for (int elem = 0; elem < M; elem++) {
     double elem_angle = dir * 2.0 * M_PI / M * elem;
     x_pos[elem] = r * cos(elem_angle);  y_pos[elem] = r * sin(elem_angle);
 }
-// ULA (spacing default 30 mm, WS SPACING:): x = elem*d, y = 0
+// ULA (spacing default 30 mm, WS SPACING:): x = elem*d to the right of ANT0
 // CUSTOM: user XY(Z) positions in mm (z≠0 → 2D MUSIC, section 7)
 ```
 Steering vector per azimuth bin θ (grid: **360 bins × 1°, fixed**, θ = bin·1° in radians):
 ```cpp
 double phase;
 if (current_topology == ArrayTopology::ULA)
-    phase = 2.0 * M_PI * x_pos[elem] * sin(theta_rad);                       // ULA
+    phase = -2.0 * M_PI * x_pos[elem] * sin(theta_rad);                      // ULA
 else
     phase = 2.0 * M_PI * (x_pos[elem]*cos(theta_rad) + y_pos[elem]*sin(theta_rad)); // UCA/CUSTOM
 steering_vector(elem) = complex<double>(cos(phase), sin(phase));             // exp(+j·phase)
@@ -159,7 +159,7 @@ applyOutputTransforms();   // ULA half-plane mask, then array-offset rotation
 
 ### Output transforms (`applyOutputTransforms`, music_processor.cpp:1151-1188)
 1. **ULA front/back mask** (`ULA_MODE:` FORWARD/BACKWARD/BOTH, types.hpp:21-25): FORWARD keeps bins in `[0,90] ∪ [270,360)`, BACKWARD keeps `(90,270)`; masked bins set to 0.
-2. **Array offset rotation** (`ARRAY_OFFSET:` deg, default 0): circular shift `rotated(i) = raw(i - round(offset/res))` so reported = array-frame angle + offset. (Beamformer un-does this to steer in array frame, data_receiver.cpp:722-727.)
+2. **Array offset rotation** (`ARRAY_OFFSET:` deg, default 0): circular shift `rotated(i) = raw(i + round(offset/res))` so reported = array-frame angle - offset (clockwise, since 2026-12-22). (Beamformer un-does this to steer in array frame, data_receiver.cpp:722-727.)
 
 ### Peak selection (`getPeakAngle` / `getPeakAngleWithConfidence`, music_processor.cpp:636-720)
 - Single global `maxCoeff` over the 360-bin spectrum (no multi-peak search in the 1D path).
@@ -180,7 +180,7 @@ angle = (max_idx + delta) * 1.0°;   // wrapped to [0,360); falls back to grid a
 
 ## 5. Output conventions & quality metric
 
-- **Angle**: degrees `[0,360)`, unit-circle frame (ANT0 = +x = 0°, CCW positive), plus user `ARRAY_OFFSET`. Grid 1°, readout ~0.1°-class via parabolic interpolation.
+- **Angle**: degrees `[0,360)`, unit-circle frame (ANT0 = +x = 0°, CCW positive), minus the user's `ARRAY_OFFSET` (clockwise). Grid 1°, readout ~0.1°-class via parabolic interpolation.
 - **Confidence** (music_processor.cpp:699-717): peak-to-mean ratio of the (linear) pseudospectrum, normalized:
 ```cpp
 confidence = min(1.0, (max_val/mean_val - 1.0) / 3.0);   // 1.0→0%, 2.0→33%, 4.0→100%

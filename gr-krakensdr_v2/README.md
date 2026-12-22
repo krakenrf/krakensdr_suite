@@ -70,7 +70,7 @@ Parameters: `vec_len`, `freq` (MHz, runtime-settable), `array_dist`
 circle — 0° is the antenna-0 direction (+x axis), counter-clockwise
 positive. The UCA ring is expected to be wired **clockwise**, so element k
 sits at −360·k/M degrees; that mirror is what keeps the reported azimuth
-CCW. ULA uses the kraken_doa_v2 ULA frame (steering ∝ sin θ): 0° is
+CCW. ULA uses the kraken_doa_v2 ULA frame (steering ∝ −sin θ: antenna 0 leftmost facing forward): 0° is
 broadside and θ is ambiguous with 180°−θ. For a compass bearing:
 `bearing = (array_offset − angle) mod 360` with whatever offset your array
 mounting requires. The old V1 module shared the clockwise element ordering

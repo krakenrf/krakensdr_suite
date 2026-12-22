@@ -484,7 +484,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
         </section>
 
         <section class="card" id="sdr-control-group">
-            <div class="card-h"><h2>Tuning<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Frequency and gain of every channel. Changing either restarts the calibration. The range follows the hardware (24 - 1766 MHz; up to 6668 MHz with the Wideband downconverter).</span></span></h2></div>
+            <div class="card-h"><h2>Tuning<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Frequency and gain of every channel. A change restarts the calibration.</span></span></h2></div>
             <div class="card-b">
                 <div class="row">
                     <span class="lbl">Frequency</span>
@@ -539,23 +539,23 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
             <div class="card-h"><h2>Calibration Settings</h2></div>
             <div class="card-b">
                 <div class="row disabled" id="bias-control-group">
-                    <span class="lbl">Noise source<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The calibration noise source. Calibration switches it on and off by itself. With a KerberosSDR it is switched only by Full Recalibration, with the antennas disconnected.</span></span></span>
+                    <span class="lbl">Noise source<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The calibration noise source; calibration switches it by itself. KerberosSDR: only Full Recalibration switches it, antennas disconnected.</span></span></span>
                     <input type="checkbox" class="sw" id="bias-chk" autocomplete="off" aria-label="Noise source">
                     <span id="bias-status" class="st ok"><span id="bias-txt">On</span></span>
                 </div>
                 <div class="row disabled" id="fft-control-group">
-                    <span class="lbl">FFT graphs<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The correlation and phase graphs on this page - display only. Turned off by itself when a calibration completes.</span></span></span>
+                    <span class="lbl">FFT graphs<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The graphs on this page, display only. Off by itself after a calibration.</span></span></span>
                     <input type="checkbox" class="sw" id="fft-chk" autocomplete="off" aria-label="FFT graphs">
                     <span id="fft-status" class="st ok"><span id="fft-txt">On</span></span>
                 </div>
                 <div class="row disabled" id="perbin-control-group">
-                    <span class="lbl">Per-bin EQ<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Per-bin phase calibration: a 12-tap equalizer per channel that keeps the phase between channels flat across the band, also near its edges. It is on by default and should stay on; turn it off only to compare, or when the CPU can't keep up. Turning it on or off starts a recalibration.</span></span></span>
+                    <span class="lbl">Per-bin EQ<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps the phase between channels flat across the band. Leave it on; a change recalibrates.</span></span></span>
                     <input type="checkbox" class="sw" id="perbin-chk" autocomplete="off" aria-label="Per-bin EQ">
                     <span id="perbin-status" class="st"><span id="perbin-txt">Off</span></span>
                 </div>
                 <div class="sep" id="recal-control-group">
                     <div class="row">
-                        <span class="lbl">Periodic check<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Pulses the noise source briefly at this interval to check the lag and phase coherence, and recalibrates if they drifted. Check Calibration runs the same check at once.</span></span></span>
+                        <span class="lbl">Periodic check<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Checks lag and phase at this interval and recalibrates if they drifted. Check Calibration does it now.</span></span></span>
                         <input type="checkbox" class="sw" id="recal-chk" autocomplete="off" aria-label="Periodic check">
                     </div>
                     <div class="row">
@@ -570,7 +570,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
         </section>
 
         <section class="card" id="elements-card">
-            <div class="card-h"><h2>Array Elements<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">The number of coherent channels in use. Changing it closes and reopens the RTL-SDR devices and runs a full recalibration (30-60 s). Devices beyond the count are released for other programs; choosing more channels than are attached fails and rolls back.<br><br>KrakenSDR: 5 elements. KerberosSDR (4 elements, no noise-source switch): run heimdall with <code>--kerberos</code>, or with <code>--kerberos_sw</code> when it has CKOVAL antenna switches.<span id="kerberos-sw-win" style="display:none"> On Windows <code>--kerberos_sw</code> isn't available (it drives a Raspberry Pi's GPIO pins): heimdall runs it as <code>--kerberos</code>, with manual calibration.</span></span></span></h2></div>
+            <div class="card-h"><h2>Array Elements<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">Coherent channels in use. A change reopens the dongles and recalibrates (30-60 s).<br>KrakenSDR: 5. KerberosSDR: 4, run with <code>--kerberos</code> (<code>--kerberos_sw</code> with antenna switches).<span id="kerberos-sw-win" style="display:none"> Windows runs <code>--kerberos_sw</code> as <code>--kerberos</code>.</span></span></span></h2></div>
             <div class="card-b">
                 <div class="row">
                     <span class="lbl">Elements</span>
@@ -578,14 +578,14 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                     <span id="num-elements-status" class="st warn"></span>
                 </div>
                 <div id="biastee-control-group">
-                    <div class="sub">Bias tees<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">DC power on each antenna port, for active antennas. Remembered across restarts. Not on the Wideband variant; with <code>--ext_noise</code> channel 0's bias tee powers the external noise source.</span></span></div>
+                    <div class="sub">Bias tees<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">DC power on each antenna port, for active antennas. Not on the Wideband variant; with <code>--ext_noise</code> channel 0's powers the noise source.</span></span></div>
                     <div id="biastee-checks" class="tees"></div>
                 </div>
             </div>
         </section>
 
         <section class="card" id="rtltcp-card">
-            <div class="card-h"><h2>RTL-TCP<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The channel streamed to RTL-TCP clients (SDR#, GQRX, ...) on port 1234. Read only: their tuning commands are ignored.</span></span></h2></div>
+            <div class="card-h"><h2>RTL-TCP<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The channel sent to RTL-TCP clients (SDR#, GQRX) on port 1234. Read only.</span></span></h2></div>
             <div class="card-b">
                 <div class="row">
                     <span class="lbl">Source</span>
@@ -600,7 +600,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
 
         <!-- KrakenSDR Wideband board (STATE.downconverter; hidden on the standard KrakenSDR) -->
         <section class="card" id="wb-card" style="display:none">
-            <div class="card-h"><h2>Wideband Board<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The downconverter's mixer and its board sensors: input voltage and current, temperature, humidity, firmware and board revision. An alarm is shown in red below.</span></span></h2></div>
+            <div class="card-h"><h2>Wideband Board<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The downconverter's mixer and board sensors. Alarms show in red.</span></span></h2></div>
             <div class="card-b">
                 <div class="kv stack"><span>Mixer</span><span id="wb-mixer" data-ro></span></div>
                 <div class="kv stack"><span>Board</span><span id="wb-board" data-ro></span></div>
@@ -610,7 +610,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
 
         <!-- Forward phase compensation from VNA-measured S2P files -->
         <section class="card" id="fwdcomp-card">
-            <div class="card-h"><h2>Forward Compensation<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">Corrects what is in front of the KrakenSDR (cables, filters, LNAs), which the noise-source calibration cannot see. Measure each antenna chain with a VNA as a 2-port Touchstone <code>.s2p</code> file, upload the files and pick one per channel. The forward transmission <b>S21</b> phase (and amplitude) is calibrated out relative to the reference channel at the tuned frequency, and interpolated again on every retune. The files are kept in the folder shown below, on the receiver.</span></span></h2></div>
+            <div class="card-h"><h2>Forward Compensation<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">Corrects cables, filters and LNAs in front of the KrakenSDR. Upload a VNA <code>.s2p</code> file per antenna chain and pick one per channel: its S21 phase is calibrated out.</span></span></h2></div>
             <div class="card-b">
                 <div class="row">
                     <span class="lbl">Enabled</span>
@@ -639,7 +639,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
     <div class="main">
 
         <section class="card" id="cal-card">
-            <div class="card-h"><h2>Calibration<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">Each channel against the reference: <b>Lag</b> in samples (0 = aligned), the lag servo's <b>State</b> and how many readings in a row were at zero lag (<b>Count</b>), the live measured <b>Phase</b> and <b>Amp</b> (gain vs the reference; measured, not corrected), and the phase <b>Correction</b> applied.<br><br><b>Check Calibration</b> pulses the noise source briefly, measures the residual lag and phase and recalibrates only if they drifted (a few seconds).<br><b>Full Recalibration</b> rebuilds the lag and phase compensation from scratch (30-60 s; the DoA is invalid meanwhile).</span></span></h2>
+            <div class="card-h"><h2>Calibration<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">Each channel against the reference: lag, servo state, phase, gain and correction.<br><b>Check Calibration</b>: a quick check, recalibrates if drifted. <b>Full Recalibration</b>: from scratch (30-60 s).</span></span></h2>
                 <span class="chip off" id="comp-status" title="Whether lag or phase compensation is running"><span id="comp-txt">Waiting</span></span>
             </div>
             <div class="card-b">
@@ -657,7 +657,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
         </section>
 
         <section class="card">
-            <div class="card-h"><h2>Phase History<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The measured phase of each channel against the reference over the last 100 updates, in degrees. Recorded while the FFT graphs are on.</span></span></h2></div>
+            <div class="card-h"><h2>Phase History<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Each channel's phase against the reference, last 100 updates. Recorded while FFT graphs are on.</span></span></h2></div>
             <div class="card-b">
                 <div id="phase-plot"></div>
                 <div id="phase-info" class="note" data-ro>-</div>
@@ -665,7 +665,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
         </section>
 
         <section class="card">
-            <div class="card-h"><h2>Cross-Correlation<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The reference channel correlated with each other channel, live, against the lag in samples. Drag on a graph to zoom; double-click to reset the zoom.</span></span></h2></div>
+            <div class="card-h"><h2>Cross-Correlation<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The reference correlated with each channel, by lag. Drag to zoom; double-click to reset.</span></span></h2></div>
             <div class="card-b">
                 <div id="plots" class="plots"></div>
             </div>

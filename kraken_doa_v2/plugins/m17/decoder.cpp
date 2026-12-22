@@ -24,12 +24,8 @@ private:
 KRAKEN_PLUGIN(M17Plugin, {.id = "m17",
                   .name = "M17",
                   .category = "Two-way radio",
-                  .description = "M17 amateur digital voice and data (4FSK, 4800 symbols/s, 9 kHz): link setup "
-                                 "(source / destination callsigns, TYPE, encryption, CAN), stream frames with voice "
-                                 "(Codec 2 3200 and 1600 + data, through the installed libcodec2), data streams, "
-                                 "packet mode (SMS, APRS and other data), BERT and end of transmission. Late join "
-                                 "from the LICH; META text, GNSS position (map) and extended callsigns. Encrypted "
-                                 "streams are shown and not played.",
+                  .description = "M17 amateur digital voice and data: callsigns, voice (Codec 2), SMS, APRS and "
+                                 "position. Encrypted streams are shown, not played.",
                   .version = "1.0",
                   .sample_rate = 48000,
                   .min_vfo_rate = 12000,

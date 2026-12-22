@@ -48,7 +48,8 @@ private:
 KRAKEN_PLUGIN(NxdnPlugin, {.id = "nxdn",
                    .name = "NXDN",
                    .category = "Two-way radio",
-                   .description = "NXDN (Kenwood NEXEDGE / Icom IDAS), NXDN48 (6.25 kHz) and NXDN96 (12.5 kHz). RAN, talkgroup and unit IDs, call start / end, encryption; trunking (Type-C) control channels: system / site, control channels, adjacent sites, voice and data channel grants - trunk following puts a voice VFO on each granted channel (channel numbers: their frequencies come from the trunk channel table). Voice: AMBE+2 (mbelib). Bandwidth 12 kHz. RAN and Rate are set by a trunk grant.",
+                   .description = "NXDN (NEXEDGE / IDAS), 6.25 and 12.5 kHz: RAN, talkgroup and unit IDs; Type-C "
+                                  "trunk following. Voice needs the AMBE+2 codec. Bandwidth 12 kHz.",
                    .version = "2.1",
                    .sample_rate = 48000,
                    .min_vfo_rate = 12000,

@@ -822,11 +822,9 @@ private:
 KRAKEN_PLUGIN(Uat, {.id = "uat",
                     .name = "UAT (978 MHz)",
                     .category = "Aviation",
-                    .description = "UAT - the US 978 MHz ADS-B link (general aviation) and its ground stations: "
-                                   "aircraft position, altitude, velocity, callsign / squawk, category, emergency; "
-                                   "TIS-B / ADS-R traffic and the FIS-B products ground stations uplink. Picking it "
-                                   "tunes the VFO and its tuner to 978 MHz at 2.4 MHz; aircraft and ground stations "
-                                   "appear on the 🗺 Map, each with its own DoA",
+                    .description = "UAT, the US 978 MHz ADS-B link: aircraft, TIS-B traffic and FIS-B weather. "
+                                   "Picking it tunes to 978 MHz at 2.4 MHz; aircraft appear on the map, each with"
+                                   " its DoA",
                     .version = "1.0",
                     .sample_rate = FS,
                     .min_vfo_rate = 2.0e6,
