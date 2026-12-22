@@ -39454,6 +39454,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       // (m.fxDt: snapshots at fixed times only - at m.fxT, then every m.fxDt ms, each one taken before the first row at
       // or after it and only when a record came since the one before; the page's heat map up to the playhead, bhPh)
       const fx = m.fxDt > 0;
+      // (m.fill - loaded data's whole timeline once, bhPhFill: an image after a record, m.fill rows apart at least, of
+      // every row up to the end of its second (at); evs: the seconds a record came, r0: an image's oldest record)
+      const fill = m.fill > 0 ? +m.fill : 0;
       let fxT = fx ? +m.fxT : Infinity, fxRecs = -1;
       // (m.live - the heat map up to the playhead, W19: as the live map's engine (rdf_mapper) - the sliding window
       // m.winMs (records older than a moment's - each image's, each record's - minus it out), every record held within
@@ -39468,6 +39471,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         for (let q = 1; q < R.length; q++) if (rdfDistM(R[0].lat, R[0].lon, R[q].lat, R[q].lon) > RDF_ONE_PLACE_M) return false;
         return true;
       };
+      // (rows through the gate - a CSV, an older recording: it asks where the estimate is, so whole ones)
+      const gated = (fx || fill > 0) && idx.some(i => !(o.pf && o.pf[i] & 2));
       let keep = null;   // the rows of the records before the first image the live map holds then (null: every one)
       let bulk = null;   // of those, a fixed station's older ones: added at once (below)
       const rowLobe = i => { const pj = o.pi[i]; return rdfRowToLobe(o.pq.subarray(pj * 360, pj * 360 + 360), o.pm[pj], o.ph[pj]); };
@@ -39490,7 +39495,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           keep = new Set(ri.slice(-TAIL));
         }
       }
-      const solver = new RdfSolver(m.rangeKm, 256, {fast: true, partial: !!m.last || fx}), gate = new RdfGate();
+      const solver = new RdfSolver(m.rangeKm, 256, {fast: true, partial: !!m.last || (fx || fill > 0) && !gated}), gate = new RdfGate();
       L.solver = solver;   // (offline tests compare it with the C++ engine)
       // (a fixed station: all but the newest 20 of the records before the first image at once, addPlace - the
       // estimates between them are no one's; the loop counts their rows and adds the rest)
@@ -39507,7 +39512,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       // snapshots of the heat map along the timeline: ~400 at most (64 + 16 KB each); a range's heat map (m.last: shown
       // at its end only - its own playhead never moves) its first record's, then one every 300 ms of work, the last the
       // whole range's (on the map at once, then filling in)
-      const snapDt = m.last || fx ? Infinity : Math.max(1000, (T1 - T0) / 400);
+      const snapDt = m.last || fx || fill ? Infinity : Math.max(1000, (T1 - T0) / 400);
       let snapWall = 0;
       const why = {used: 0, nopos: 0, nohdg: 0, dup: 0, slow: 0, turning: 0, nolobe: 0, unsel: 0, placed: 0, nosig: 0, still: 0, offmap: 0, points: 0};
       const lin = new Float32Array(360);
@@ -39597,7 +39602,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       };
       const snap = tc => {
         if (age(tc) && solver.partial) solver.full();   // (the window at the image's moment)
-        const e = solver.est, g = solver.estGrid, off = g ? g.offset(e) : {off: 0, sd: 0}, o1 = LIVE && onePlace();
+        const e = solver.est, g = solver.estGrid, off = LIVE ? null : g ? g.offset(e) : {off: 0, sd: 0}, o1 = LIVE && onePlace();
         // (live: the records held - as the live map counts them - and one place)
         return {t: tc, recs: LIVE ? solver.recs.length : recs, one: LIVE ? o1 : undefined, est: o1 ? null : lrEstJson(e, off),
                 coarse: lrGridJson(solver.coarse), fine: lrGridJson(solver.fine)};
@@ -39611,13 +39616,25 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           else fxT += Math.max(1, Math.ceil((t - fxT + 1) / m.fxDt)) * m.fxDt;   // (nothing new meanwhile)
         }
       };
+      let evs = [], fRecs = 0, fSec = -Infinity, fK = -Infinity;   // (fill: the records seen, the last one's second, the last image's row)
+      const fillAt = t => {
+        if (recs !== fRecs) { fRecs = recs; fSec = Math.floor(o.t[idx[k - 2]] / 1000); evs.push(fSec); }
+        if (!(fSec > -Infinity) || t < (fSec + 1) * 1000 || k - fK < fill) return;
+        const at = (fSec + 1) * 1000;
+        full(ests);
+        const sn = snap(at);
+        snaps.push(Object.assign(sn, {at, r0: solver.recs.length ? solver.recs[0].t : 0}));
+        fK = k; fSec = -Infinity;
+      };
       const step = () => {
         if (job !== my) return;
         const t0 = performance.now(), plc = [];
-        snaps = []; ests = [];
+        snaps = []; ests = []; evs = [];
         while (k < idx.length && performance.now() - t0 < 80) {
           const i = idx[k++], lat = o.lat[i], lon = o.lon[i], hdg = o.hdg[i], mode = o.mode[i];
           if (fx && o.t[i] >= fxT) fxTo(o.t[i]);
+          if (fx && m.fxEnd > 0 && fxT > m.fxEnd) { k = idx.length; break; }   // (every image asked for is made)
+          if (fill && k > 1) fillAt(o.t[i]);
           if (sel && !inSel(o.t[i])) { why.unsel++; continue; }
           if (!Number.isFinite(lat)) { why.nopos++; continue; }
           if (o.pf && o.pf[i] & 2) {
@@ -39683,11 +39700,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           else unsnapped = true;
         }
         const done = k >= idx.length;
-        if (!fx && unsnapped && (done || (m.last && performance.now() - snapWall >= 300))) { full(ests); snaps.push(snap(lastTc)); unsnapped = false; snapWall = performance.now(); }
+        if (!fx && !fill && unsnapped && (done || (m.last && performance.now() - snapWall >= 300))) { full(ests); snaps.push(snap(lastTc)); unsnapped = false; snapWall = performance.now(); }
         if (fx && done) fxTo(Math.max(fxT, +m.fxEnd || 0));
+        if (fill && done) { k++; fK = -Infinity; fillAt(Infinity); k--; }
         const tr = [];
         for (const s of snaps) for (const g of [s.coarse, s.fine]) if (g) tr.push(g.data.buffer);
-        postMessage({op: 'heat', job: my, pct: Math.round(100 * k / idx.length), done, snaps, ests, why, recs, places: plc, fxT: fx ? fxT : undefined}, tr);
+        postMessage({op: 'heat', job: my, pct: Math.round(100 * k / idx.length), done, snaps, ests, why, recs, places: plc, fxT: fx ? fxT : undefined,
+                     evs: fill ? evs : undefined, upto: fill ? (done ? Infinity : Math.floor(o.t[idx[k]] / 1000) - 1) : undefined}, tr);
         if (!done) setTimeout(step, 0);
       };
       step();
@@ -39808,6 +39827,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   function lrFail(msg) {
     if (lr && lr.loading) lr = null;
+    if (bhPhA && !bhPhA.done) bhPhA = null;   // (the read stopped its worker's job: asked again)
     lrLoadMsg = {err: msg, mode: (lrLoadMsg && lrLoadMsg.mode) || bhModeNow()};
     lrRender();
   }
@@ -40051,7 +40071,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       lrWorkerGet().postMessage({op: 'load', id, name, buf, wal: null}, [buf]);
       return;
     }
-    if (lrApp && !(src && src.kind === 'rx' && src.name === lrApp.name && lrApp.st === 'asking')) lrAppEnd();   // (another file: the writing stops)
+    // (another file: the writing stops - its own first reading: kept, also where the receiver answered before the file came)
+    if (lrApp && !(src && src.kind === 'rx' && src.name === lrApp.name && lrApp.first)) lrAppEnd();
+    if (lrApp) lrApp.first = false;
     lrFileKeep(buf, wal, !(src && src.kind === 'hist'));
     bhRpCancel();   // (another log: a Replay still being fetched is not loaded)
     lrPlay(false);
@@ -40080,6 +40102,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (m.op === 'error' && m.id === lrLoadSeq) { lrFail(m.error); return; }
     if (m.op === 'loaded' && m.id === lrLoadSeq) { lrLoaded(m); return; }
     if (m.op === 'heat' && lr && lr.heat && m.job === lr.heat.job) lrOnHeat(m);
+    if (m.op === 'heat' && bhPhA && m.job === bhPhA.id) bhPhFillOn(m);
   }
   // (m.retime: the same log with its times rebuilt again - the signal and
   // the place on the timeline kept, the map left where it is)
@@ -41174,7 +41197,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function lrAppSt() { return lrApp && lr && lr.src && lr.src.kind === 'rx' && lr.src.name === lrApp.name ? lrApp.st : 'ro'; }
   function lrAppCan() { return !!(bhStatus && bhStatus.append && bhStatus.append.v >= 1); }
   function lrAppBegin(name) {
-    lrApp = {name, st: 'asking', id: 0, ver: -1, err: '', seen: false, busy: false};
+    lrApp = {name, st: 'asking', id: 0, ver: -1, err: '', seen: false, busy: false, first: true};
     send('BRG_REC_APPEND:' + name);
   }
   function lrAppEnd() {
@@ -51753,7 +51776,7 @@ const BH_PH_LIVE_MS = 5000;      // LIVE with a frequency filter / an ID: its he
 const BH_PH_MAX_ROWS = 20000;    // the export's &max=: a denser span comes thinned (the most confident of k); below it every row, the engine at most 4000 records (as live)
 // w: the worker; job: the one asked last {seq, S (subject at its start), s0, dt, b (its last second), snaps, until (the
 // last second known), done, st}; shown: what the map shows {job, snap, t (its second), st}
-let bhPh = {w: null, seq: 0, job: null, shown: null, off: '', at: -1e9, shownAt: -1e9, jump: false, asks: 0, last: null, cv: null, noneAt: 0, wf: 0, ft: null};
+let bhPh = {w: null, seq: 0, job: null, shown: null, off: '', at: -1e9, shownAt: -1e9, jump: false, wait: false, asks: 0, last: null, cv: null, noneAt: 0, wf: 0, ft: null};
 let bhPhDrawn = null;   // what the map drew last (tests)
 // the subject at the playhead second t: {sk (Remove's key), v (a lane's colour), track (the export's: a track, L<vfo>,
 // -1 with idh), idh, name, t0, t1} or null (none, or nothing of it recorded by then)
@@ -51829,6 +51852,46 @@ function bhPhTakesId() { return bhReady && (!bhClk.live || bhPhWin() > 0) && opM
 function bhPhReset() {
   bhPhStop();
   bhPh.job = null; bhPh.shown = null; bhPh.off = ''; bhPh.cv = null; bhPhDrawn = null;
+  if (!lrFileBuf) bhPhA = null;
+}
+// Loaded data: its heat maps along the whole timeline, worked out once in the background by the worker that read it
+// (lrHeat's fill: ~BH_PH_FILL images) - the playhead's is there at once wherever it goes; the second's own job only where
+// a record came or left since the image, or where that is sooner than waiting for these. {id, key, o, snaps, evs, until,
+// done, J: what bhPhShow takes for a job}
+const BH_PH_FILL = 500;
+let bhPhA = null;
+function bhPhFill(S) {
+  const key = [lr.name, lr.sigs[lr.sel].key, bhPhRange(), bhPhWin()].join('|'), A = bhPhA;
+  // (the file read again - it is being written: the images of its earlier rows stay; cut short: again, at most every 30 s)
+  if (A && A.key === key && (A.o === lr.o || A.done || performance.now() - A.at < 30000)) { A.J.S = S; A.J.sk = S.sk; return A; }
+  let n = 0;
+  for (let i = 0; i < lr.n; i++) if (lr.o.sig[i] === lr.sel) n++;
+  bhPhA = {id: ++lrJobSeq, key, o: lr.o, at: performance.now(), snaps: [], evs: [], until: -Infinity, done: false,
+           J: {fill: true, S, sk: S.sk, seq: -1, t: performance.now(), rk: bhPhRange(), win: bhPhWin(), why: {}, done: false, s0: S.t1}};
+  lrWorkerGet().postMessage({op: 'heat', job: bhPhA.id, sig: lr.sel, rangeKm: bhPhRange(), sel: [], live: true, winMs: bhPhWin() * 1000, fill: Math.max(1, Math.ceil(n / BH_PH_FILL))});
+  return bhPhA;
+}
+function bhPhFillOn(m) {
+  const A = bhPhA;
+  for (const x of m.snaps) if (x.at !== undefined) A.snaps.push(Object.assign(x, {sec: Math.round(x.at / 1000) - 1}));
+  if (m.evs) A.evs.push(...m.evs);
+  A.J.why = m.why || {};
+  A.until = m.upto; A.done = !!m.done;
+  bhPhPump();
+}
+// its image for second t: {snap, t, exact}; null: not there yet
+function bhPhFillOf(A, t) {
+  if (t > (A.o === lr.o ? A.until : Math.min(A.until, Math.floor(A.o.t[A.o.t.length - 1] / 1000) - 1))) return null;
+  const last = (a, f) => { let lo = 0, hi = a.length; while (lo < hi) { const md = (lo + hi) >> 1; if (f(a[md]) <= t) lo = md + 1; else hi = md; } return lo - 1; };
+  const i = last(A.snaps, x => x.sec), e = last(A.evs, x => x), sn = i >= 0 ? A.snaps[i] : null, W = bhPhWin() * 1000;
+  const exact = sn ? A.evs[e] <= sn.sec && !(W > 0 && sn.r0 < (t + 1) * 1000 - W) : e < 0;
+  return {snap: sn, t: exact || !sn ? t : sn.sec, exact};
+}
+// the playhead's own job has fewer rows to work through than these have left to it
+function bhPhSooner(A, S) {
+  const T = lr.o.t, at = t => { let lo = 0, hi = lr.n; while (lo < hi) { const md = (lo + hi) >> 1; if (T[md] < t) lo = md + 1; else hi = md; } return lo; };
+  const b = at((S.t1 + 1) * 1000);
+  return b - at(S.t0 * 1000) < b - (A.until > 0 ? at((A.until + 1) * 1000) : 0);
 }
 // the clock moved (bhClockMap): a jump is shown at once, the play tick's steps at most every BH_PH_PLAY_MS
 function bhPhOnClock(was) {
@@ -51869,7 +51932,25 @@ function bhPhPump() {
   }
   bhPh.noneAt = 0;
   if (bhPh.off && S.sk !== bhPh.off) bhPh.off = '';   // (another subject: shown again)
-  if (S.sk === bhPh.off || bhScrub) return;           // (a scrub: on release)
+  if (S.sk === bhPh.off) return;
+  // (loaded data: from the images along its timeline - a scrub and playing from them alone)
+  const A = F && !S.sel ? bhPhFill(S) : null, wait0 = bhPh.wait;
+  bhPh.wait = false;
+  if (A) {
+    const sh = bhPh.shown, J = bhPh.job, own = sh && J && sh.job === J && J.sk === S.sk && sh.t === S.t1 && !J.err;   // (the second's own is on)
+    const Y = own ? null : bhPhFillOf(A, S.t1);
+    if (Y && !(sh && sh.job === A.J && sh.snap === Y.snap && sh.t === Y.t)) bhPhShow(A.J, Y);
+    if (Y && Y.exact) { bhPhStop(); bhPh.job = null; return; }
+    if (own || play && Y) return;
+    // (not there yet: the images so far, filling in - "loading" - unless the second's own job is sooner)
+    if (!Y && !A.done && !bhPhSooner(A, S)) {
+      const sn = A.snaps[A.snaps.length - 1];
+      bhPhStop(); bhPh.job = null; bhPh.wait = true;
+      if (sn && !(sh && sh.snap === sn)) bhPhShow(A.J, {snap: sn, t: sn.sec}); else if (!wait0) bhPhChanged();
+      return;
+    }
+  }
+  if (bhScrub) return;           // (a scrub: on release)
   const now = performance.now(), J = bhPh.job;
   // (loaded data's selected ranges: their heat map, at the end of them)
   if (S.sel) {
@@ -52007,10 +52088,10 @@ function bhPhRemove() {
 // the map's line for it: its words, or null (nothing of it shown or asked)
 function bhPhLine() {
   if (!bhPhOn() || bhPh.off) return null;
-  const sh = bhPh.shown, J = bhPh.job;
+  const sh = bhPh.shown, J = bhPh.wait && bhPhA ? bhPhA.J : bhPh.job;
   if (!sh && !J) return null;
-  const nw = J && (!sh || sh.job.sk !== J.sk);   // (another subject on its way: named at once, the image before kept)
-  const S = nw ? J.S : sh.job.S, t = nw ? J.s0 : sh.t, W = {none: 'nothing recorded', nopos: 'no position then', nohdg: 'no heading then', err: 'not available'};
+  const nw = bhPh.wait || J && (!sh || sh.job.sk !== J.sk);   // (another subject on its way: named at once, the image before kept)
+  const S = nw ? J.S : sh.job.S, t = nw ? (J.fill ? S.t1 : J.s0) : sh.t, W = {none: 'nothing recorded', nopos: 'no position then', nohdg: 'no heading then', err: 'not available'};
   const ph = bhLnPhone(), w = nw ? 'loading…' : W[sh.st] || '', nm = ph ? S.name.split(' ')[0] : S.name;   // (a phone: its time in sight)
   // (the second's middle, as the moment's label: Past 14:22:55)
   if (S.sel) return `${ph ? '' : 'Heat map · '}${escapeHtml(nm)} · <b>selected ranges</b>` + (w ? ` · <span class="mp-w">${escapeHtml(w)}</span>` : '');

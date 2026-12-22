@@ -7716,6 +7716,18 @@ but the newest 20, go in at once (`RdfSolver.addPlace`: the ratios summed, one e
 one by one as before. Click to image, 3500 - 4000 records: 1.4 - 2.4 s before, 0.7 - 1.2 s after; the rasters equal
 cell for cell at five moments of a fixed station's store. Not measured on a Pi or a phone.
 
+**Loaded data: images along the whole file (2026-12-22).** W21 gave a file the past's heat map, a job per playhead
+position: 4 - 9+ s for each on a 3000-row drive CSV, where the replay's images along the timeline had made every move
+instant. `bhPhFill` brings those back with the window: the worker that read the file (`lrWorker`) runs `lrHeat` once
+with `fill` - an image after a record, at most ~`BH_PH_FILL` (500) evenly by rows -, in the background; the same
+file, signal, Range and window keep it, a file read again while it is written too. The playhead takes its image from
+them (`bhPhFillOf`: exact when no record came - `evs` - and none left the window - `r0` - since), a scrub and playing
+only from them; else that image at once and the second's own job after it. Not worked out that far: the images so far
+with "loading", or the own job where it has fewer rows to go through (`bhPhSooner`). Same CSV: first pass 20 s (the
+replay's was 26), a playhead move after it 0.02 - 0.24 s. Two faults of the own job found on the way: its partial
+estimates moved the record gate (rows that are not data points: one record more than whole estimates give - now whole
+there), and it worked through the file's rest after its last image.
+
 **Not exact / open.** The live map's latency (a record reaches it 1 - 3 s after its second) makes the live map at
 "now" lack the newest second or two that the past at that second has, and its window's start differs by as much.
 The DF panel's VFO select still decides which VFO's raster the live map draws; the past follows the timeline's lane.
@@ -12556,6 +12568,11 @@ Kept for a file, with no live equivalent: its own speeds (0.5x - 500x: a log can
 the playhead (the track, the bearing lines, the lobe - the map's Layers -> Replay switches them; the past's moment is
 drawn from the receiver). Not shown for a file: the frequency filter and the ID chips - a file's lane is one signal
 already, and a DoA log carries no IDs. The heat map needs the file's bytes kept in the page (up to 512 MB).
+
+**The page's first reading (2026-12-22).** The page asks the receiver to write, then loads the file. Where the
+receiver's status said "writing" before the file's bytes were in (a big file, a slow link, a busy Pi), the load took
+it for another file and stopped the writing without a word: read only. `lrApp.first` marks that first reading
+instead of the state "asking". Tested with the bytes held back 4 s: the old page read only, now writing.
 
 **The receiver** (`bearing_recs.cpp` "Continue writing", `bearing_history.cpp` `append_start` / `append_stop` /
 `append_release`). `BRG_REC_APPEND:<file>` / `BRG_REC_APPEND_STOP` (NATIVE_APP_API.md), answered with the BRG_REC_ ack;
