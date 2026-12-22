@@ -6,9 +6,8 @@
 #include <iostream>
 #include <algorithm>
 #include <cstring>  // For memcpy
-#include <cmath>    // lroundf
 
-RtlTcpServer::BufferNode::BufferNode(const uint8_t* buf, size_t len) : data(buf, buf + len), next(nullptr) {}
+RtlTcpServer::BufferNode::BufferNode(std::vector<uint8_t>&& buf) : data(std::move(buf)), next(nullptr) {}
 
 RtlTcpServer::RtlTcpServer(int channel) : server_socket(-1), client_socket(-1),
                                 buffer_head(nullptr), buffer_tail(nullptr) {
@@ -123,24 +122,16 @@ void RtlTcpServer::broadcast_data(const std::vector<ComplexBuffer>& channel_data
     if (samples.empty()) return;
     
     // Convert complex float to rtl_tcp uint8 IQ format
-    std::vector<uint8_t> rtl_tcp_data;
-    rtl_tcp_data.reserve(samples.size() * 2);
-    
     // Use conservative scaling to prevent overloading
     constexpr float scale_factor = 80.0f;
     
-    for (const auto& sample : samples) {
-        // Clamp and convert to uint8 (0-255, 127.5 = zero). Rounded: the int
-        // cast truncated, a -0.5 LSB DC bias on the stream.
-        int i_val = static_cast<int>(lroundf(sample.real() * scale_factor + 127.5f));
-        int q_val = static_cast<int>(lroundf(sample.imag() * scale_factor + 127.5f));
-        
-        rtl_tcp_data.push_back(static_cast<uint8_t>(clamp(i_val, 0, 255)));
-        rtl_tcp_data.push_back(static_cast<uint8_t>(clamp(q_val, 0, 255)));
-    }
+    // 0-255, 127.5 = zero. Rounded: the int cast truncated, a -0.5 LSB DC
+    // bias on the stream.
+    std::vector<uint8_t> rtl_tcp_data(samples.size() * 2);
+    pack_iq_u8(samples.data(), samples.size(), scale_factor, rtl_tcp_data.data());
     
     // Add to buffer queue (like original rtl_tcp.c callback)
-    add_to_buffer(rtl_tcp_data.data(), rtl_tcp_data.size());
+    add_to_buffer(std::move(rtl_tcp_data));
 }
 
 void RtlTcpServer::server_loop() {
@@ -313,8 +304,8 @@ void RtlTcpServer::worker_loop() {
     }
 }
 
-void RtlTcpServer::add_to_buffer(const uint8_t* data, size_t len) {
-    auto* new_node = new BufferNode(data, len);
+void RtlTcpServer::add_to_buffer(std::vector<uint8_t>&& data) {
+    auto* new_node = new BufferNode(std::move(data));
     
     std::lock_guard<std::mutex> lock(buffer_mutex);
     

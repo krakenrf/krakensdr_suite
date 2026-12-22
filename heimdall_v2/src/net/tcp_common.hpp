@@ -5,7 +5,9 @@
 // on Windows close() on a socket silently does nothing, and Winsock never
 // sets errno, which the back-pressure checks (EAGAIN) depend on.
 #include "../core/net_compat.hpp"
+#include "../core/types.hpp"   // Complex
 #include <errno.h>
+#include <algorithm>
 #include <vector>
 #include <cstdint>
 #include <string>
@@ -34,6 +36,20 @@ struct TcpClient {
 // Socket helper functions
 bool set_socket_nonblocking(int socket);
 bool set_socket_reuse(int socket);
+
+// Complex samples (-1..+1) to interleaved uint8 IQ: clamp(round(x * scale +
+// 127.5), 0, 255), halves away from zero, for |x| up to 1e6. dst holds
+// 2 * n bytes. Rounded in integers: GCC doesn't vectorize a float select here
+// (std::trunc + compare ran 30x slower than this on x86, roundf 20x)
+inline void pack_iq_u8(const Complex* samples, size_t n, float scale, uint8_t* __restrict dst) {
+    const float* __restrict src = reinterpret_cast<const float*>(samples);
+    for (size_t k = 0; k < 2 * n; k++) {
+        const float v = src[k] * scale + 127.5f;
+        const int t = static_cast<int>(v);
+        const int r = t + (v - static_cast<float>(t) >= 0.5f ? 1 : 0);
+        dst[k] = static_cast<uint8_t>(std::min(std::max(r, 0), 255));
+    }
+}
 
 // Why a listening socket couldn't be set up, for the caller's error message,
 // from the errno of the failed bind()/listen() (start() keeps it): "" on

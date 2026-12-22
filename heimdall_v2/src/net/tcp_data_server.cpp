@@ -262,21 +262,9 @@ void TcpDataServer::broadcast_data(const std::vector<ComplexBuffer>& channel_dat
             // source: (u - 127.5) / 127.5), so a code round-trips unchanged.
             // (x*127 + 128 mapped zero to 128 = +0.5 LSB: an identical DC
             // term on every channel, and merged codes 127/128.)
-            // I and Q alike over the interleaved floats, into space sized once
-            // (a push_back per byte + roundf kept it scalar: 4x slower). The
-            // rounding is roundf's, half away from zero, for v >= 0 (below 0
-            // clamps to 0 either way) - the same byte as
-            // clamp(roundf(v), 0, 255) for every non-NaN float (checked).
             const size_t at = packet.size();
             packet.resize(at + 2 * expected_samples);
-            const float* __restrict src = reinterpret_cast<const float*>(channel_data[ch].data());
-            uint8_t* __restrict dst = packet.data() + at;
-            for (size_t k = 0; k < 2 * expected_samples; k++) {
-                const float v = src[k] * 127.5f + 127.5f;
-                const float t = std::trunc(v);
-                const float r = (v - t >= 0.5f) ? t + 1.0f : t;
-                dst[k] = static_cast<uint8_t>(static_cast<int>(clamp(r, 0.0f, 255.0f)));
-            }
+            pack_iq_u8(channel_data[ch].data(), expected_samples, 127.5f, packet.data() + at);
         } else {
             // Channel data is missing or wrong size - send zeros (reuses the
             // 5s warn throttle above: same root cause, same per-broadcast rate)

@@ -234,6 +234,19 @@ double-precision reference within 3.5e-7 of full scale; passes on x86, a Pi
 `HEIMDALL_CONVERT_THREADS` / `HEIMDALL_CONVERT_BLOCK` override at startup
 (`configuration.md`).
 
+**Packing the samples to uint8** (`pack_iq_u8`, `net/tcp_common.hpp`; 8091 and
+RTL-TCP, 2026-12-22): rounded in integers, because GCC doesn't vectorize a
+float select in that loop. The std::trunc + compare form before it vectorized
+only with clang; with GCC 11 on x86 it ran scalar, 294 us per 16384-sample
+channel against 8.6 us now. With an 8091 client on the fake-dongle rig (5
+channels, i7-11800H) the `convert` thread went from 26.6 to 6.0 % of a core.
+The same byte as clamp(roundf(v), 0, 255) for every float up to 1e6, at both
+scales. Pi not measured (clang vectorizes it for the Cortex-A72). After a
+change here check `-fopt-info-vec-optimized`.
+
+Left as it is: the data server's `tx_buffer.erase(0, n)` moves at most one
+packet's tail, <= 3 us per packet and only for a client that is behind.
+
 **Measured** on a Pi 4 (Cortex-A72, 1.8 GHz, 1 GB) and a Pi 5 (Cortex-A76,
 2.4 GHz), each with a KrakenSDR, 100 MHz, gain 49.6, cpufreq governor at
 `performance` (every clock sample at the top clock), 2 x 20-25 s windows per

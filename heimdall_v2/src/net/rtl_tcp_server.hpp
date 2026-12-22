@@ -21,7 +21,7 @@ private:
     struct BufferNode {
         std::vector<uint8_t> data;
         BufferNode* next;
-        BufferNode(const uint8_t* buf, size_t len);
+        explicit BufferNode(std::vector<uint8_t>&& buf);
     };
     
     BufferNode* buffer_head;
@@ -33,7 +33,7 @@ private:
     
     void server_loop();
     void worker_loop();
-    void add_to_buffer(const uint8_t* data, size_t len);
+    void add_to_buffer(std::vector<uint8_t>&& data);
     void clear_buffers();
     void send_dongle_info();
     // Drain the client's 5-byte rtl_tcp commands. false = the client closed.
