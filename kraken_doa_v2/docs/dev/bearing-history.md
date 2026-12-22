@@ -12651,8 +12651,25 @@ clears them (`bhNbReset`; an answer out then is dropped: `gen`).
 Measured (a real mouse drag of 70 % of the view, four in a row; questions held back 600 ms): whole 954 - 1082 ms after
 the release -> 9 - 11 ms, at most 67 % blank -> 0; Hide silence 653 - 1056 -> 1 - 20 ms. The parts against the view's own
 answers at 10 min, 1 h, 6 h and 24 h: the recorded rows the same, cells within 1 of 255. At rest nothing is asked.
-Until the release the side strip (the bearings of the span shown) is the last answer's on a slow receiver. The lanes'
-rows still come after the view stands (`BH_LN_DEB`).
+Until the release the side strip (the bearings of the span shown) is the last answer's on a slow receiver.
+
+**The lanes' rows (2026-12-23, later).** They came 0.35 s after the view stood still (`BH_LN_DEB`), 0.95 s with answers
+of 600 ms. The same for them, two stores of the page's own: `bhLnNb` (answers of `BRG_HIST_LANES`: the bars, the blocks)
+and `baNb` (`BRG_AUD_ENV`: the waveforms). Each asks a view length on either side once no other question of its kind is
+out - the receiver keeps one of a kind waiting a page -, the side dragged to first, never while its own view's is due.
+- `bhLnNbOf(lane)`: the parts used outside the view's answer, none overlapping, and the lane's blocks with theirs (a run
+  across an answer's edge is one block: its label, the retune lines). `bhLnNbDraw` the bars, `bhLnActPx` / `baRowGround`
+  the waveforms' reading of them, `baRowLvl` the levels.
+- Kept: parts of the view's column width (5 %), the waveforms' of at most 1.6 of its pixel. A view in the past the
+  waveforms kept cover asks none of its own (`baNbCov`).
+- Over 2 h the other lanes' bearings (`bhLnPcAsk`) are asked a view length further on either side as well.
+- Hide silence: the uniform parts on its axis. It widens short stretches, so a part can be coarser than the view's own
+  answer, which comes as before. The parts start where that answer ends, inside the view: what it leaves out was not heard.
+- Cleared with the graph's, the waveforms' when audio was deleted (`baGone`) and on a reconnect.
+
+Measured (as above): the bars whole 340 ms after the release (940 with 600 ms answers), at most 70 % blank -> 0 and 0;
+the waveforms 290 (890) ms, 45 % -> 0 and 0. The rows drawn from the parts against the view's own answers at 10 min - 24 h, older and newer, two
+stores, one with retunes: at most 1.9 % of the columns differ. At rest nothing is asked; a draw takes 1 - 6 ms more.
 
 The timeline's popovers (`bhPopPlace`) that open above their button are held by their lower edge: Storage, a line added
 after it opened, grew down over its button.
