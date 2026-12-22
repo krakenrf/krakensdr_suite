@@ -332,34 +332,6 @@ void DataReceiver::data_receiver_thread() {
 
                 uint32_t channels = EndianUtils::read_be32(buffer.data(), offset + 4);
                 uint32_t samples = EndianUtils::read_be32(buffer.data(), offset + 8);
-                uint32_t phase_comp_state = EndianUtils::read_be32(buffer.data(), offset + 12);
-                uint32_t noise_source = EndianUtils::read_be32(buffer.data(), offset + 16);
-
-                // KerberosSDR support flags piggyback on the phase-state
-                // field's high bits (heimdall tcp_data_server): bit 8 =
-                // kerberos mode, bit 9 = calibration stale. Mask them off so
-                // every downstream phase-state comparison keeps working.
-                server_kerberos_mode.store((phase_comp_state & 0x100u) != 0, std::memory_order_relaxed);
-                server_cal_stale.store((phase_comp_state & 0x200u) != 0, std::memory_order_relaxed);
-                // Bits 10 / 11 / 13: heimdall's operating mode (wideband scan /
-                // independent / sweep - sweep comes with 0x800, so a client
-                // that doesn't know it sees independent tuners), acted on after
-                // the sanity gate below
-                const int hmode = (phase_comp_state & 0x2000u) ? 3 : (phase_comp_state & 0x800u) ? 2
-                                : (phase_comp_state & 0x400u) ? 1 : 0;
-                // Bit 12: generic RTL-SDRs, no KrakenSDR (no coherent mode).
-                // Stored after the sanity gate below (a false magic match
-                // must not flip it); bits above it are ignored
-                const bool generic_bit = (phase_comp_state & 0x1000u) != 0;
-                // Bits 16-31: whole sets (of this packet's size) heimdall did not
-                // send right before this packet - its conversion fell behind, a
-                // flush, or this connection was too slow. 0 from an older heimdall.
-                // Acted on once the packet is complete (below)
-                const uint32_t told_sets = conn_first ? 0u : phase_comp_state >> 16;
-                phase_comp_state &= 0xFFu;
-                uint32_t frequency_change_counter = EndianUtils::read_be32(buffer.data(), offset + 20);
-                uint32_t current_group_index = EndianUtils::read_be32(buffer.data(), offset + 24);
-                uint32_t retuning_in_progress = EndianUtils::read_be32(buffer.data(), offset + 28);
 
                 // Sanity-check header fields BEFORE acting on them: a corrupt
                 // or desynced stream must not drive huge allocations
@@ -373,6 +345,43 @@ void DataReceiver::data_receiver_thread() {
                     stream_gap = true;
                     continue;
                 }
+
+                // Header: magic(4) + channels(4) + samples(4) + phase_state(4) + noise_source(4) +
+                //         freq_change_counter(4) + current_group_index(4) + retuning_in_progress(4) + per-channel(8*N)
+                size_t header_size = 32 + static_cast<size_t>(channels) * 8;
+                size_t packet_size = header_size + static_cast<size_t>(channels) * samples * 2;
+
+                // Wait for the whole packet before acting on ANY of its header
+                // (and parse it once, not again after every TCP read)
+                if (offset + packet_size > bytes_in_buffer) {
+                    break;
+                }
+
+                uint32_t phase_comp_state = EndianUtils::read_be32(buffer.data(), offset + 12);
+                uint32_t noise_source = EndianUtils::read_be32(buffer.data(), offset + 16);
+
+                // KerberosSDR support flags piggyback on the phase-state
+                // field's high bits (heimdall tcp_data_server): bit 8 =
+                // kerberos mode, bit 9 = calibration stale. Masked off below so
+                // every downstream phase-state comparison keeps working.
+                server_kerberos_mode.store((phase_comp_state & 0x100u) != 0, std::memory_order_relaxed);
+                server_cal_stale.store((phase_comp_state & 0x200u) != 0, std::memory_order_relaxed);
+                // Bits 10 / 11 / 13: heimdall's operating mode (wideband scan /
+                // independent / sweep - sweep comes with 0x800, so a client
+                // that doesn't know it sees independent tuners)
+                const int hmode = (phase_comp_state & 0x2000u) ? 3 : (phase_comp_state & 0x800u) ? 2
+                                : (phase_comp_state & 0x400u) ? 1 : 0;
+                // Bit 12: generic RTL-SDRs, no KrakenSDR (no coherent mode).
+                // Bits above it are ignored
+                const bool generic_bit = (phase_comp_state & 0x1000u) != 0;
+                // Bits 16-31: whole sets (of this packet's size) heimdall did not
+                // send right before this packet - its conversion fell behind, a
+                // flush, or this connection was too slow. 0 from an older heimdall.
+                const uint32_t told_sets = conn_first ? 0u : phase_comp_state >> 16;
+                phase_comp_state &= 0xFFu;
+                uint32_t frequency_change_counter = EndianUtils::read_be32(buffer.data(), offset + 20);
+                uint32_t current_group_index = EndianUtils::read_be32(buffer.data(), offset + 24);
+                uint32_t retuning_in_progress = EndianUtils::read_be32(buffer.data(), offset + 28);
 
                 // Generic RTL-SDR mode changed (first packet of a generic
                 // heimdall, or a KrakenSDR heimdall after it; a debug playback
@@ -474,15 +483,6 @@ void DataReceiver::data_receiver_thread() {
 
                 was_retuning = is_retuning;
 
-                // Header: magic(4) + channels(4) + samples(4) + phase_state(4) + noise_source(4) +
-                //         freq_change_counter(4) + current_group_index(4) + retuning_in_progress(4) + per-channel(8*N)
-                size_t header_size = 32 + static_cast<size_t>(channels) * 8;
-                size_t packet_size = header_size + static_cast<size_t>(channels) * samples * 2;
-                
-                if (offset + packet_size > bytes_in_buffer) {
-                    break;
-                }
-                
                 // every whole packet is numbered (a jump after the decimation = lost packets);
                 // the sets heimdall told missing keep the numbers they would have had, so
                 // whatever watches the numbers (the VFO-band recorder, the bearing
