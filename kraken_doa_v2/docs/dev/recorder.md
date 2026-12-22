@@ -80,7 +80,13 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   files keep one length and each hash is of its file (until 2026-12-22 an
   EIO on antenna 2 left ch0 / ch1 one block longer, ch2 half a block longer
   and ch2's hash not its file's; checked with an LD_PRELOAD write shim on
-  the page-test stack). Metadata
+  the page-test stack). A write the system accepted can fail later, on its
+  way to the drive (2026-12-22): the results of every `sync_file_range`,
+  the final `fdatasync` and `close` are checked - all of them, because
+  Linux reports a writeback error once per open file and the
+  `sync_file_range` wait takes it, the `fdatasync` after it returns 0. Such
+  a recording ends with `krakensdr:complete` false and the error in the
+  stop reason and on the page. Metadata
   (all metas + the collection, tmp + rename) at the first segment, at most
   every 2 s when a segment / track point was added, final at the end with
   core:sha512 + stop reason + `krakensdr:complete`. Segments: frequency

@@ -231,7 +231,7 @@ if g.get('krakensdr:format') == 'band' and 'krakensdr:vfo_gain' not in g and g['
    "krakensdr:channels": 5,
    "krakensdr:start": "2026-10-16T05:15:03.127Z",
    "krakensdr:seconds": 10.0,
-   "krakensdr:complete": true,                 false while being written (or after a crash)
+   "krakensdr:complete": true,                 false while being written, after a crash, or when the drive lost data (stop_reason says so)
    "krakensdr:stop_reason": "time limit",      stopped | the drive is full ... | the stream from heimdall was interrupted | kraken_doa shut down
    "krakensdr:gap_samples": 0,                 only when samples were left out
    "krakensdr:array_commands": ["TOPOLOGY:UCA", "RADIUS:120", "SPACING:30", "ULA_MODE:BOTH", ...],

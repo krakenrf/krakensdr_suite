@@ -130,6 +130,7 @@ krakensdr_source_impl::krakensdr_source_impl(const std::string& ip_addr,
     d_key_rx_freq = pmt::string_to_symbol("rx_freq");
     d_key_phase_state = pmt::string_to_symbol("phase_state");
     d_key_noise_source = pmt::string_to_symbol("noise_source");
+    d_key_samples_missing = pmt::string_to_symbol("samples_missing");
     d_srcid = pmt::string_to_symbol(name());
 }
 
@@ -162,6 +163,11 @@ bool krakensdr_source_impl::start()
     d_cur_frame.reset();
     d_cur_pos = 0;
     d_have_tagged = false;
+    d_conn_first = true;
+    d_had_packet = false;
+    d_pend_missing = 0;
+    d_pend_unknown = false;
+    d_mode_bits = 0;
 
     d_running.store(true);
     d_reader_thread = std::thread(&krakensdr_source_impl::reader_loop, this);
@@ -250,16 +256,30 @@ int krakensdr_source_impl::work(int noutput_items,
         lk.unlock();
         d_cur_pos = 0;
 
-        // Tag the first output item of a frame whose metadata changed.
         const frame_t& f = *d_cur_frame;
+        // A hole before this frame (nothing is missing before the first one).
+        if (d_have_tagged && (f.missing || f.missing_unknown)) {
+            const pmt::pmt_t v = pmt::from_long(f.missing_unknown ? -1L : (long)f.missing);
+            for (size_t o = 0; o < output_items.size(); o++)
+                add_item_tag((unsigned)o,
+                             nitems_written((unsigned)o),
+                             d_key_samples_missing,
+                             v,
+                             d_srcid);
+        }
+        // Tag the first output item of a frame whose metadata changed.
         if (!d_have_tagged || f.freq_hz != d_tag_freq || f.phase_state != d_tag_phase ||
             f.noise_source != d_tag_noise) {
-            const pmt::pmt_t v_freq = pmt::from_double(f.freq_hz);
             const pmt::pmt_t v_ps = pmt::from_long((long)f.phase_state);
             const pmt::pmt_t v_ns = pmt::from_bool(f.noise_source);
             for (size_t o = 0; o < output_items.size(); o++) {
                 const uint64_t abs = nitems_written((unsigned)o);
-                add_item_tag((unsigned)o, abs, d_key_rx_freq, v_freq, d_srcid);
+                // each output its own tuner's (they differ outside coherent mode)
+                add_item_tag((unsigned)o,
+                             abs,
+                             d_key_rx_freq,
+                             pmt::from_double(f.freq_hz[o]),
+                             d_srcid);
                 add_item_tag((unsigned)o, abs, d_key_phase_state, v_ps, d_srcid);
                 add_item_tag((unsigned)o, abs, d_key_noise_source, v_ns, d_srcid);
             }
@@ -322,6 +342,11 @@ void krakensdr_source_impl::push_frame(std::unique_ptr<frame_t> f)
             d_queue.pop_front();
         }
         d_queue.push_back(std::move(f));
+        if (dropped) { // the hole it leaves, and the one before it, are the next frame's
+            frame_t& next = *d_queue.front();
+            next.missing += dropped->missing + dropped->nsamples;
+            next.missing_unknown = next.missing_unknown || dropped->missing_unknown;
+        }
     }
     d_queue_cv.notify_one();
     if (dropped) {
@@ -356,6 +381,7 @@ void krakensdr_source_impl::reader_loop()
         }
         d_logger->info("data: connected to {}:{}", d_ip, d_data_port);
         was_connected = true;
+        d_conn_first = true;
         size_t bytes = 0; // reset parse buffer on each new connection
 
         while (d_running.load()) {
@@ -420,10 +446,11 @@ void krakensdr_source_impl::process_packet(const uint8_t* pkt,
                                            uint32_t nsamp,
                                            size_t header_size)
 {
-    // Low byte is the phase-state enum; high bits carry KerberosSDR support
-    // flags (bit 8 = kerberos mode, bit 9 = calibration stale) - mask them so
-    // phase_state comparisons (e.g. == 4 CONVERGED) keep working.
-    const uint32_t phase_state = read_be32(pkt + 12) & 0xFFu;
+    // Low byte is the phase-state enum; bits 8-15 carry flags (KerberosSDR,
+    // operating mode) and bits 16-31 the sets missing before this packet -
+    // mask them so phase_state comparisons (e.g. == 4 CONVERGED) keep working.
+    const uint32_t phase_word = read_be32(pkt + 12);
+    const uint32_t phase_state = phase_word & 0xFFu;
     const uint32_t noise_source = read_be32(pkt + 16);
     const uint32_t retuning = read_be32(pkt + 28);
     const float freq_hz = read_le_float(pkt + 32);     // channel 0 metadata
@@ -436,15 +463,40 @@ void krakensdr_source_impl::process_packet(const uint8_t* pkt,
 
     d_frames_rx++;
 
+    // Holes. A connection's first packet tells nothing about our stream (data
+    // protocol 1.4); after a reconnect the hole's length is unknown.
+    if (d_conn_first)
+        d_pend_unknown = d_pend_unknown || d_had_packet;
+    else
+        d_pend_missing += (uint64_t)(phase_word >> 16) * nsamp;
+    d_conn_first = false;
+    d_had_packet = true;
+
+    // 0x400 wideband scan, 0x800 independent, 0x2000 sweep (sent with 0x800)
+    const uint32_t mode_bits = phase_word & 0x2C00u;
+    if (mode_bits != d_mode_bits) {
+        d_mode_bits = mode_bits;
+        if (mode_bits)
+            d_logger->warn("heimdall is in {} mode: the outputs are separate tuners, not "
+                           "phase-coherent; rx_freq tags are per output",
+                           (mode_bits & 0x2000u)   ? "sweep"
+                           : (mode_bits & 0x800u) ? "independent"
+                                                  : "wideband scan");
+        else
+            d_logger->info("heimdall is in coherent mode");
+    }
+
     // coherent_only gating: drop calibration-noise and mid-retune frames.
     // State-5 cooldown frames are KEPT (continuous, uncalibrated antenna data).
     if (d_coherent_only && (noise_source != 0 || retuning != 0)) {
         d_frames_gated++;
+        d_pend_missing += nsamp;
         return;
     }
 
     if ((int)nch < d_num_channels) {
         d_frames_chdrop++;
+        d_pend_missing += nsamp;
         if (throttle_ok(d_t_chdrop)) {
             d_logger->error("packet has {} channels but block needs {} — dropping "
                             "({} drops total)",
@@ -458,7 +510,13 @@ void krakensdr_source_impl::process_packet(const uint8_t* pkt,
 
     std::unique_ptr<frame_t> f = acquire_frame();
     f->nsamples = nsamp;
-    f->freq_hz = (double)freq_hz;
+    f->freq_hz.resize(d_num_channels);
+    for (int c = 0; c < d_num_channels; c++)
+        f->freq_hz[c] = (double)read_le_float(pkt + HEADER_FIXED + (size_t)c * 8);
+    f->missing = d_pend_missing;
+    f->missing_unknown = d_pend_unknown;
+    d_pend_missing = 0;
+    d_pend_unknown = false;
     f->gain_db = gain_db;
     f->phase_state = phase_state;
     f->noise_source = (noise_source != 0);

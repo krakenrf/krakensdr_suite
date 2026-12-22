@@ -150,6 +150,12 @@ bool write_all(int fd, const uint8_t* p, size_t n) {
     return true;
 }
 
+// A sync call's result: true = the drive did not take the data. A file system
+// that doesn't know the call says nothing about the data.
+bool sync_failed(int rc) {
+    return rc != 0 && errno != ENOSYS && errno != EINVAL && errno != EOPNOTSUPP && errno != ESPIPE;
+}
+
 // whole file, atomically (tmp + rename)
 bool write_file(const std::string& path, const std::string& data) {
     const size_t sl = path.rfind('/');
@@ -311,6 +317,7 @@ struct IqSession {
     uint64_t written = 0, gaps = 0;
     std::vector<std::array<double, 4>> track;
     std::string error;
+    bool incomplete = false;         // the drive lost data it had accepted (krakensdr:complete stays false)
     // read by the status (any thread)
     std::atomic<uint64_t> a_taken{0}, a_written{0}, a_bytes{0}, a_queued{0}, a_peak{0};
     std::atomic<double> in_bps{0}, out_bps{0};
@@ -324,6 +331,11 @@ struct IqSession {
             reason = why;
         }
         qcv.notify_all();
+    }
+    // writer: a file's data did not reach the drive (or can't be told to have)
+    void data_lost(size_t k, const std::string& why) {
+        incomplete = true;
+        if (error.empty()) error = "saving antenna " + std::to_string(ants[k]) + "'s file to the drive failed: " + why;
     }
     bool stopping() {
         std::lock_guard<std::mutex> lk(qmu);
@@ -536,7 +548,7 @@ std::string collection_json(const IqSession& s, const std::vector<std::string>& 
     if (s.M < s.M_array) o << ",\"krakensdr:antennas\":[" << ants_list(s.ants, ",") << "],\"krakensdr:array_elements\":" << s.M_array;
     o
       << ",\"krakensdr:start\":\"" << sigmf::iso_utc(s.start_ms) << "\",\"krakensdr:seconds\":" << fmt(secs, 3)
-      << ",\"krakensdr:complete\":" << (final ? "true" : "false");
+      << ",\"krakensdr:complete\":" << (final && !s.incomplete ? "true" : "false");
     if (final) o << ",\"krakensdr:stop_reason\":\"" << json_escape(reason) << "\"";
     if (s.gaps) o << ",\"krakensdr:gap_samples\":" << s.gaps;
     o << ",\"krakensdr:array_commands\":[";
@@ -630,9 +642,11 @@ void writer_main(std::shared_ptr<IqSession> sp) {
                     for (int k = 0; k <= took; k++) {
                         const size_t kk = static_cast<size_t>(k);
                         if (::ftruncate(s.fd[kk], static_cast<off_t>(s.fbytes[kk])) != 0 ||
-                            ::lseek(s.fd[kk], static_cast<off_t>(s.fbytes[kk]), SEEK_SET) < 0)
+                            ::lseek(s.fd[kk], static_cast<off_t>(s.fbytes[kk]), SEEK_SET) < 0) {
+                            s.incomplete = true;
                             s.error += " (and antenna " + std::to_string(s.ants[kk]) +
                                        "'s file could not be cut back to the recorded length)";
+                        }
                     }
                     s.request_stop(s.error);
                     s.halt = true;
@@ -650,13 +664,27 @@ void writer_main(std::shared_ptr<IqSession> sp) {
                 s.fbytes[ki] += per;
                 // writeback of the new 8 MB, wait for the one before, drop it from the cache
                 if (s.fbytes[ki] - s.synced[ki] >= SYNC_STEP) {
-                    sync_file_range(s.fd[ki], static_cast<off_t>(s.synced[ki]), static_cast<off_t>(s.fbytes[ki] - s.synced[ki]),
-                                    SYNC_FILE_RANGE_WRITE);
+                    // Both results count: the wait reports a failed writeback once and
+                    // takes the error off the file - the fdatasync at the end would
+                    // then say all is well
+                    bool lost = sync_failed(sync_file_range(s.fd[ki], static_cast<off_t>(s.synced[ki]),
+                                                            static_cast<off_t>(s.fbytes[ki] - s.synced[ki]), SYNC_FILE_RANGE_WRITE));
+                    int why = errno;
                     if (s.synced[ki] > s.prev_synced[ki]) {
                         const off_t a = static_cast<off_t>(s.prev_synced[ki]), n = static_cast<off_t>(s.synced[ki] - s.prev_synced[ki]);
-                        sync_file_range(s.fd[ki], a, n,
-                                        SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER);
+                        if (sync_failed(sync_file_range(s.fd[ki], a, n,
+                                                        SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER)) &&
+                            !lost) {
+                            lost = true;
+                            why = errno;
+                        }
                         posix_fadvise(s.fd[ki], a, n, POSIX_FADV_DONTNEED);
+                    }
+                    if (lost) {
+                        // (the block stays: every file has it; the recording ends after it)
+                        s.data_lost(ki, strerror(why));
+                        s.request_stop(s.error);
+                        s.halt = true;
                     }
                     s.prev_synced[ki] = s.synced[ki];
                     s.synced[ki] = s.fbytes[ki];
@@ -743,11 +771,18 @@ void writer_main(std::shared_ptr<IqSession> sp) {
     const bool urgent = platform::stop_is_urgent();
     for (size_t k = 0; k < s.fd.size(); k++) {
         if (s.fd[k] < 0) continue;
-        if (!urgent) fdatasync(s.fd[k]);
+        // a write() the system accepted can still fail on its way to the drive:
+        // it shows here (a network / FUSE drive's: at the close)
+        if (!urgent) {
+            int rc;
+            while ((rc = fdatasync(s.fd[k])) != 0 && errno == EINTR) {}
+            if (sync_failed(rc)) s.data_lost(k, strerror(errno));
+        }
         posix_fadvise(s.fd[k], 0, 0, POSIX_FADV_DONTNEED);
-        ::close(s.fd[k]);
+        if (::close(s.fd[k]) != 0 && errno != EINTR) s.data_lost(k, strerror(errno));   // (EINTR: closed all the same)
         s.fd[k] = -1;
     }
+    if (s.incomplete && reason != s.error) reason += "; " + s.error;   // (into the metadata too)
     uint64_t bytes = 0;
     for (uint64_t b : s.fbytes) bytes += b;
     const double secs = static_cast<double>(s.written) / s.rate;
