@@ -35,6 +35,8 @@ the burst, the landing. Facts, table and map are refreshed at most every
 0.75 s per sonde - every frame of a sonde that sends one every 0.8 s or more
 (LMS6, DFM), about once a second for MRZ's repeats. Raw frames for the decoder data log (`TYPE SERIAL HEX`) only
 while the log asks for them.
+A sonde not heard for 24 h is forgotten (at most 500 are kept, the least
+recently heard goes first); "Sondes heard" goes on counting.
 
 Offline:
 

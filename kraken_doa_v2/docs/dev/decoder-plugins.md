@@ -106,11 +106,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   (`trunk_follow.cpp`, wired in `DecimatorManager::ensureDigital`), plus a
   RESET of its own after a VFO's reports went stale (`reset_all`,
   `stop_all`, a plugin restarted / rebuilt / crashed, Auto detect's lead
-  changed; only after at least one report). `reset_all` sends each plugin a
-  SYNC after its RESET and drops its trunk reports until the SYNC_DONE
-  (`Runner::trunk_fence`): without it, grants still in the pipe from before
-  the retune arrived after the RESET (seen in the offline test: ~1.5 s of
-  them). The offline test prints
+  changed; only after at least one report). Reports still in the pipe from
+  before a retune are dropped, as all output is (*Stale output* below). The
+  offline test prints
   `(system)` / `(channel)` / `(control)` / `(grant)` / `(grant end)` /
   `(call)` lines (a line equal to the last one printed for the same
   system / channel / grant / call - an unchanged state - is quiet; every
@@ -180,9 +178,10 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   per complex sample; the OOM killer fired when several ran on 5-20 GB
   captures). `talker_bearings` already re-read its spans from the file
   (fseeko, 64 k-sample chunks); array plugins read blocks (a WAV too now).
-  Still in memory: a pipe as `--file` (its raw bytes; one antenna of a
-  multichannel pipe as complex float - the length is printed before the
-  first block) and the result lists (spans, packets, events' dedup keys).
+  Pipes of raw samples are read as they come too, a multichannel one since
+  2026-12-23 (one antenna was gathered as complex float first: 1.15 GB a
+  minute at 2.4 MHz; `--start` works there now). Still in memory: a WAV from
+  a pipe (its raw bytes) and the result lists (spans, packets, events' dedup keys).
   Byte-identical to the whole-file host on 86 old / new runs (every format,
   `--offset`, `--uca`, `--audio`, `--plots`, `--verbose`, `--start` /
   `--seconds`, pipes, the error paths, the trunk scenes, 60 s of a real
@@ -207,6 +206,32 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   stderr tail (30 lines) is in the status JSON (`plugins[].log`) and the
   panel's "Plugin output". Stopping a decoder closes every plugin's stdin
   first, then reaps them (parallel exit - AUTO has 6)
+- Stale output (2026-12-23): a plugin up to ~1 s behind goes on reporting
+  about the old frequency after a retune. `reset_all` sends SYNC, RESET, SYNC;
+  `Engine::stale` drops, until the first SYNC_DONE (`Runner::out_fence`), what
+  fills the view (facts, table rows / details, plots, choices, voice state)
+  and, until the second (`reset_fence`), what was decoded (events, messages,
+  raw, valid, audio, map points, talkers, freq_error, tune, video, trunk
+  reports). In between comes what `reset()` itself sends: many plugins set
+  their facts there, so one SYNC after the RESET would lose them. Always
+  passed: `table_columns` / `table_keep` (most plugins send them once, and the
+  host keeps them over a retune), the private scope, `keep_stream`, option
+  states, removals. Until then only trunk reports were fenced: a decoder 0.5 s
+  behind logged ~10 messages, map points and raw frames under the new
+  frequency. A tune request is dropped too when blocks of another frequency
+  are already queued (`DigitalDecoder::fed_rf`). `reset_all` also resets the
+  resamplers and the mixers' phases (their filters held the old signal)
+- Switching the decoder (2026-12-23): `set_mode` empties the queue and bumps
+  `DigitalDecoder::selection()` in one step under `q_mu_`; a block pushed for
+  an earlier selection is refused, the worker takes a block together with the
+  mode it belongs to, and the old plugins' output after the switch is dropped
+  (`Engine::superseded`). Before, up to 1 s of samples of the previous
+  selection (and frequency) went to the new decoder
+- No input (squelch closed, a stalled receiver, the end of a burst): the
+  worker reads the plugins on - every 50 ms for 10 s after the last block,
+  then every 500 ms (`Engine::idle_poll`) - so the last results arrive and an
+  ended process is noticed; the restart waits for the next block (2026-12-23;
+  before, they stayed unread until samples came again)
 - No inherited fds: every child kraken_doa starts (plugins, `--info` runs,
   the Voice to Text helper, the AI bridge, curl downloads, the playback's
   generator; the tetra plugin's codec programs too) gets only its pipes /

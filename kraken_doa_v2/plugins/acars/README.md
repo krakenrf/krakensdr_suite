@@ -49,7 +49,9 @@ only with "Show all messages"; a retransmission once in 30 s. Facts: Blocks
 (down / up), Repaired blocks, Aircraft heard, Last aircraft, Ground
 station, Last label, Last text. Table: one row per aircraft (and ground
 station) - flight, last label, blocks, last text; details: the last block's
-direction / mode / block ID, its carrier offset, the last text. Raw frames
+direction / mode / block ID, its carrier offset, the last text. An aircraft not
+heard for 24 h is forgotten (at most 2000 are kept, the least recently heard
+goes first); "Aircraft heard" goes on counting. Raw frames
 (decoder data log): `ACARS DL 2 .G-ABCD NAK H1 4 ETX M03BAB0042...`.
 
 ## ID separation (DoA per aircraft)

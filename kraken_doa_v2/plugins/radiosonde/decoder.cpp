@@ -59,6 +59,10 @@ using sonde::Record;
 // DFM cycles of 4 frames = 0.896 s)
 constexpr double PUBLISH_S = 0.75;
 constexpr double MAP_TTL_S = 10800;          // landed sondes go on transmitting for hours
+// a sonde not heard for this long is forgotten; more than MAX_SONDES: the
+// least recently heard goes
+constexpr double FORGET_S = 86400;
+constexpr size_t MAX_SONDES = 500;
 const double LEVELS_HPA[] = {1000, 925, 850, 700, 500, 400, 300, 250, 200, 150, 100, 70, 50, 30, 20, 10, 7, 5, 3, 2, 1};
 constexpr int NLEVELS = sizeof LEVELS_HPA / sizeof LEVELS_HPA[0];
 const char* FIXED_KEYS[] = {"Sonde",       "Frame",       "Time",        "Position",       "Altitude",
@@ -141,6 +145,7 @@ public:
         for (auto& f : fam_) f->reset();
         idx_ = 0;
         sondes_.clear();
+        heard_ = 0;
     }
 
     void process(const kp::cf* x, size_t n) override {
@@ -174,6 +179,8 @@ private:
     int64_t idx_ = 0;
     bool dump_ = false;
     std::map<std::string, Sonde> sondes_;
+    uint64_t heard_ = 0;     // sondes heard (one forgotten since counts again)
+    double forget_t_ = 0;
 
     static std::string type_of(const Record& r) { return r.model.empty() ? r.family : r.model; }
 
@@ -191,12 +198,14 @@ private:
         if (!r.hex.empty() && host.raw_wanted()) host.raw(r.family + " " + r.serial + " " + r.hex);
 
         const std::string key = r.family + " " + r.serial;
+        forget_old(key, tin);
         const bool fresh = sondes_.find(key) == sondes_.end();
         Sonde& s = sondes_[key];
         derive_velocity(s, r, tin);
         if (fresh) {
             s.key = key;
             s.first = tin;
+            heard_++;
             host.event("🎈 New " + type_of(r) + " " + r.serial, 60.0);
         }
         merge(s, r, tin);
@@ -206,6 +215,23 @@ private:
             s.pub = tin;
             publish(s);
         }
+    }
+
+    // a long run stays bounded: makes room for the sonde key
+    void forget_old(const std::string& key, double tin) {
+        auto drop = [&](std::map<std::string, Sonde>::iterator it) {
+            host.table_remove(it->first);
+            host.map_remove(it->first);
+            return sondes_.erase(it);
+        };
+        if (tin - forget_t_ >= 60) {
+            forget_t_ = tin;
+            for (auto it = sondes_.begin(); it != sondes_.end();)
+                it = tin - it->second.last > FORGET_S ? drop(it) : std::next(it);
+        }
+        if (sondes_.size() < MAX_SONDES || sondes_.count(key)) return;
+        drop(std::min_element(sondes_.begin(), sondes_.end(),
+                              [](const auto& a, const auto& b) { return a.second.last < b.second.last; }));
     }
 
     // horizontal / vertical speed from the fixes up to 10 s back (types
@@ -401,7 +427,7 @@ private:
         for (const char* k : FIXED_KEYS)
             if (std::none_of(rw.begin(), rw.end(), [&](const auto& e) { return e.first == k; })) host.fact(k, "");
         for (const auto& [k, v] : rw) host.fact(k, v);
-        host.fact("Sondes heard", std::to_string(sondes_.size()));
+        host.fact("Sondes heard", std::to_string(heard_));
 
         // table row
         double sl, so;
