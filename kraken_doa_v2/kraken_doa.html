@@ -3805,7 +3805,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <span class="cv" id="est-sources-val" style="display:none"></span>
           </div>
           <div class="ctrl-row">
-            <label>Array offset<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">How far the array is turned on its mount, counter-clockwise from the front (ring: 0 = ANT0 in front). <b>Heading</b> (Station Information) is where the front points on the compass. Don't enter the same turn in both.</span></span></label>
+            <label>Array offset<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">How far the array is turned on its mount, clockwise from the front (ring: 0 = ANT0 in front). <b>Heading</b> (Station Information) is where the front points on the compass. Don't enter the same turn in both.</span></span></label>
             <input type="number" id="music-array-offset" min="-359" max="359" step="1" value="0" style="width:60px" oninput="arrRedrawAll()" onchange="updateArrayOffset(this.value)">
             <span class="u">°</span>
           </div>
@@ -12323,7 +12323,7 @@ function setCustomMode(val) {
 }
 
 function updateArrayOffset(val) {
-  // Rotation offset in degrees; negative is allowed (e.g. -90 == 270). Keep the
+  // Degrees clockwise; negative is allowed (e.g. -90 == 270). Keep the
   // sign the user enters and clamp to +/-359 (one full turn either way). The
   // server normalizes into [0,360) for the actual rotation.
   let deg = parseFloat(val);
@@ -12451,10 +12451,15 @@ function arrForward(c, x, y) {
   c.beginPath(); c.moveTo(x, y - 1); c.lineTo(x - 4, y + 5); c.lineTo(x + 4, y + 5); c.closePath(); c.fill();
   arrText(c, 'fwd', x + 8, y + 4.5, {size: 9, col: ARR_C.text, align: 'left'});
 }
-// The Array offset box (degrees, counter-clockwise; 0 while it holds no number)
-function arrOffsetDeg() {
+// The Array offset box: degrees clockwise (0 while it holds no number)
+function arrOffsetBox() {
   const el = $id('music-array-offset'), d = el ? parseFloat(el.value) : 0;
   return isFinite(d) ? Math.max(-359, Math.min(359, d)) : 0;
+}
+// the turn to draw: counter-clockwise like every angle here, the short way round (-180, 180]
+function arrOffsetDeg() {
+  const d = ((-arrOffsetBox() % 360) + 360) % 360;
+  return d > 180 ? d - 360 : d;
 }
 function arrOffsetLabel(d) { return d ? `, turned ${Math.abs(d)} degrees ${d > 0 ? 'counter-clockwise' : 'clockwise'} by the array offset` : ''; }
 // the turn: an arc of radius R from the front (screen angle a0, degrees
@@ -12469,7 +12474,7 @@ function arrTurn(c, x, y, R, a0, d) {
   c.beginPath(); c.arc(x, y, R, -a0 * Math.PI / 180, -(e - s * back) * Math.PI / 180, d > 0); c.stroke();
   c.beginPath(); c.moveTo(...pt(e, R)); c.lineTo(...pt(e - s * back, R + 3.5)); c.lineTo(...pt(e - s * back, R - 3.5)); c.closePath(); c.fill();
 }
-function arrOffsetText(c, w, h, d) { if (d) arrText(c, 'offset ' + d + '°', w - 9, h - 10, {size: 9.5, bold: true, col: ARR_C.hi, align: 'right'}); }
+function arrOffsetText(c, w, h, d) { if (d) arrText(c, 'offset ' + arrOffsetBox() + '°', w - 9, h - 10, {size: 9.5, bold: true, col: ARR_C.hi, align: 'right'}); }
 function arrRedrawAll() { for (const k of Object.keys(arrLast)) { try { arrLast[k](); } catch (e) {} } }
 (() => {   // the pixel density or the sidebar's zoom changed: draw them again, sharp
   let t = 0;

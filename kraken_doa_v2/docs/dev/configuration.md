@@ -126,3 +126,15 @@ The design and the wire contract shared with heimdall are in
   new connection; the colour survives a receiver restart and is in the
   first push; a saved `"bogus"` loads as `none` (replay and push).
 
+## Array offset (2026-12-22: clockwise)
+
+`ARRAY_OFFSET:<deg>` = how far the array is turned on its mount, degrees
+clockwise seen from above, like the heading: compass bearing = heading +
+offset - array-frame angle. The user's decision; until then a positive
+offset was counter-clockwise (every known saved value was 0, so nothing is
+converted: an older nonzero setting or recording now turns the other way).
+The original krakensdr_doa is clockwise too (`gen_scanning_vectors`: thetas
++ offset). The flip is in `MUSICProcessor::setArrayOffset` /
+`getArrayOffset` only: `array_offset_deg_`, `spectrum_offset_deg_` and the
+bearing spectrum's `offset_deg` stay the counter-clockwise value that is
+added to the angle.

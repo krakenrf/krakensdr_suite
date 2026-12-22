@@ -197,8 +197,10 @@ public:
     void setCustomOutputMode(ULAOutputMode mode);
     ULAOutputMode getCustomOutputMode() const;
 
-    // Array orientation offset (degrees). Added to the reported DoA so the
-    // pseudospectrum/peak align with the physical array mounting / true north.
+    // Array offset, degrees CLOCKWISE seen from above (like the heading, and the
+    // original krakensdr_doa): how far the array is turned on its mount, [0,360).
+    // The angles are counter-clockwise, so it is subtracted from the reported DoA
+    // (array_offset_deg_ / spectrum_offset_deg_ hold the negated, added value).
     void setArrayOffset(float degrees);
     float getArrayOffset() const;
 
@@ -368,7 +370,7 @@ private:
     ULAOutputMode activeOutputMode() const;
 
     // Array orientation offset in degrees (rotates the reported spectrum/peak)
-    float array_offset_deg_ = 0.0f;
+    float array_offset_deg_ = 0.0f;   // added to the reported angle (counter-clockwise)
     // Sub-grid part of the offset that the whole-bin spectrum rotation can't
     // represent (|x| <= resolution/2); added back to the interpolated peak.
     float offset_residual_deg_ = 0.0f;

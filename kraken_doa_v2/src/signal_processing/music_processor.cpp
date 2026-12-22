@@ -1454,17 +1454,17 @@ static bool keepHalfPlane(ULAOutputMode mode, float angle) {
 
 void MUSICProcessor::setArrayOffset(float degrees) {
     lock_guard<mutex> config_lock(config_mutex_);
-    // Normalize to [0, 360)
-    degrees = wrap_degrees(degrees);
+    // Clockwise in, added to counter-clockwise angles: negated, in [0, 360)
+    degrees = wrap_degrees(-degrees);
     if (abs(array_offset_deg_ - degrees) > 0.001f) {
         array_offset_deg_ = degrees;
-        cout << "MUSIC array offset angle set to " << degrees << " degrees" << endl;
+        cout << "MUSIC array offset angle set to " << wrap_degrees(-degrees) << " degrees clockwise" << endl;
     }
 }
 
 float MUSICProcessor::getArrayOffset() const {
     lock_guard<mutex> config_lock(config_mutex_);
-    return array_offset_deg_;
+    return wrap_degrees(-array_offset_deg_);
 }
 
 void MUSICProcessor::applyOutputTransforms() {

@@ -38,7 +38,7 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   -> the rdf sampler adds the station (static location, or GPS with a
   compass, standing still - `cal_state`; height from a 3D GPS fix, else 0)
   -> `array_cal::add()`: ECEF -> east / north / up = compass azimuth +
-  elevation; steering angle = heading - array offset - azimuth (rdf's
+  elevation; steering angle = heading + array offset (clockwise) - azimuth (rdf's
   compass = heading - displayed angle); dominant eigenvector + eigenvalue
   ratio of R. Gates: >= 5 km, <= 450 km, 2..60 deg elevation (below 2 deg:
   ground / horizon traffic - live at Auckland Airport five taxiing aircraft

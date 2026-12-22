@@ -787,8 +787,8 @@ cover it, and the page stays one file that works offline.
   with square patches, or the top view with forward marked.
 
 - Array offset (2026-12-22): `fwd` stays put and the array is drawn turned
-  by the box's value (`arrOffsetDeg()`, counter-clockwise like
-  `MUSICProcessor::applyOutputTransformsTo`), live while typing (`oninput`;
+  by the box's value, the short way round (the box is clockwise,
+  `arrOffsetDeg()` is the counter-clockwise turn to draw), live while typing (`oninput`;
   sent on `change`), with an arc from the front to the array's own 0 deg
   (`arrTurn`) and the value. Custom: 0 deg is +X, so forward is to the
   right. Patch panel (seen from behind): the value only.

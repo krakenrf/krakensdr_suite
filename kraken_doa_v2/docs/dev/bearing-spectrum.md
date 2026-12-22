@@ -338,7 +338,7 @@ CW burst +600 kHz 200 deg once a second (amp 15). Clients: scratch wsc.py
 - Bearings (probe.py): median / max error 0.29 / 3.7 deg (CW 30: its
   skirts), 0.02 / 0.13 (FM), 0.08 / 0.67 (band), 0.01 / 0.08 (CW 300), 0.05
   / 0.33 (weak CW 75), burst 0.06 / 1.6
-- VFO vs colour: worst 0.08 deg (UCA); with ARRAY_OFFSET:40 both +40
+- VFO vs colour: worst 0.08 deg (UCA); with ARRAY_OFFSET:40 both +40 (since 2026-12-22 the offset is clockwise: -40)
 - Topologies: ULA (spacing 300 mm, signals at 30 / 300 / 70 / 345 / 135):
   FORWARD - worst 0.25 deg from MUSIC; BOTH - the colours give the front
   answer (135 shows as its mirror 45, as MUSIC FORWARD would), MUSIC on BOTH
