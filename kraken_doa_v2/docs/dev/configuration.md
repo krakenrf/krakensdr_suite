@@ -139,6 +139,10 @@ The original krakensdr_doa is clockwise too (`gen_scanning_vectors`: thetas
 bearing spectrum's `offset_deg` stay the counter-clockwise value that is
 added to the angle.
 
+The ADS-B array calibration's steering angle is therefore heading + array
+offset - azimuth (`rdf_mapper.cpp`; array-calibration.md still has the old
+minus sign).
+
 ## Linear array order (2026-12-22: ANT0 on the left)
 
 Seen from above with forward (0 deg, broadside) up, ANT0 is leftmost and the
