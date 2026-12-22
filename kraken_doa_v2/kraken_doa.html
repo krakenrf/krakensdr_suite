@@ -45021,11 +45021,20 @@ function bhTkOwner(id, mhz) {
   const e = bhTkEntry(id);
   return e && e.vfo >= 0 && Math.abs(e.mhz - mhz) <= 0.000001 && here(e.vfo) ? e.vfo : null;
 }
+// the VFO on the frequency filter's frequency now (the selected lane's where it is on it), or null: none, no filter
+function bhFltVfo() {
+  if (!bhUi.flt || !bhTkOn()) return null;
+  const T = bhUi.tk, o = bhTkOwner(T.id, T.mhz), v = bhVfoDec();
+  if (o === null || o === v || typeof v !== 'number') return o;
+  const s = bhVfoStatus(v), m = bhVfoMhzNow(v);
+  return s && s.track === T.id && m !== null && Math.abs(m - T.mhz) <= 0.0100001 ? v : o;
+}
 // the subject's history: a VFO's from the status, an earlier frequency's from the list ({track, mhz, first, last})
+// - one a VFO is on: its last from the status (the list's stands while it is recorded: tk_refresh_locked)
 function bhSubjStatus(v) {
   if (!bhIsTk(v)) return v === null ? null : bhVfoStatus(v);
-  const e = bhTkEntry(bhTkId(v));
-  return e ? {track: e.track, mhz: e.mhz, first: e.first, last: e.last} : null;
+  const e = bhTkEntry(bhTkId(v)), o = e ? bhTkOwner(e.track, e.mhz) : null, s = o !== null ? bhVfoStatus(o) : null;
+  return e ? {track: e.track, mhz: e.mhz, first: e.first, last: s && s.track === e.track ? Math.max(e.last, +s.last || 0) : e.last} : null;
 }
 // the subject's name: D3, or the earlier frequency's 433.0500 MHz (the remembered frequency while the list is
 // not known)
@@ -46230,6 +46239,17 @@ function bhLnFreqs() {
     if (!f) { f = {track: b.track, mhz: b.mhz, s: 0, on: new Set()}; by.set(b.track, f); }
     f.s += e - a; f.on.add(l.name.split(' ')[0]);
   }
+  // (a VFO's frequency now, in a view that holds the present: listed from its first second - the lanes' answer, asked
+  // once a minute, may not have it yet: a new recording, a retune)
+  const now = bhNow(), [sa, sb] = bhScope();
+  if (t1 >= now - 2 && sb >= now) for (const l of L) {
+    if (!l.now || !(l.track > 0) || l.mhz === null) continue;
+    let f = by.get(l.track);
+    if (f && f.on.has(l.name)) continue;
+    if (!f) { f = {track: l.track, mhz: l.mhz, s: 0, on: new Set()}; by.set(l.track, f); }
+    const s = bhVfoStatus(l.vfo), a = Math.max(t0, sa, bhLn.ans ? bhLn.ans.t1 : 0, s && +s.first > 0 ? +s.first : 0);
+    f.s += Math.max(1, now - (a < now ? a : now)); f.on.add(l.name);
+  }
   bhLnFrqK = key;
   bhLnFrqV = [...by.values()].sort((a, b) => a.mhz - b.mhz);
   bhLnFrqV.merged = {k: mk, n: mn};
@@ -46505,7 +46525,8 @@ function bhScopeSubj(why) {
     out.push(`${nm}: not in this recording.`);
   }
   if (bhUi.tk) {
-    const e = bhTkEntry(bhUi.tk.id), f = e ? e.first : 0, l = e ? e.last : bhUi.tk.last;
+    // (a frequency a VFO is on: recorded to the present - a new recording holds it)
+    const e = bhTkEntry(bhUi.tk.id), f = e ? e.first : 0, l = bhTkOwner(bhUi.tk.id, bhUi.tk.mhz) !== null ? Infinity : e ? e.last : bhUi.tk.last;
     if (off(f, l)) {
       const m = (+bhUi.tk.mhz).toFixed(4) + ' MHz', flt = bhUi.flt;
       bhUi.tk = null; bhUi.flt = false;
@@ -47064,11 +47085,12 @@ function bhRpCancel() {
 function bhSync() {
   if (!bhReady) return;
   const want = bhShown() && opMode === 'coherent' ? bhVfo() : null;
-  // (an earlier frequency: nothing live - no VFO on it; nothing while a remembered pick waits: bhTkPending; nothing
+  // (an earlier frequency: nothing live - no VFO on it; the filter's: the VFO's on it, if any; nothing while a remembered pick waits: bhTkPending; nothing
   // while the IDs list stands in the live plot's place - a page that does not show it does not fetch it: the Live
   // tab subscribes again and the receiver sends its ring first (LIVE_ROWS a VFO): the waterfall is whole at once)
   // (a closed decimator's lane: no VFO, nothing live)
-  const key = want === null || bhIsTk(want) || !bhVfoIds().includes(want) || bhTkPending() ? -1 : want;
+  const own = bhIsTk(want) ? bhFltVfo() : want;
+  const key = own === null || !bhVfoIds().includes(own) || bhTkPending() ? -1 : own;
   if (bhLiveSub !== key) {
     bhLiveSub = key;
     send('BRG_HIST_LIVE:' + key);
@@ -47579,7 +47601,7 @@ function bhActEpochCheck() {
 }
 // the subject recorded now: following the present can show more of it (a VFO; an ID on a VFO; an ID on every
 // frequency) - "next" past its newest stretch then ends at Now
-function bhNavRecNow() { const v = bhVfo(); return bhXOn() || (v !== null && !bhIsTk(v) && bhVfoIds().includes(v)); }
+function bhNavRecNow() { const v = bhVfo(); return bhXOn() || (bhIsTk(v) ? bhFltVfo() !== null : v !== null && bhVfoIds().includes(v)); }
 // What "heard" is for the subject shown (the receiver's rule, bearing-history.md "An ID on every frequency, jumping to
 // activity"): an ID - a second with a point of it; a VFO / an earlier frequency - a watched second with a MUSIC frame,
 // i.e. its squelch open; with the squelch off every watched second, so the jumps then find when it was recorded at all
@@ -48675,7 +48697,7 @@ function bhSilLiveRuns() {
   const v = bhLiveSub, gs = bhSil.ans ? bhSil.ans.gs : null, sg = bhSilLiveSig();
   if (bhSil.lr && bhSil.lr.sg === sg && bhSil.lr.gs === gs && bhSil.lr.j === bhUi.silg) return bhSil.lr.r;   // (j: joined at that gap)
   let r = [];
-  if (typeof v === 'number' && v >= 0 && bhRowsVfo === v && bhStatus && bhStatus.on && (gs === String(v) || gs === 'L' + v)) {
+  if (typeof v === 'number' && v >= 0 && bhRowsVfo === v && bhStatus && bhStatus.on && (gs === String(v) || gs === 'L' + v || (bhUi.tk && gs === 'T' + bhUi.tk.id && bhFltVfo() === v))) {
     let a = -1, b = -1;
     for (const x of bhRows) {
       if (x.flags0 & 32) continue;
@@ -49903,7 +49925,7 @@ function bhDrawHist() {
     const over = P && !bhIdIsH(gs) ? ` <span class="w" title="Zoom in to ${bhSpanName(bhIdSpanMax())} or less for ${escapeHtml(pn)}'s own history">${escapeHtml(pn)}: zoom in</span>` : '';
     bhCap(`<span class="t">History · ${idw}${xc ? 'every frequency' : escapeHtml(bhSubjName(vfo))} ${H ? '· ' + bhHistWords(H) : ''} · ${bhTime(c0, span < 3600, span >= 86400)} – ${bhLive() && c1 >= t1 ? 'now' : bhTime(c1, span < 3600, span >= 86400)}` +
           (H && H.src_s === 60 ? ' · per minute' : '') + '</span>' +
-          (bhIsTk(vfo) ? ' <span class="w" title="No VFO on this frequency: tune one to it to record again">not recorded now</span>' : '') + over,
+          (bhIsTk(vfo) && bhFltVfo() === null ? ' <span class="w" title="No VFO on this frequency: tune one to it to record again">not recorded now</span>' : '') + over,
           false, bhIdIsH(gs) ? BH_CAP_TIP_ID : null);
   }
   // the plot's own drawing: in its turned frame (bhGeom)
@@ -50538,7 +50560,7 @@ let bhRowsCov = Infinity;   // (the receiver's s from which bhRows has every fra
 function bhLtGet(H) {
   const v = bhLiveSub, gs = H ? H.vfo : null, now = bhNow();
   if (!H || !(H.rows > 0) || !Number.isFinite(H.askR) || H.src_s !== 1 || bhRpView() || !bhStatus || !bhStatus.on) return null;
-  if (!(typeof v === 'number' && v >= 0 && bhRowsVfo === v && (gs === v || (bhIsLn(gs) && +gs.slice(1) === v)))) return null;
+  if (!(typeof v === 'number' && v >= 0 && bhRowsVfo === v && (gs === v || (bhIsLn(gs) && +gs.slice(1) === v) || (bhIsTk(gs) && bhUi.tk && gs === 'T' + bhUi.tk.id && bhFltVfo() === v)))) return null;
   if (H.frame !== (BH_FRAME_CODE[bhLiveFrame()] || 0)) return null;
   const bin = (H.t1 - H.t0) / H.rows;
   if (!(bin > 0 && bin < 60)) return null;
@@ -50624,7 +50646,7 @@ const BH_LIVE_COL = '#7ab8f7';
 const BH_TK_CAP_TIP = 'No VFO on this frequency: ' +
                       'tune one to it to record it again';
 function bhLiveLine() {
-  const sv = bhVfo(), tk = opMode === 'coherent' && bhIsTk(sv), last = bhRows.length ? bhRows[bhRows.length - 1] : null, lf = bhLiveFrame();
+  const sv = bhVfo(), tk = opMode === 'coherent' && bhIsTk(sv) && bhFltVfo() === null, last = bhRows.length ? bhRows[bhRows.length - 1] : null, lf = bhLiveFrame();
   const pt = bhClk.live ? 'Live' : 'Past · ' + bhTime(bhClk.t, true, !bhSameDay(bhClk.t, bhNow()));
   if (tk) return `<div class="bh-reg"><b>${pt}</b></div>${escapeHtml(bhSubjName(sv))} · <span class="w" title="${escapeHtml(BH_TK_CAP_TIP)}">not recorded now</span>`;
   if (last && !bhClkPastShown()) {
@@ -50758,8 +50780,9 @@ function bhRenderSide() {
     if (!bhStatus.on) lines.push('<span class="w" title="Switch it on at the top of this window">Recording is off</span>');
     // (the recording shown - bhScope: its part - from its start, to its end)
     const [sa, sb] = bhScope(), sf = x => Math.max(+x, sa), sl = x => Math.min(+x, sb);
-    if (vs && bhIsTk(v)) lines.push(`${(+vs.mhz).toFixed(4)} MHz: ${bhTime(sf(vs.first), false, true)} – ${bhTime(sl(vs.last), false, !bhSameDay(sf(vs.first), sl(vs.last)))} · <span class="w" title="No VFO on this frequency">not recorded now</span>`);
-    else if (vs) lines.push(`D${v} ${(+vs.mhz).toFixed(4)} MHz since ${bhTime(sf(vs.first), false, true)}`);
+    const own = bhIsTk(v) ? bhFltVfo() : v;
+    if (vs && own === null) lines.push(`${(+vs.mhz).toFixed(4)} MHz: ${bhTime(sf(vs.first), false, true)} – ${bhTime(sl(vs.last), false, !bhSameDay(sf(vs.first), sl(vs.last)))} · <span class="w" title="No VFO on this frequency">not recorded now</span>`);
+    else if (vs) lines.push(`D${own} ${(+vs.mhz).toFixed(4)} MHz since ${bhTime(sf(vs.first), false, true)}`);
     else if (bhStatus.oldest) lines.push(`Recorded since ${bhTime(sf(bhStatus.oldest), false, true)}`);
     if (bhStatus.sandbox) lines.push('<span class="w" title="A playback is running: bearings shown, not stored">Playback: not stored</span>');
     if (bhStatus.err) lines.push(`<span class="w">${digEsc(bhStatus.err)}</span>`);
@@ -53844,7 +53867,7 @@ function bhLtIdSample() {
 function bhLtIdFor(e, T) {
   const S = bhIdSubj(), v = bhLiveSub;
   if (!T || !Number.isFinite(T.askR) || !bhLtId || bhLtId.v !== v || !S || !(v >= 0) || bhModeNow() !== 'live') return [];
-  if (bhIsLn(S.v) ? +S.v.slice(1) !== v : bhVfo() !== v) return [];
+  if (bhIsLn(S.v) ? +S.v.slice(1) !== v : bhVfo() !== v && bhFltVfo() !== v) return [];
   const a = bhLtId.ticks.get(e.id + '|' + (e.plugin || ''));
   return a ? a.filter(s => s > T.askR - BH_LT_ID_LAG) : [];
 }

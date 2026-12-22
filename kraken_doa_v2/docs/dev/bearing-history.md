@@ -5988,6 +5988,11 @@ in sight. The phone (max-width 768 px) shows the selected lane only; its button 
   ("462.5000 MHz x", a press removes it; pressing the same frequency again too). The lane selection stays under the
   filter; previous / next heard select the lane the run found is on (`bhLnFollowRun`; asked again with the lanes of
   the new view when the run is not in the lanes yet). "Not recorded now" is said only when no VFO records it.
+  A frequency a VFO is on now (2026-12-22): listed under "Frequencies" at once in a view that holds the present (the
+  lanes' answer comes once a minute: after New or a retune it had none, the button hidden); under its filter the
+  page stays subscribed to that VFO's live frames (`bhFltVfo`: the selected lane's where it is on it) - the live tail,
+  the readout, no "not recorded now"; a New recording keeps the filter (the track list's `last` stands while a VFO
+  records it, so it read as "not in this recording"). Tuned away: no live frames, "not recorded now", the filter stays.
 - Without the receiver's lanes (804a3c4a, or until `lanes: 1` is seen): lanes from the status' VFOs (the subject
   `<vfo>`; one block: the current frequency's recording, first .. now) plus the "Earlier" lane from
   `BRG_HIST_TRACKS` (tracks no VFO is on); every stage-1 behaviour as before.
