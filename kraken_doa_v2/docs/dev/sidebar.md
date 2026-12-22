@@ -786,6 +786,16 @@ cover it, and the page stays one file that works offline.
   for raised / lowered elements. Patch / 3D: the panel "SEEN FROM BEHIND"
   with square patches, or the top view with forward marked.
 
+- Array offset (2026-12-22): `fwd` stays put and the array is drawn turned
+  by the box's value (`arrOffsetDeg()`, counter-clockwise like
+  `MUSICProcessor::applyOutputTransformsTo`), live while typing (`oninput`;
+  sent on `change`), with an arc from the front to the array's own 0 deg
+  (`arrTurn`) and the value. Custom: 0 deg is +X, so forward is to the
+  right. Patch panel (seen from behind): the value only.
+- ULA: CH0 is on the RIGHT with forward up - its phase is x * sin(angle),
+  so higher channels are towards 90 deg (left). Until 2026-12-22 the row was
+  drawn CH0 left, without a forward arrow (i.e. seen with forward down).
+
 Tests (scratch `test_arr.py`, headless Chromium, 35 checks): a spy on
 `arrText` / `arrAntenna` for what is drawn and where (1-8 antennas: every
 name inside the picture, the dimension's value on no antenna, CH0 on top

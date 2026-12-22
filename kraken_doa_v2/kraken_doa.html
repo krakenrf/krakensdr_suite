@@ -3806,7 +3806,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           </div>
           <div class="ctrl-row">
             <label>Array offset<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">How far the array is turned on its mount, counter-clockwise from the front (ring: 0 = ANT0 in front). <b>Heading</b> (Station Information) is where the front points on the compass. Don't enter the same turn in both.</span></span></label>
-            <input type="number" id="music-array-offset" min="-359" max="359" step="1" value="0" style="width:60px" onchange="updateArrayOffset(this.value)">
+            <input type="number" id="music-array-offset" min="-359" max="359" step="1" value="0" style="width:60px" oninput="arrRedrawAll()" onchange="updateArrayOffset(this.value)">
             <span class="u">°</span>
           </div>
         </div>
@@ -11862,16 +11862,29 @@ function drawCustomDiagram() {
     const dist=Math.sqrt(customPositions[i].x**2+customPositions[i].y**2);
     maxDist=Math.max(maxDist,dist);
   }
-  const scale=maxDist>0?66/maxDist:1;
-  arrCanvas(container, W, H, `Custom array seen from above: ${n} antenna${n === 1 ? '' : 's'} at the X / Y positions below`, c => {
+  // 0 deg (forward) is +X, to the right; the offset turns the positions with their axes
+  const off = arrOffsetDeg(), t = off * Math.PI / 180, ct = Math.cos(t), st = Math.sin(t), side = st >= 0 ? 1 : -1;
+  const scale=maxDist>0?(off?56:66)/maxDist:1;   // (turned: room for the arc)
+  arrCanvas(container, W, H, `Custom array seen from above: ${n} antenna${n === 1 ? '' : 's'} at the X / Y positions below${arrOffsetLabel(off)}`, c => {
     // the X / Y axes through the origin
     c.strokeStyle = ARR_C.edge; c.lineWidth = 1;
-    c.beginPath(); c.moveTo(8, cy); c.lineTo(W - 8, cy); c.moveTo(cx, 22); c.lineTo(cx, H - 8); c.stroke();
-    arrText(c, 'X', W - 13, cy - 8, {size: 10, col: ARR_C.cap});
-    arrText(c, 'Y', cx + 9, 28, {size: 10, col: ARR_C.cap});
+    if (off) {
+      c.beginPath(); c.moveTo(cx - 78 * ct, cy + 78 * st); c.lineTo(cx + 78 * ct, cy - 78 * st);
+      c.moveTo(cx + 78 * st, cy + 78 * ct); c.lineTo(cx - 78 * st, cy - 78 * ct); c.stroke();
+      arrText(c, 'X', cx + 73 * ct + 9 * st, cy - 73 * st + 9 * ct, {size: 10, col: ARR_C.cap});
+      arrText(c, 'Y', cx - 76 * st + 9 * ct, cy - 76 * ct - 9 * st, {size: 10, col: ARR_C.cap});
+      arrTurn(c, cx, cy, 84, 0, off);
+      c.fillStyle = ARR_C.text; c.beginPath(); c.moveTo(W - 8, cy); c.lineTo(W - 15, cy - 4); c.lineTo(W - 15, cy + 4); c.closePath(); c.fill();
+      arrText(c, 'fwd', W - 6, cy + side * 11, {size: 9, col: ARR_C.text, align: 'right'});
+    } else {
+      c.beginPath(); c.moveTo(8, cy); c.lineTo(W - 8, cy); c.moveTo(cx, 22); c.lineTo(cx, H - 8); c.stroke();
+      arrText(c, 'X', W - 13, cy - 8, {size: 10, col: ARR_C.cap});
+      arrText(c, 'Y', cx + 9, 28, {size: 10, col: ARR_C.cap});
+    }
     for(let i=0;i<n;i++){
-      const x=cx+customPositions[i].x*scale;
-      const y=cy-customPositions[i].y*scale;  // screen y is down
+      const px=customPositions[i].x*scale, py=customPositions[i].y*scale;
+      const x=cx+px*ct-py*st;
+      const y=cy-(px*st+py*ct);  // screen y is down
       const z=customPositions[i].z, r=10;
       // raised / lowered: a dashed ring in the legend's colour
       if(Math.abs(z)>0.01){
@@ -11882,6 +11895,7 @@ function drawCustomDiagram() {
       arrText(c, String(i), x + r + 7, y - r - 1, {size: 10, bold: true, col: ARR_C.ac});
     }
     arrCaption(c, 'TOP VIEW', 9, 13);
+    arrOffsetText(c, W, H, off);
     if(is3DArray){
       arrText(c, '+Z', 9, H - 10, {size: 9, bold: true, col: ARR_C.up, align: 'left'});
       arrText(c, '-Z', 29, H - 10, {size: 9, bold: true, col: ARR_C.down, align: 'left'});
@@ -12092,8 +12106,10 @@ function drawLayoutDiagram() {
   const us = ps.map(u), vs = ps.map(v);
   const cu = (Math.max(...us) + Math.min(...us)) / 2, cv = (Math.max(...vs) + Math.min(...vs)) / 2;
   const ext = Math.max(...us.map(a => Math.abs(a - cu)), ...vs.map(a => Math.abs(a - cv)), 1e-6);
-  const k = 62 / ext, r = 10.5;
-  arrCanvas(box, W, H, patch ? `Patch panel seen from behind: ${n} patches` : `3D array seen from above: ${n} antennas, forward up`, c => {
+  // the offset turns the top view; from behind a turn can't be drawn (the value only)
+  const off = arrOffsetDeg(), t = patch ? 0 : off * Math.PI / 180, ct = Math.cos(t), st = Math.sin(t);
+  const k = (off && !patch ? 54 : 62) / ext, r = 10.5;   // (turned: room for the arc)
+  arrCanvas(box, W, H, patch ? `Patch panel seen from behind: ${n} patches${arrOffsetLabel(off)}` : `3D array seen from above: ${n} antennas, forward up${arrOffsetLabel(off)}`, c => {
     if (patch) {   // the panel the patches are on
       arrPlate(c, () => arrRound(c, cx - ext * k - 19, cy - ext * k - 19, 2 * ext * k + 38, 2 * ext * k + 38, 5));
       const pg = c.createLinearGradient(0, cy - ext * k - 19, 0, cy + ext * k + 19);
@@ -12101,15 +12117,17 @@ function drawLayoutDiagram() {
       c.fillStyle = pg; c.fill();
       c.strokeStyle = ARR_C.patch; c.lineWidth = 1; c.stroke();
     }
+    if (!patch) arrTurn(c, cx, cy, 82, 90, off);
     ps.forEach((p, i) => {
-      const x = cx + (u(p) - cu) * k, y = cy - (v(p) - cv) * k, col = !patch && p.z > 0.01 ? ARR_C.up : ARR_C.ac;
+      const pu = (u(p) - cu) * k, pv = (v(p) - cv) * k, x = cx + pu * ct - pv * st, y = cy - (pu * st + pv * ct), col = !patch && p.z > 0.01 ? ARR_C.up : ARR_C.ac;
       arrAntenna(c, x, y, r, {square: patch, col});
       if (patch) arrText(c, String(i), x, y + 0.5, {size: 10, bold: true, col: ARR_C.acHi});
       else arrText(c, String(i), x + r + 7, y - r - 1, {size: 10, bold: true, col});
     });
     arrCaption(c, patch ? 'SEEN FROM BEHIND' : 'TOP VIEW', 9, 13);
     if (patch) arrText(c, '↑ up', W - 9, 13, {size: 9, col: ARR_C.text, align: 'right'});
-    else arrForward(c, W - 34, 7);
+    else arrForward(c, off ? cx : W - 34, 7);
+    arrOffsetText(c, W, H + (patch ? 3 : 0), off);
   });
 }
 
@@ -12312,6 +12330,7 @@ function updateArrayOffset(val) {
   if (!isFinite(deg)) deg = 0;
   deg = Math.max(-359, Math.min(359, Math.round(deg)));
   $id('music-array-offset').value = deg;
+  arrRedrawAll();   // the diagrams show the array turned
   send('ARRAY_OFFSET:' + deg.toFixed(1));
 }
 
@@ -12432,6 +12451,25 @@ function arrForward(c, x, y) {
   c.beginPath(); c.moveTo(x, y - 1); c.lineTo(x - 4, y + 5); c.lineTo(x + 4, y + 5); c.closePath(); c.fill();
   arrText(c, 'fwd', x + 8, y + 4.5, {size: 9, col: ARR_C.text, align: 'left'});
 }
+// The Array offset box (degrees, counter-clockwise; 0 while it holds no number)
+function arrOffsetDeg() {
+  const el = $id('music-array-offset'), d = el ? parseFloat(el.value) : 0;
+  return isFinite(d) ? Math.max(-359, Math.min(359, d)) : 0;
+}
+function arrOffsetLabel(d) { return d ? `, turned ${Math.abs(d)} degrees ${d > 0 ? 'counter-clockwise' : 'clockwise'} by the array offset` : ''; }
+// the turn: an arc of radius R from the front (screen angle a0, degrees
+// counter-clockwise from the right) to where the array's own 0 deg points
+function arrTurn(c, x, y, R, a0, d) {
+  if (!d) return;
+  const pt = (deg, q) => [x + q * Math.cos(deg * Math.PI / 180), y - q * Math.sin(deg * Math.PI / 180)];
+  c.strokeStyle = ARR_C.hi; c.fillStyle = ARR_C.hi; c.lineWidth = 1.6; c.lineCap = 'butt';
+  c.beginPath(); c.moveTo(...pt(a0, R - 4)); c.lineTo(...pt(a0, R + 4)); c.stroke();
+  const len = Math.abs(d) * Math.PI / 180 * R, hd = Math.min(7, len), s = Math.sign(d);
+  const back = hd / R * 180 / Math.PI, e = a0 + d;   // the arrowhead's length, as an angle
+  c.beginPath(); c.arc(x, y, R, -a0 * Math.PI / 180, -(e - s * back) * Math.PI / 180, d > 0); c.stroke();
+  c.beginPath(); c.moveTo(...pt(e, R)); c.lineTo(...pt(e - s * back, R + 3.5)); c.lineTo(...pt(e - s * back, R - 3.5)); c.closePath(); c.fill();
+}
+function arrOffsetText(c, w, h, d) { if (d) arrText(c, 'offset ' + d + '°', w - 9, h - 10, {size: 9.5, bold: true, col: ARR_C.hi, align: 'right'}); }
 function arrRedrawAll() { for (const k of Object.keys(arrLast)) { try { arrLast[k](); } catch (e) {} } }
 (() => {   // the pixel density or the sidebar's zoom changed: draw them again, sharp
   let t = 0;
@@ -12454,9 +12492,11 @@ function drawUCADiagram(containerId, radiusOverride) {
   const radiusValue = radiusOverride !== undefined ? radiusOverride : ($id('arr') ? $id('arr').value : '50');
   const W = 240, H = 198, cx = W / 2, cy = 112, R = 50, r = n > 6 ? 9.5 : 11;
   // CH0 at the top (forward), then clockwise - the MUSIC processor's order
-  // (elem_angle = dir * 2*PI/M * elem); screen y is down
-  const pos = i => { const a = (90 + UCA_ANGLE_SIGN * i * 360 / n) * Math.PI / 180; return [cx + R * Math.cos(a), cy - R * Math.sin(a), a]; };
-  arrCanvas(container, W, H, `Circular array seen from above: ${n} antenna${n === 1 ? '' : 's'}, CH0 forward, clockwise, radius ${radiusValue} mm`, c => {
+  // (elem_angle = dir * 2*PI/M * elem); all turned by the array offset;
+  // screen y is down
+  const off = arrOffsetDeg();
+  const pos = i => { const a = (90 + off + UCA_ANGLE_SIGN * i * 360 / n) * Math.PI / 180; return [cx + R * Math.cos(a), cy - R * Math.sin(a), a]; };
+  arrCanvas(container, W, H, `Circular array seen from above: ${n} antenna${n === 1 ? '' : 's'}, CH0 forward, clockwise, radius ${radiusValue} mm${arrOffsetLabel(off)}`, c => {
     // the round plate the array stands on
     arrPlate(c, () => { c.beginPath(); c.arc(cx, cy, R + r + 7, 0, 2 * Math.PI); });
     const pg = c.createRadialGradient(cx - 20, cy - 26, 4, cx, cy, R + r + 7);
@@ -12468,19 +12508,21 @@ function drawUCADiagram(containerId, radiusOverride) {
     c.beginPath(); c.arc(cx, cy, R, 0, 2 * Math.PI); c.stroke();
     c.setLineDash([]);
     c.beginPath(); c.moveTo(cx - 4, cy); c.lineTo(cx + 4, cy); c.moveTo(cx, cy - 4); c.lineTo(cx, cy + 4); c.stroke();
+    arrTurn(c, cx, cy, R + r + 5, 90, off);   // (inside the plate's edge)
     // the radius: from the centre to CH1 (one step clockwise from CH0)
     const [x1, y1, a1] = pos(n > 1 ? 1 : 0);
     arrDim(c, cx, cy, x1 - (r + 2) * Math.cos(a1), y1 + (r + 2) * Math.sin(a1), false);
     for (let i = 0; i < n; i++) {
       const [x, y, a] = pos(i);
       arrAntenna(c, x, y, r);
-      arrText(c, 'CH' + i, cx + (R + r + 17) * Math.cos(a), cy - (R + r + 16) * Math.sin(a), {size: 10, bold: true, col: ARR_C.ac});
+      arrText(c, 'CH' + i, cx + (R + r + (off ? 21 : 17)) * Math.cos(a), cy - (R + r + 16) * Math.sin(a), {size: 10, bold: true, col: ARR_C.ac});
     }
     // its value: under the centre - above it when the line itself goes down
     // (2 or 3 antennas) -, where no antenna or label can be
     arrText(c, radiusValue + ' mm', cx, cy + (Math.sin(a1) < -0.3 ? -17 : 17), {size: 10.5, bold: true, col: ARR_C.hi, pill: true});
     arrCaption(c, 'TOP VIEW', 9, 13);
     arrForward(c, cx, 7);
+    arrOffsetText(c, W, H, off);
   });
 }
 
@@ -12491,32 +12533,44 @@ function drawULADiagram() {
   // Get current spacing value from input
   const spacingValue = $id('els') ? $id('els').value : '30';
   const n = activeNumElements;
-  const W = 240, H = 104, y = 48;
-  const sp = n > 1 ? Math.min(42, (W - 44) / (n - 1)) : 0, r = Math.min(11, Math.max(7, sp / 2 - 3.5) || 11);
-  const x0 = (W - (n - 1) * sp) / 2;
-  arrCanvas(container, W, H, `Linear array seen from above: ${n} antenna${n === 1 ? '' : 's'} in a row, ${spacingValue} mm apart`, c => {
+  // Forward up puts CH0 on the RIGHT: the MUSIC processor's phase is
+  // x * sin(angle), so the higher channels are towards 90 deg (left)
+  const off = arrOffsetDeg(), t = off * Math.PI / 180, turned = off !== 0;
+  const W = 240, H = turned ? 198 : 104, cx = W / 2, cy = turned ? 106 : 48;
+  const sp = n > 1 ? Math.min(42, (turned ? 128 : W - 44) / (n - 1)) : 0, r = Math.min(11, Math.max(7, sp / 2 - 3.5) || 11);
+  const ex = -Math.cos(t), ey = Math.sin(t), bx = Math.sin(t), by = Math.cos(t);   // along the row from CH0; to its back
+  const at = (i, q) => { const k = (i - (n - 1) / 2) * sp; return [cx + ex * k + bx * q, cy + ey * k + by * q]; };
+  arrCanvas(container, W, H, `Linear array seen from above, forward up: ${n} antenna${n === 1 ? '' : 's'} in a row, CH0 on the right, ${spacingValue} mm apart${arrOffsetLabel(off)}`, c => {
     // the rail the row stands on
-    arrPlate(c, () => arrRound(c, x0 - r - 8, y - r - 7, (n - 1) * sp + 2 * r + 16, 2 * r + 14, r + 7));
-    const pg = c.createLinearGradient(0, y - r - 7, 0, y + r + 7);
+    const half = (n - 1) * sp / 2;
+    arrPlate(c, () => { c.save(); c.translate(cx, cy); c.rotate(-t); arrRound(c, -half - r - 8, -r - 7, 2 * half + 2 * r + 16, 2 * r + 14, r + 7); c.restore(); });
+    const pg = c.createLinearGradient(cx - bx * (r + 7), cy - by * (r + 7), cx + bx * (r + 7), cy + by * (r + 7));
     pg.addColorStop(0, ARR_C.plate0); pg.addColorStop(1, ARR_C.plate1);
     c.fillStyle = pg; c.fill();
     c.strokeStyle = ARR_C.plateEdge; c.lineWidth = 1; c.stroke();
     c.setLineDash([3, 3]); c.strokeStyle = ARR_C.guide;
-    c.beginPath(); c.moveTo(x0 - r - 3, y); c.lineTo(x0 + (n - 1) * sp + r + 3, y); c.stroke();
+    c.beginPath(); c.moveTo(cx - ex * (half + r + 3), cy - ey * (half + r + 3)); c.lineTo(cx + ex * (half + r + 3), cy + ey * (half + r + 3)); c.stroke();
+    if (turned) { c.beginPath(); c.moveTo(cx, cy); c.lineTo(cx - bx * 46, cy - by * 46); c.stroke(); }   // the row's own front
     c.setLineDash([]);
+    if (turned) arrTurn(c, cx, cy, 46, 90, off);
     for (let i = 0; i < n; i++) {
-      arrAntenna(c, x0 + i * sp, y, r);
-      arrText(c, n > 6 ? String(i) : 'CH' + i, x0 + i * sp, y + r + 15, {size: 10, bold: true, col: ARR_C.ac});
+      arrAntenna(c, ...at(i, 0), r);
+      arrText(c, n > 6 ? String(i) : 'CH' + i, ...at(i, r + 15), {size: 10, bold: true, col: ARR_C.ac});
     }
-    // the spacing: between CH0 and CH1, under their labels
+    // the spacing: between CH0 and CH1, behind their names
     if (n > 1) {
-      const dy = y + r + 31;
-      c.strokeStyle = ARR_C.hi; c.lineWidth = 1.2;
-      c.beginPath(); c.moveTo(x0, dy - 4); c.lineTo(x0, dy + 4); c.moveTo(x0 + sp, dy - 4); c.lineTo(x0 + sp, dy + 4); c.stroke();
-      arrDim(c, x0, dy, x0 + sp, dy, true);
-      arrText(c, spacingValue + ' mm', x0 + sp + 8, dy, {size: 10.5, bold: true, col: ARR_C.hi, align: 'left'});
+      const q = r + 31, [x0, y0] = at(0, q), [x1, y1] = at(1, q);
+      c.strokeStyle = ARR_C.hi; c.lineWidth = 1.2; c.beginPath();
+      for (const i of [0, 1]) { c.moveTo(...at(i, q - 4)); c.lineTo(...at(i, q + 4)); }
+      c.stroke();
+      arrDim(c, x0, y0, x1, y1, true);
+      const o = {size: 10.5, bold: true, col: ARR_C.hi};
+      if (turned) arrText(c, spacingValue + ' mm', ...at(0.5, q + 12 + 16 * Math.abs(bx)), o);
+      else arrText(c, spacingValue + ' mm', x1 - (ex < 0 ? 8 : -8), y1, {...o, align: ex < 0 ? 'right' : 'left'});
     }
     arrCaption(c, 'TOP VIEW', 9, 13);
+    arrForward(c, cx, 7);
+    arrOffsetText(c, W, H, off);
   });
 }
 
