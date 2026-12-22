@@ -127,14 +127,14 @@ for (int elem = 0; elem < M; elem++) {
     double elem_angle = dir * 2.0 * M_PI / M * elem;
     x_pos[elem] = r * cos(elem_angle);  y_pos[elem] = r * sin(elem_angle);
 }
-// ULA (spacing default 30 mm, WS SPACING:): x = elem*d, y = 0
+// ULA (spacing default 30 mm, WS SPACING:): x = elem*d to the right of ANT0
 // CUSTOM: user XY(Z) positions in mm (z≠0 → 2D MUSIC, section 7)
 ```
 Steering vector per azimuth bin θ (grid: **360 bins × 1°, fixed**, θ = bin·1° in radians):
 ```cpp
 double phase;
 if (current_topology == ArrayTopology::ULA)
-    phase = 2.0 * M_PI * x_pos[elem] * sin(theta_rad);                       // ULA
+    phase = -2.0 * M_PI * x_pos[elem] * sin(theta_rad);                      // ULA
 else
     phase = 2.0 * M_PI * (x_pos[elem]*cos(theta_rad) + y_pos[elem]*sin(theta_rad)); // UCA/CUSTOM
 steering_vector(elem) = complex<double>(cos(phase), sin(phase));             // exp(+j·phase)

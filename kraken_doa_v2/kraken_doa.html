@@ -12538,14 +12538,13 @@ function drawULADiagram() {
   // Get current spacing value from input
   const spacingValue = $id('els') ? $id('els').value : '30';
   const n = activeNumElements;
-  // Forward up puts CH0 on the RIGHT: the MUSIC processor's phase is
-  // x * sin(angle), so the higher channels are towards 90 deg (left)
+  // Forward up: CH0 on the left, the others to its right - as the MUSIC processor has it
   const off = arrOffsetDeg(), t = off * Math.PI / 180, turned = off !== 0;
   const W = 240, H = turned ? 198 : 104, cx = W / 2, cy = turned ? 106 : 48;
   const sp = n > 1 ? Math.min(42, (turned ? 128 : W - 44) / (n - 1)) : 0, r = Math.min(11, Math.max(7, sp / 2 - 3.5) || 11);
-  const ex = -Math.cos(t), ey = Math.sin(t), bx = Math.sin(t), by = Math.cos(t);   // along the row from CH0; to its back
+  const ex = Math.cos(t), ey = -Math.sin(t), bx = Math.sin(t), by = Math.cos(t);   // along the row from CH0; to its back
   const at = (i, q) => { const k = (i - (n - 1) / 2) * sp; return [cx + ex * k + bx * q, cy + ey * k + by * q]; };
-  arrCanvas(container, W, H, `Linear array seen from above, forward up: ${n} antenna${n === 1 ? '' : 's'} in a row, CH0 on the right, ${spacingValue} mm apart${arrOffsetLabel(off)}`, c => {
+  arrCanvas(container, W, H, `Linear array seen from above, forward up: ${n} antenna${n === 1 ? '' : 's'} in a row, CH0 on the left, ${spacingValue} mm apart${arrOffsetLabel(off)}`, c => {
     // the rail the row stands on
     const half = (n - 1) * sp / 2;
     arrPlate(c, () => { c.save(); c.translate(cx, cy); c.rotate(-t); arrRound(c, -half - r - 8, -r - 7, 2 * half + 2 * r + 16, 2 * r + 14, r + 7); c.restore(); });
@@ -12570,7 +12569,7 @@ function drawULADiagram() {
       c.stroke();
       arrDim(c, x0, y0, x1, y1, true);
       const o = {size: 10.5, bold: true, col: ARR_C.hi};
-      if (turned) arrText(c, spacingValue + ' mm', ...at(0.5, q + 12 + 16 * Math.abs(bx)), o);
+      if (turned) arrText(c, spacingValue + ' mm', ...at(0.5, q + 12 + 21 * Math.abs(bx)), o);
       else arrText(c, spacingValue + ' mm', x1 - (ex < 0 ? 8 : -8), y1, {...o, align: ex < 0 ? 'right' : 'left'});
     }
     arrCaption(c, 'TOP VIEW', 9, 13);

@@ -792,9 +792,8 @@ cover it, and the page stays one file that works offline.
   sent on `change`), with an arc from the front to the array's own 0 deg
   (`arrTurn`) and the value. Custom: 0 deg is +X, so forward is to the
   right. Patch panel (seen from behind): the value only.
-- ULA: CH0 is on the RIGHT with forward up - its phase is x * sin(angle),
-  so higher channels are towards 90 deg (left). Until 2026-12-22 the row was
-  drawn CH0 left, without a forward arrow (i.e. seen with forward down).
+- ULA: CH0 on the left with forward up, as MUSIC steers it
+  (`configuration.md` *Linear array order*).
 
 Tests (scratch `test_arr.py`, headless Chromium, 35 checks): a spy on
 `arrText` / `arrAntenna` for what is drawn and where (1-8 antennas: every

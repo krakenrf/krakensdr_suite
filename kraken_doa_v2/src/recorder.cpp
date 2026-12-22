@@ -804,8 +804,8 @@ std::vector<std::array<double, 3>> geometry(std::shared_ptr<DecimatorManager::De
     if (any->music_processor->nominalPositions(&x, &y, &z) && static_cast<int>(x.size()) == M) {
         for (int k = 0; k < M; k++) g.push_back({x[static_cast<size_t>(k)], y[static_cast<size_t>(k)], z[static_cast<size_t>(k)]});
     } else if (any->music_processor->getArrayTopology() == ArrayTopology::ULA) {
-        const double d = any->music_processor->getElementSpacing() / 1000.0;   // as MUSIC: along x from ANT0
-        for (int k = 0; k < M; k++) g.push_back({k * d, 0.0, 0.0});
+        const double d = any->music_processor->getElementSpacing() / 1000.0;   // as MUSIC: to the right of ANT0 (x forward, y left)
+        for (int k = 0; k < M; k++) g.push_back({0.0, -k * d, 0.0});
     }
     return g;
 }

@@ -138,3 +138,16 @@ The original krakensdr_doa is clockwise too (`gen_scanning_vectors`: thetas
 `getArrayOffset` only: `array_offset_deg_`, `spectrum_offset_deg_` and the
 bearing spectrum's `offset_deg` stay the counter-clockwise value that is
 added to the angle.
+
+## Linear array order (2026-12-22: ANT0 on the left)
+
+Seen from above with forward (0 deg, broadside) up, ANT0 is leftmost and the
+others are to its right: phase = -2 pi k d sin(angle). As the original
+krakensdr_doa (`gen_scanning_vectors`: y = -k d); the user's decision. Until
+then the sign was the other way round, although the comment said "leftmost":
+every ULA bearing was mirrored left / right. In step: MUSIC
+(`buildAzimuthSteeringLocked`; the bearing colours and talker DoA use it),
+`Beamformer::computeElementPositions`, the recorder's
+`spatial:element_geometry` (x forward, y left; it had the row along x, 90 deg
+off), the page's diagram, `fake_heimdall.py`, gr-krakensdr_v2's
+`doa_music`.
