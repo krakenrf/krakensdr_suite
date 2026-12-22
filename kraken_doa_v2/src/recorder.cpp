@@ -150,6 +150,12 @@ bool write_all(int fd, const uint8_t* p, size_t n) {
     return true;
 }
 
+// A sync call's result: true = the drive did not take the data. A file system
+// that doesn't know the call says nothing about the data.
+bool sync_failed(int rc) {
+    return rc != 0 && errno != ENOSYS && errno != EINVAL && errno != EOPNOTSUPP && errno != ESPIPE;
+}
+
 // whole file, atomically (tmp + rename)
 bool write_file(const std::string& path, const std::string& data) {
     const size_t sl = path.rfind('/');
@@ -292,6 +298,8 @@ struct IqSession {
     bool have_last = false;
     uint64_t taken = 0, gap_pending = 0, last_seq = 0;
     bool have_seq = false;
+    uint32_t conn = 0;                // the connection the first sample came on (have_conn)
+    bool have_conn = false;
     // queue
     std::mutex qmu;
     std::condition_variable qcv;
@@ -309,6 +317,7 @@ struct IqSession {
     uint64_t written = 0, gaps = 0;
     std::vector<std::array<double, 4>> track;
     std::string error;
+    bool incomplete = false;         // the drive lost data it had accepted (krakensdr:complete stays false)
     // read by the status (any thread)
     std::atomic<uint64_t> a_taken{0}, a_written{0}, a_bytes{0}, a_queued{0}, a_peak{0};
     std::atomic<double> in_bps{0}, out_bps{0};
@@ -322,6 +331,11 @@ struct IqSession {
             reason = why;
         }
         qcv.notify_all();
+    }
+    // writer: a file's data did not reach the drive (or can't be told to have)
+    void data_lost(size_t k, const std::string& why) {
+        incomplete = true;
+        if (error.empty()) error = "saving antenna " + std::to_string(ants[k]) + "'s file to the drive failed: " + why;
     }
     bool stopping() {
         std::lock_guard<std::mutex> lk(qmu);
@@ -534,7 +548,7 @@ std::string collection_json(const IqSession& s, const std::vector<std::string>& 
     if (s.M < s.M_array) o << ",\"krakensdr:antennas\":[" << ants_list(s.ants, ",") << "],\"krakensdr:array_elements\":" << s.M_array;
     o
       << ",\"krakensdr:start\":\"" << sigmf::iso_utc(s.start_ms) << "\",\"krakensdr:seconds\":" << fmt(secs, 3)
-      << ",\"krakensdr:complete\":" << (final ? "true" : "false");
+      << ",\"krakensdr:complete\":" << (final && !s.incomplete ? "true" : "false");
     if (final) o << ",\"krakensdr:stop_reason\":\"" << json_escape(reason) << "\"";
     if (s.gaps) o << ",\"krakensdr:gap_samples\":" << s.gaps;
     o << ",\"krakensdr:array_commands\":[";
@@ -606,11 +620,6 @@ void writer_main(std::shared_ptr<IqSession> sp) {
             last_data = mono_ms();
             const uint64_t per = static_cast<uint64_t>(c.n) * static_cast<uint64_t>(s.bpc);
             bool ok = !s.halt;
-            if (ok && (c.cap || c.gap || s.segs.empty())) {
-                s.gaps += c.gap;
-                s.segs.push_back({s.written, s.written + s.gaps, c.ci});
-                dirty = true;
-            }
             // every antenna's file must take the block, or none does
             for (int k = 0; k < s.M && ok && s.fat; k++)
                 if (s.fbytes[static_cast<size_t>(k)] + per > FAT_MAX) {
@@ -618,33 +627,64 @@ void writer_main(std::shared_ptr<IqSession> sp) {
                     s.halt = true;
                     ok = false;
                 }
-            for (int k = 0; k < s.M && ok; k++) {
-                const size_t ki = static_cast<size_t>(k);
-                if (s.fat && s.fbytes[ki] + per > FAT_MAX) {
-                    s.request_stop("a file reached the 4 GB limit of the FAT32 drive");
-                    s.halt = true;
-                    ok = false;
-                    break;
-                }
-                const uint8_t* p = c.buf.get() + per * ki;
-                if (!write_all(s.fd[ki], p, per)) {
+            // The block is the commit unit: it goes to every file first, and only
+            // then do the files' lengths, hashes, the sample count and a new
+            // capture segment take it. A write that fails (an I/O error, a drive
+            // pulled, no space) cuts the files that took the block - and the one
+            // that took part of it - back to the length before it: every file
+            // keeps the same number of samples, each hash is of its file, and the
+            // metadata describes exactly that. The recording stops there.
+            int took = 0;   // files written (k < took), and the failed one (k == took)
+            for (; took < s.M && ok; took++) {
+                const size_t ki = static_cast<size_t>(took);
+                if (!write_all(s.fd[ki], c.buf.get() + per * ki, per)) {
                     s.error = std::string("writing failed: ") + strerror(errno);
+                    for (int k = 0; k <= took; k++) {
+                        const size_t kk = static_cast<size_t>(k);
+                        if (::ftruncate(s.fd[kk], static_cast<off_t>(s.fbytes[kk])) != 0 ||
+                            ::lseek(s.fd[kk], static_cast<off_t>(s.fbytes[kk]), SEEK_SET) < 0) {
+                            s.incomplete = true;
+                            s.error += " (and antenna " + std::to_string(s.ants[kk]) +
+                                       "'s file could not be cut back to the recorded length)";
+                        }
+                    }
                     s.request_stop(s.error);
                     s.halt = true;
                     ok = false;
-                    break;
                 }
-                s.sha[ki]->update(p, per);
+            }
+            if (ok && (c.cap || c.gap || s.segs.empty())) {
+                s.gaps += c.gap;
+                s.segs.push_back({s.written, s.written + s.gaps, c.ci});
+                dirty = true;
+            }
+            for (int k = 0; k < s.M && ok; k++) {
+                const size_t ki = static_cast<size_t>(k);
+                s.sha[ki]->update(c.buf.get() + per * ki, per);
                 s.fbytes[ki] += per;
                 // writeback of the new 8 MB, wait for the one before, drop it from the cache
                 if (s.fbytes[ki] - s.synced[ki] >= SYNC_STEP) {
-                    sync_file_range(s.fd[ki], static_cast<off_t>(s.synced[ki]), static_cast<off_t>(s.fbytes[ki] - s.synced[ki]),
-                                    SYNC_FILE_RANGE_WRITE);
+                    // Both results count: the wait reports a failed writeback once and
+                    // takes the error off the file - the fdatasync at the end would
+                    // then say all is well
+                    bool lost = sync_failed(sync_file_range(s.fd[ki], static_cast<off_t>(s.synced[ki]),
+                                                            static_cast<off_t>(s.fbytes[ki] - s.synced[ki]), SYNC_FILE_RANGE_WRITE));
+                    int why = errno;
                     if (s.synced[ki] > s.prev_synced[ki]) {
                         const off_t a = static_cast<off_t>(s.prev_synced[ki]), n = static_cast<off_t>(s.synced[ki] - s.prev_synced[ki]);
-                        sync_file_range(s.fd[ki], a, n,
-                                        SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER);
+                        if (sync_failed(sync_file_range(s.fd[ki], a, n,
+                                                        SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER)) &&
+                            !lost) {
+                            lost = true;
+                            why = errno;
+                        }
                         posix_fadvise(s.fd[ki], a, n, POSIX_FADV_DONTNEED);
+                    }
+                    if (lost) {
+                        // (the block stays: every file has it; the recording ends after it)
+                        s.data_lost(ki, strerror(why));
+                        s.request_stop(s.error);
+                        s.halt = true;
                     }
                     s.prev_synced[ki] = s.synced[ki];
                     s.synced[ki] = s.fbytes[ki];
@@ -731,11 +771,18 @@ void writer_main(std::shared_ptr<IqSession> sp) {
     const bool urgent = platform::stop_is_urgent();
     for (size_t k = 0; k < s.fd.size(); k++) {
         if (s.fd[k] < 0) continue;
-        if (!urgent) fdatasync(s.fd[k]);
+        // a write() the system accepted can still fail on its way to the drive:
+        // it shows here (a network / FUSE drive's: at the close)
+        if (!urgent) {
+            int rc;
+            while ((rc = fdatasync(s.fd[k])) != 0 && errno == EINTR) {}
+            if (sync_failed(rc)) s.data_lost(k, strerror(errno));
+        }
         posix_fadvise(s.fd[k], 0, 0, POSIX_FADV_DONTNEED);
-        ::close(s.fd[k]);
+        if (::close(s.fd[k]) != 0 && errno != EINTR) s.data_lost(k, strerror(errno));   // (EINTR: closed all the same)
         s.fd[k] = -1;
     }
+    if (s.incomplete && reason != s.error) reason += "; " + s.error;   // (into the metadata too)
     uint64_t bytes = 0;
     for (uint64_t b : s.fbytes) bytes += b;
     const double secs = static_cast<double>(s.written) / s.rate;
@@ -1843,6 +1890,21 @@ void producer_stop(IqSession& s, const std::string& why) {
     s.request_stop(why);
     detail::changed();
 }
+
+// The stream is contiguous only within one connection to heimdall (or one
+// playback): across a reconnect samples are missing, how many nobody can
+// tell - no gap_samples can say it, so the recording ends at the hole.
+// Until its first sample a recording takes the connection it sees (one
+// started during a drop begins on the next)
+const char* const CONN_LOST = "the stream from heimdall was interrupted";
+bool conn_continues(IqSession& s, uint32_t conn) {
+    if (!s.have_conn || s.taken == 0) {
+        s.conn = conn;
+        s.have_conn = true;
+        return true;
+    }
+    return conn == s.conn;
+}
 }  // namespace
 
 void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const PacketInfo& pi) {
@@ -1858,6 +1920,7 @@ void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const Pac
         if (s.taken || s.have_last) return producer_stop(s, "the operating mode changed");
         return;
     }
+    if (!conn_continues(s, pi.conn)) return producer_stop(s, CONN_LOST);
     // heimdall told sets missing before this packet: a gap, like the retune's below
     if (s.taken) s.gap_pending += pi.lost;
     if (pi.retuning) {
@@ -1918,7 +1981,7 @@ void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const Pac
     if (s.limit && s.taken >= s.limit) producer_stop(s, "time limit");
 }
 
-void on_band_block(int vfo, uint64_t seq, const std::complex<float>* const* ch, int m, size_t n, float rate_hz, int bw_hz,
+void on_band_block(int vfo, uint64_t seq, uint32_t conn, const std::complex<float>* const* ch, int m, size_t n, float rate_hz, int bw_hz,
                    double rf_hz, float offset_hz, bool noise, uint32_t phase_state, int tuner) {
     if (band_vfo() != vfo || n == 0) return;
     auto sp = session();
@@ -1939,6 +2002,7 @@ void on_band_block(int vfo, uint64_t seq, const std::complex<float>* const* ch, 
     // session is published) before it reads the VFO's width
     if (std::fabs(rate_hz - s.rate) > 0.5 || bw_hz != static_cast<int>(s.band_bw_hz))
         return producer_stop(s, "the VFO's bandwidth changed");
+    if (!conn_continues(s, conn)) return producer_stop(s, CONN_LOST);
     if (s.have_seq && seq != s.last_seq + 1 && seq > s.last_seq)
         s.gap_pending += static_cast<uint64_t>(std::llround((seq - s.last_seq - 1) * 16384.0 * rate_hz / FS));
     s.last_seq = seq;

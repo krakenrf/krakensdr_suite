@@ -618,10 +618,11 @@ verbose: CXXFLAGS += -v
 verbose: $(TARGET)
 	@echo "Verbose build complete"
 
-# Quick verification build (compile only, no linking)
+# Quick verification build (compile only, no linking). -k: every file is
+# tried; a failed one still fails the target
 verify:
 	@echo "=== Verification Build (Compile Only) ==="
-	@$(MAKE) -k $(OBJS) || true
+	@$(MAKE) -k $(OBJS)
 	@echo "=== Verification Complete ==="
 
 # Benchmark build (with profiling support)

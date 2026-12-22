@@ -43,11 +43,16 @@ private:
     struct frame_t {
         std::vector<std::vector<gr_complex>> ch; // [num_channels][nsamples]
         size_t nsamples = 0;
-        double freq_hz = 0.0; // from ch0 packet metadata
+        std::vector<double> freq_hz; // [num_channels], from the packet metadata
         float gain_db = 0.0f; // from ch0 packet metadata
         uint32_t phase_state = 0;
         bool noise_source = false;
         bool retuning = false;
+        // Hole right before this frame: samples per channel that never reach
+        // the outputs (told by heimdall, gated or dropped here); unknown = a
+        // reconnect, whose length nobody can tell.
+        uint64_t missing = 0;
+        bool missing_unknown = false;
     };
 
     // ---- configuration (fixed at construction) ----
@@ -95,12 +100,13 @@ private:
 
     // ---- tag state (work thread only) ----
     bool d_have_tagged = false;
-    double d_tag_freq = 0.0;
+    std::vector<double> d_tag_freq; // per output
     uint32_t d_tag_phase = 0;
     bool d_tag_noise = false;
     pmt::pmt_t d_key_rx_freq;
     pmt::pmt_t d_key_phase_state;
     pmt::pmt_t d_key_noise_source;
+    pmt::pmt_t d_key_samples_missing;
     pmt::pmt_t d_srcid;
 
     // ---- control command queue + current settings ----
@@ -113,6 +119,13 @@ private:
     std::atomic<uint32_t> d_phase_state{ 0 };
     std::atomic<bool> d_noise{ false };
     std::atomic<double> d_center_freq{ 0.0 };
+
+    // ---- hole / mode tracking (reader thread; reset in start()) ----
+    bool d_conn_first = true;     // the connection's first packet is still to come
+    bool d_had_packet = false;    // any packet since start()
+    uint64_t d_pend_missing = 0;  // samples per channel lost since the last queued frame
+    bool d_pend_unknown = false;  // ... and a reconnect among them
+    uint32_t d_mode_bits = 0;     // operating-mode flags last seen
 
     // ---- counters + log throttles (5 s) ----
     uint64_t d_frames_rx = 0;      // reader thread only
