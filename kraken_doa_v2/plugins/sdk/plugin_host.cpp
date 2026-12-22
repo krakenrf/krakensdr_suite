@@ -2252,14 +2252,14 @@ struct McReader {
     // the samples (of every antenna) from the start position to the end; regular files only
     size_t samples() const { return size > skip ? static_cast<size_t>((size - skip) / (static_cast<uint64_t>(m) * bps)) : 0; }
     // up to n samples of every antenna -> out[k] (only >= 0: only that
-    // antenna is converted, out[only]); returns the samples read
+    // antenna's, out[only]; the others stay empty); returns the samples read
     size_t read(size_t n, std::vector<std::vector<kp::cf>>& out, int only = -1) {
         raw.resize(n * m * bps);
         const size_t got = fread(raw.data(), m * bps, n, f);
         out.resize(static_cast<size_t>(m));
-        for (int k = 0; k < m; k++) out[static_cast<size_t>(k)].resize(got);
         const int kind = fmt == "cf32" ? 0 : fmt == "cs16" ? 1 : 2;
         for (int k = only >= 0 ? only : 0; k < (only >= 0 ? only + 1 : m); k++) {
+            out[static_cast<size_t>(k)].resize(got);
             kp::cf* o = out[static_cast<size_t>(k)].data();
             for (size_t i = 0; i < got; i++) {
                 const char* d = raw.data() + (i * m + static_cast<size_t>(k)) * bps;

@@ -506,7 +506,8 @@ void PluginProcess::flush() {
     }
 }
 
-bool PluginProcess::send(uint32_t type, const void* data, size_t len, size_t max_backlog) {
+bool PluginProcess::send(uint32_t type, const void* head, size_t head_len, const void* data, size_t len,
+                         size_t max_backlog) {
     if (!proc_.stdin_open()) return false;
     flush();
     // samples (sent with a limit - SAMPLES, SAMPLES_MC, SAMPLES_ARRAY): dropped
@@ -514,8 +515,9 @@ bool PluginProcess::send(uint32_t type, const void* data, size_t len, size_t max
     // to be limited: an array plugin that fell behind queued its ~17 MB
     // bursts without end (kraken_doa grew to 2.3 GB)
     if (max_backlog && wbuf_.size() - wpos_ > max_backlog) return false;
-    uint32_t hdr[2] = {type, static_cast<uint32_t>(len)};
+    uint32_t hdr[2] = {type, static_cast<uint32_t>(head_len + len)};
     wbuf_.append(reinterpret_cast<const char*>(hdr), 8);
+    if (head_len) wbuf_.append(static_cast<const char*>(head), head_len);
     if (len) wbuf_.append(static_cast<const char*>(data), len);
     flush();
     return true;

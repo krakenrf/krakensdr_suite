@@ -161,7 +161,12 @@ public:
     // Queue a message. max_backlog > 0 (samples): dropped (false) while more
     // than max_backlog bytes are still unwritten - the plugin reads slower
     // than they come; 0 = always queued (control messages).
-    bool send(uint32_t type, const void* data, size_t len, size_t max_backlog);
+    bool send(uint32_t type, const void* data, size_t len, size_t max_backlog) {
+        return send(type, nullptr, 0, data, len, max_backlog);
+    }
+    // The same for a payload in two parts (head, then data): one message,
+    // without joining them in a buffer first
+    bool send(uint32_t type, const void* head, size_t head_len, const void* data, size_t len, size_t max_backlog);
     // Reads whatever the plugin sent; on_msg(type, payload, len) per message
     template <typename F>
     void poll(F&& on_msg) {

@@ -152,6 +152,20 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   of lora-mesh-five after dstar-two-radios had no separation by code). A VFO
   retune (> 100 Hz) or mode change resets everything (RESET to the plugins,
   facts + map points cleared; `reset_pending_` is consumed by the worker)
+- Samples are not copied on the way to a plugin's pipe buffer unless they
+  change (2026-12-23): without an AFC correction the mixer hands the block
+  itself on, a plugin at its stream's rate gets that (`Resampled::y`, valid
+  during `process()` only; null after `start()` rebuilt the resamplers), and
+  SAMPLES_MC goes out as count + samples (`PluginProcess::send` with a head).
+  What a plugin receives is byte for byte the same. The one copy left, into
+  `PluginProcess::wbuf_`, is what makes partial writes and the backlog limit
+  work. Engine CPU on x86 per second of 2.4 MS/s (the pipe write included):
+  one antenna 2.6 -> 1.8 ms, five 12.2 -> 5.7 ms
+- The AFC mixer (`afc_mixer.hpp`, `tools/afc_mixer_test.cpp`) takes a sin / cos
+  per 64 samples, not per sample: 1.8 x (16-sample blocks) to 8.6 x faster on
+  x86, error < 2e-7 (one float polar per sample: up to 2e-3 in 24000-sample
+  blocks). Its rotation table is built by recurrence: a sin / cos per entry
+  was slower than no table on a 12.5 kHz VFO's ~85-sample blocks
 - **Internal streams** (2026-11-20; the user: "I often see the error message
   D0: VFO bandwidth 25.5 kHz is too narrow for Auto detect (needs 2000 kHz)
   ... Is there a way to make autodetect work with just the center freq, and
