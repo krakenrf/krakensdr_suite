@@ -46,6 +46,11 @@ constexpr int64_t CHECK_MS = 2000;              // rebuilt plugins / changed plu
 // an every-report integrator ran away with the delay
 constexpr int64_t AFC_PERIOD_MS = 300;
 constexpr int64_t AFC_SETTLE_MS = 300;
+// no new block (squelch closed, a stalled receiver, the end of a burst): the
+// plugins may still be working on the last ones, so their output is read on -
+// often for IDLE_FAST_MS after the last block, then now and then (a slow
+// result, a process that ended)
+constexpr int64_t IDLE_POLL_MS = 50, IDLE_POLL_SLOW_MS = 500, IDLE_FAST_MS = 10000;
 
 // plugins/sdk/kraken_plugin.hpp kp::wire
 constexpr uint32_t W_SAMPLES = 1, W_OPTION = 2, W_RESET = 3, W_VOICE_WANTED = 4, W_SYNC = 5, W_STATION = 6, W_RF = 7,
@@ -235,9 +240,10 @@ struct Runner {
     double rf_sent = -1;               // kp::Host::rf_hz sent (0 = unknown, -1 = nothing yet)
     std::map<std::string, std::string> opts_sent;   // key (without the id prefix) -> value
     uint32_t sync_sent = 0, sync_done = 0;
-    // trunked-system reports are dropped until sync_done reaches this (the
-    // SYNC sent after a RESET: reports still in the pipe from before it)
-    uint32_t trunk_fence = 0;
+    // the SYNCs sent right before and right after the last RESET. Until
+    // sync_done reaches them, what arrives was made from samples of before it
+    // (another frequency), or by the plugin's reset() itself: Engine::stale
+    uint32_t out_fence = 0, reset_fence = 0;
     std::string state = "starting", error;
     std::vector<std::string> tail;
     uint64_t dropped = 0;
@@ -313,8 +319,10 @@ public:
         destroy_resamplers();
     }
 
-    void configure(Mode m, const Options& o, const std::string& plugin) {
+    // sel = DigitalDecoder::selection() these belong to
+    void configure(Mode m, const Options& o, const std::string& plugin, uint32_t sel) {
         opts_ = o;
+        sel_ = sel;
         if (m == mode_ && (m != Mode::PLUGIN || plugin == plugin_)) return;
         mode_ = m;
         plugin_ = m == Mode::PLUGIN ? plugin : "";
@@ -330,6 +338,7 @@ public:
                 report_.map_clear();
                 report_.table_clear();
                 report_.plot_clear();
+                owner_->set_voice_state("");
             }
             rf_hz_ = rf;
         }
@@ -500,6 +509,22 @@ public:
         }
         return more;
     }
+    bool has_processes() const {
+        for (const auto& r : runners_)
+            if (r->proc) return true;
+        return false;
+    }
+    // No new block: what the plugins still say about the last ones, and
+    // whether they still run (a restart waits for the next block)
+    void idle_poll() {
+        for (size_t i = 0; i < runners_.size(); i++) {
+            Runner& r = *runners_[i];
+            if (!r.proc) continue;
+            r.proc->poll([this, i](uint32_t type, const char* p, size_t len) { on_message(i, type, p, len); });
+            check_exit(i);
+        }
+        if (heard_) housekeeping();   // (only then: its AFC idle drift goes by calls)
+    }
     // a running decoder plugin on the VFO's own stream takes every antenna
     // (kp::Info::multichannel; one on an internal stream asks with StreamWant::mc)
     bool multichannel() const {
@@ -523,17 +548,26 @@ public:
             // (the option states stay: the plugin replaces them - a cleared strip until its next pass
             // flickered at every retune; they end with the process and at a mode change)
             if (r->proc && r->proc->running()) {
+                // what it reports before it has seen the RESET is stale:
+                // dropped until it answers these SYNCs (stale())
+                r->out_fence = ++r->sync_sent;
+                r->proc->send(W_SYNC, &r->out_fence, 4, 0);
                 r->proc->send(W_RESET, nullptr, 0, 0);
                 r->gap_pending = 0;   // (a cold start: what was cut before it is no gap after it)
                 r->lost_frac = 0;
-                // what it reports about a trunked system before it has seen
-                // the RESET is stale: dropped until it answers this SYNC
-                r->trunk_fence = ++r->sync_sent;
-                r->proc->send(W_SYNC, &r->trunk_fence, 4, 0);
+                r->reset_fence = ++r->sync_sent;
+                r->proc->send(W_SYNC, &r->reset_fence, 4, 0);
             }
             close_talker(*r);   // the plugin forgets its call with the RESET
         }
         trunk_reset();   // ... and its trunked system
+        // the front end too: no samples of before in the filters, the mixers at phase 0
+        for (auto& r : rs_) {
+            if (r.q) msresamp_crcf_reset(r.q);
+            r.ny = 0;
+        }
+        nco_phase_ = 0;
+        for (auto& s : sbuf_) s.nco = 0;
         std::lock_guard<std::mutex> lk(st_mu_);
         detected_.clear();
         lead_st_ = AutoLeadState{};
@@ -623,6 +657,8 @@ private:
     Mode mode_ = Mode::OFF;
     std::string plugin_;
     Options opts_;
+    uint32_t sel_ = 0;                 // the selection configured (DigitalDecoder::selection)
+    bool heard_ = false;               // a plugin said something since the last housekeeping()
     std::vector<std::unique_ptr<Runner>> runners_;
     uint64_t reg_gen_ = 0;
     int64_t check_ms_ = 0;
@@ -1073,7 +1109,7 @@ private:
         r.station_sent = 0;
         r.rf_sent = -1;
         r.opts_sent.clear();
-        r.sync_sent = r.sync_done = r.trunk_fence = 0;
+        r.sync_sent = r.sync_done = r.out_fence = r.reset_fence = 0;
         r.secrets_sent = 0;
         r.secrets_boxed = aisandbox::must_sandbox_exe(pi.exe);
         r.scope = {};
@@ -1301,6 +1337,13 @@ private:
         auto handler = [this, idx](uint32_t type, const char* p, size_t len) { on_message(idx, type, p, len); };
         if (sync_io_) r.proc->flush_blocking(handler, 60000);
         else r.proc->poll(handler);
+        check_exit(idx);
+    }
+
+    // its process ended or broke the protocol: reported, started again later (run)
+    void check_exit(size_t idx) {
+        Runner& r = *runners_[idx];
+        auto handler = [this, idx](uint32_t type, const char* p, size_t len) { on_message(idx, type, p, len); };
         kproc::ExitStatus st;
         const bool bad = r.proc->protocol_error();
         if (bad || !r.proc->alive(&st)) {
@@ -1341,8 +1384,51 @@ private:
     // private scope that is not kept - the one place that decides
     static bool may_leave(const Runner& r) { return !hide(r); }
 
+    // the decoder was switched (set_mode cleared the view) and configure()
+    // hasn't followed yet: what the old plugins say belongs nowhere
+    bool superseded() const { return owner_->selection() != sel_; }
+
+    // A plugin works on what is in its pipe for up to ~1 s after a retune:
+    // its reports about the old frequency must not be shown, logged or acted
+    // on as the new one's. They end with the SYNC before the RESET
+    // (out_fence); what reset() itself sends comes before the one after it
+    // (reset_fence)
+    bool stale(const Runner& r, uint32_t type) const {
+        switch (type) {
+            // the process's own state, which a retune doesn't clear here (most
+            // plugins name their columns once), and what only takes away
+            case W_PRIVATE:
+            case W_SYNC_DONE:
+            case W_TABLE_COLUMNS:
+            case W_TABLE_KEEP:
+            case W_AUDIO_CHANNEL:
+            case W_STREAM_KEEP:
+            case W_OPTION_STATE:
+            case W_MAP_REMOVE:
+            case W_TABLE_REMOVE:
+            case W_TALKER_END:
+            case W_TALKER_FORGET:
+            case W_SPATIAL_REMOVE:
+                return false;
+            // the view, cleared at the retune: reset() may fill it again
+            case W_FACT:
+            case W_TABLE_ROW:
+            case W_TABLE_DETAIL:
+            case W_PLOT:
+            case W_PLOT_EX:
+            case W_OPTION_CHOICES:
+            case W_VOICE_STATE:
+                return superseded() || r.sync_done < r.out_fence;
+            // decoded: needs samples of the new frequency
+            default:
+                return superseded() || r.sync_done < r.reset_fence;
+        }
+    }
+
     void on_message(size_t idx, uint32_t type, const char* p, size_t len) {
         Runner& r = *runners_[idx];
+        heard_ = true;
+        if (stale(r, type)) return;
         switch (type) {
             case W_PRIVATE: {
                 // kp::Host::private_scope: labels joined by '\n', "" = the scope
@@ -1549,7 +1635,10 @@ private:
                 on_trunk(r, type, p, len);
                 break;
             case W_TUNE: {
-                // kp::Host::tune - only plugins that declare kp::Info::tunes
+                // kp::Host::tune - only plugins that declare kp::Info::tunes.
+                // The VFO moved on already (blocks of the old frequency still
+                // queued here): not back over the user's retune
+                if (std::fabs(owner_->fed_rf() - rf_hz_) > 100.0) break;
                 const double hz = num_or_nan(std::string(p, std::min<size_t>(len, 32)));
                 char mhz[32];
                 snprintf(mhz, sizeof mhz, "%.6f MHz", is_finite_value(hz) ? hz / 1e6 : 0.0);
@@ -1646,7 +1735,6 @@ private:
         // a report in a private scope not kept is not followed: the follower
         // logs calls, names talkgroups and answers the assistant (may_leave)
         if (!may_leave(r)) return;
-        if (r.sync_done < r.trunk_fence) return;   // from before the last RESET
         trunk::PluginEvent ev;
         auto fl = [](const std::string& flags, char c) { return flags.find(c) != std::string::npos; };
         switch (type) {
@@ -2181,6 +2269,7 @@ private:
     }
 
     void housekeeping() {
+        heard_ = false;
         int64_t t = now_ms();
         std::string old, now;
         // kp::Info::presence_only plugins (a plugin not started yet: checked)
@@ -2234,7 +2323,7 @@ private:
         // Auto detect locked onto another plugin: what the previous lead
         // said about a trunked system is stale (it going quiet is not)
         if (now != old && !now.empty() && !trunk_from_.empty() && now != trunk_from_) trunk_reset();
-        if (now != old) {
+        if (now != old && !superseded()) {
             if (!now.empty())
                 report_.event(now, std::string(mode_ == Mode::AUTO ? "Detected " : "Receiving ") + name_of(now), 0.0);
             else
@@ -2351,19 +2440,27 @@ bool DigitalDecoder::voice_wanted() const {
 }
 
 void DigitalDecoder::set_mode(Mode m, const std::string& plugin) {
-    bool plugin_changed;
+    bool changed;
     {
-        std::lock_guard<std::mutex> lk(opt_mu_);
-        std::string p = m == Mode::PLUGIN ? plugin : "";
-        plugin_changed = p != plugin_id_;
-        plugin_id_ = p;
-    }
-    Mode old = mode_.exchange(m);
-    if (old != m || plugin_changed) {
+        // one step for the worker, which takes a block and the selection it
+        // belongs to under the same lock
+        std::lock_guard<std::mutex> lk(q_mu_);
         {
-            std::lock_guard<std::mutex> lk(q_mu_);
+            std::lock_guard<std::mutex> lo(opt_mu_);
+            const std::string p = m == Mode::PLUGIN ? plugin : "";
+            changed = p != plugin_id_ || mode_.load() != m;
+            plugin_id_ = p;
+            mode_.store(m);
+        }
+        if (changed) {
+            // what is queued was captured for the previous selection
+            queue_.clear();
+            queued_s_ = lost_pending_ = lost_pos_pending_ = 0;
+            selection_.fetch_add(1);
             reset_pending_.store(true);
         }
+    }
+    if (changed) {
         q_cv_.notify_all();   // the worker reconfigures (starts / stops plugins) even without data
         report_.clear_all();
         report_.opt_state_clear_all();   // (the processes stop or restart: their states end with them)
@@ -2376,7 +2473,7 @@ void DigitalDecoder::set_mode(Mode m, const std::string& plugin) {
     }
     if (!worker_.joinable()) {
         if (reset_pending_.exchange(false)) engine_->reset_all();
-        engine_->configure(m, options(), plugin_id());
+        engine_->configure(m, options(), plugin_id(), selection());
     }
 }
 
@@ -2419,7 +2516,9 @@ void DigitalDecoder::push(const std::complex<float>* x, size_t n, float rate_hz,
     // stay continuous
     if (!internal_streams_ || !aux) naux = 0;
     if (n > 0 && !x) n = 0;
+    const uint32_t sel = selection();   // (before mode(): a switch while the block is copied drops it)
     if (mode() == Mode::OFF || (n == 0 && naux == 0) || !(rate_hz > 0)) return;
+    fed_rf_.store(rf_hz, std::memory_order_relaxed);
     // only an array plugin runs: it never sees this stream - a one-sample
     // tick every 100 ms keeps the engine going (starts the plugin, reads its
     // replies, follows the RF) without copying 2.4 MHz of samples
@@ -2432,6 +2531,7 @@ void DigitalDecoder::push(const std::complex<float>* x, size_t n, float rate_hz,
     }
     // the copies are made outside the queue's lock (the worker takes it per block)
     Block b;
+    b.sel = sel;
     b.x.assign(x, x + n);
     b.rate = rate_hz;
     b.rf = rf_hz;
@@ -2475,6 +2575,7 @@ void DigitalDecoder::push(const std::complex<float>* x, size_t n, float rate_hz,
 void DigitalDecoder::enqueue(Block&& b) {
     {
         std::lock_guard<std::mutex> lk(q_mu_);
+        if (b.sel != selection()) return;   // the decoder was switched meanwhile
         if (b.am == 0) {
             // what was lost before it (note_lost, dropped blocks with nothing after them yet)
             b.lost += lost_pending_;
@@ -2541,11 +2642,14 @@ void DigitalDecoder::note_lost(uint64_t n) {
 
 void DigitalDecoder::push_array(const std::complex<float>* const* ch, int m, size_t n, float rate_hz, double rf_hz,
                                 uint64_t pos) {
+    const uint32_t sel = selection();
     if (mode() == Mode::OFF || n == 0 || m < 1 || m > 8 || !wants_array() || !(rate_hz > 0)) return;
+    fed_rf_.store(rf_hz, std::memory_order_relaxed);
     // only the plugin's bursts (stream time): a block whose first sample is in one
     const double burst = arr_burst_.load(std::memory_order_relaxed), period = arr_period_.load(std::memory_order_relaxed);
     if (burst < period && std::fmod(static_cast<double>(pos) / rate_hz, period) >= burst) return;
     Block b;
+    b.sel = sel;
     b.am = m;
     b.ns = n;
     b.rate = rate_hz;
@@ -2631,7 +2735,8 @@ void DigitalDecoder::process(const std::complex<float>* x, size_t n, float rate_
                              const std::complex<int16_t>* mc, int mc_m, int bw_hz, const AuxStream* aux, size_t naux,
                              bool cal) {
     if (reset_pending_.exchange(false)) engine_->reset_all();
-    engine_->configure(mode(), options(), plugin_id());
+    engine_->configure(mode(), options(), plugin_id(), selection());
+    fed_rf_.store(rf_hz, std::memory_order_relaxed);
     want_mc_.store(engine_->multichannel(), std::memory_order_relaxed);
     engine_->process(x, n, rate_hz, rf_hz, pos, mc, mc_m, bw_hz, internal_streams_ ? aux : nullptr,
                      internal_streams_ ? naux : 0, cal);
@@ -2641,18 +2746,28 @@ void DigitalDecoder::drain(int timeout_ms) { engine_->drain(timeout_ms); }
 
 void DigitalDecoder::run() {
     bool pending = false;   // samples still queued for a plugin's pipe
+    int64_t fed_ms = now_ms(), polled_ms = fed_ms;   // the last block; the last time every plugin was read
     for (;;) {
         Block b;
-        bool have = false;
+        bool have = false, reset = false;
+        Mode m;
+        std::string plugin;
+        uint32_t sel;
         {
             std::unique_lock<std::mutex> lk(q_mu_);
             const auto ready = [this] { return stop_ || !queue_.empty() || reset_pending_.load(); };
-            if (!pending) {
+            const int64_t every = now_ms() - fed_ms < IDLE_FAST_MS ? IDLE_POLL_MS : IDLE_POLL_SLOW_MS;
+            if (!pending && !engine_->has_processes()) {
                 q_cv_.wait(lk, ready);
-            } else if (!q_cv_.wait_for(lk, std::chrono::milliseconds(2), ready)) {
-                // no new block: keep the plugins' pipes full
+            } else if (!q_cv_.wait_for(lk, std::chrono::milliseconds(pending ? 2 : every), ready)) {
+                // no new block: keep the plugins' pipes full, and read what
+                // they still say about the last ones
                 lk.unlock();
-                pending = engine_->flush_pending();
+                if (pending) pending = engine_->flush_pending();
+                if (const int64_t t = now_ms(); t - polled_ms >= every) {
+                    polled_ms = t;
+                    engine_->idle_poll();
+                }
                 continue;
             }
             if (stop_) return;
@@ -2662,11 +2777,18 @@ void DigitalDecoder::run() {
                 queued_s_ = queue_.empty() ? 0.0 : queued_s_ - b.dur;
                 have = true;
             }
+            // the selection this block belongs to: a switch from here on is
+            // the next turn's (reset_pending_)
+            reset = reset_pending_.exchange(false);
+            m = mode();
+            plugin = plugin_id();
+            sel = selection();
         }
-        if (reset_pending_.exchange(false)) engine_->reset_all();
-        engine_->configure(mode(), options(), plugin_id());
-        want_mc_.store(mode() != Mode::OFF && engine_->multichannel(), std::memory_order_relaxed);
-        if (have && mode() != Mode::OFF) {
+        if (reset) engine_->reset_all();
+        engine_->configure(m, options(), plugin, sel);
+        want_mc_.store(m != Mode::OFF && engine_->multichannel(), std::memory_order_relaxed);
+        if (have && m != Mode::OFF) {
+            fed_ms = polled_ms = now_ms();   // (process() reads every plugin)
             if (b.am > 0) {
                 engine_->process_array(b.x.data(), b.am, b.ns, b.rate, b.rf, b.pos);
             } else {

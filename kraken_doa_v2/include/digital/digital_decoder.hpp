@@ -220,6 +220,11 @@ public:
     int vfo() const { return vfo_id_.load(std::memory_order_relaxed); }
     void set_mode(Mode m, const std::string& plugin = "");
     Mode mode() const { return mode_.load(std::memory_order_relaxed); }
+    // counts the changes of mode / plugin: a queued block and a plugin's
+    // output of an earlier selection are dropped
+    uint32_t selection() const { return selection_.load(); }
+    // the RF of the last block pushed (the engine may still work on older ones)
+    double fed_rf() const { return fed_rf_.load(std::memory_order_relaxed); }
     std::string plugin_id() const;
     // the plugin whose data this decoder shows: the fixed one, or in AUTO the
     // detected one ("" = none yet / off)
@@ -367,6 +372,8 @@ private:
     mutable std::mutex lead_mu_;
     std::string lead_tid_, lead_tlabel_;
     std::atomic<Mode> mode_{Mode::OFF};
+    std::atomic<uint32_t> selection_{0};       // changed under q_mu_, with mode_ and plugin_id_
+    std::atomic<double> fed_rf_{0};
     std::atomic<bool> reset_pending_{false};   // set_mode -> worker reconfigures + resets
     mutable std::mutex opt_mu_;
     Options opts_;
@@ -430,6 +437,7 @@ private:
         std::vector<AuxBlock> aux;               // internal streams (push's aux)
         double dur = 0;                          // seconds of signal (the queue's cap)
         bool cal = false;   // heimdall's calibration noise (kp::Host::calibrating)
+        uint32_t sel = 0;                        // DigitalDecoder::selection() it was captured for
         // known lost before this block (note_lost, blocks the queue dropped), in samples of the
         // VFO's stream: lost = what its own plugins missed (the VFO samples), lost_pos = the
         // stream positions the internal streams' plugins missed (a dropped block's own count for
