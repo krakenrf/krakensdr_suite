@@ -2385,8 +2385,8 @@ body.edu-on .doa-display .edu {display:block}
 .edl-tab td.mv {color:var(--warn)}
 #edl-msg.bad {color:var(--bad)}
 .edu-rx {background:var(--s4);border:1px solid var(--l1);border-radius:7px;margin:0 0 6px;padding:4px 8px}
-.edu-rx-h {display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;color:var(--t2);padding:2px 0}
-.edu-rx-sub {color:var(--t5);font-size:12px;flex:1}
+.edu-rx-h {display:flex;align-items:center;gap:8px;cursor:pointer;font-size:16px;font-weight:600;color:var(--t0);padding:2px 0}
+.edu-rx-sub {color:var(--t4);font-size:13px;font-weight:normal;flex:1}
 .edu-rx.closed .edu-rx-b {display:none}
 .edu-rx.closed .edu-rx-chev {transform:rotate(-90deg)}
 canvas.edu-al {display:block;width:100%;height:150px}
@@ -2401,7 +2401,9 @@ canvas.edu-lg {display:block;width:100%;height:140px}
 .edu-tab td {color:var(--t1);text-align:right;padding:1px 4px;white-space:nowrap}
 .edu-tab th:first-child, .edu-tab td:first-child {text-align:left}
 .edu-tab tr.off td {color:var(--t6)}
-.edu-cap {font-size:12px;color:var(--t5);margin:6px 0 3px;text-align:center}
+.edu-cap {font-size:13px;line-height:20px;color:var(--t3);margin:12px 0 5px;padding:3px 8px;text-align:center;background:var(--l1);border-radius:4px}
+.edu-cap b {font-size:16px;font-weight:600;color:var(--t0)}
+.edu-rx-b > .edu-cap:first-child {margin-top:5px}
 .doa-display .ti {background:var(--l2);padding:4px 8px;border-radius:3px;margin:5px 0;text-align:center;font-size:12px;color:var(--ac-t)}
 
 /* Decimator list in sidebar */
@@ -5027,14 +5029,14 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <span>Receivers</span><span class="edu-rx-sub" id="edu-rx-sub"></span><svg class="ic edu-rx-chev" aria-hidden="true"><use href="#i-chev-d"/></svg>
             </div>
             <div class="edu-rx-b" id="edu-rx-b">
-              <div class="edu-cap" title="Each square is one sample, numbered; a channel's samples slide into line with CH0's as its lag is calibrated">Sample alignment</div>
+              <div class="edu-cap" title="Each square is one sample, numbered; a channel's samples slide into line with CH0's as its lag is calibrated"><b>Sample alignment</b></div>
               <canvas class="edu-al" id="edu-al"></canvas>
-              <div class="edu-cap" id="edu-xc-cap" title="Each channel correlated with CH0 against the lag in samples; the peak's lag is the channel's sample offset">Cross-correlation with CH0</div>
+              <div class="edu-cap" id="edu-xc-cap" title="Each channel correlated with CH0 against the lag in samples; the peak's lag is the channel's sample offset"><b>Cross-correlation with CH0</b></div>
               <div class="edu-lagg" id="edu-lagg"></div>
-              <div class="edu-cap" id="edu-ph-cap" title="Arrow: the phase now; shorter = less coherent. Ring: the phase expected from MUSIC's bearing">Phase vs CH0 · ○ expected</div>
+              <div class="edu-cap" id="edu-ph-cap" title="Arrow: the phase now; shorter = less coherent. Ring: the phase expected from MUSIC's bearing"><b>Phase vs CH0</b> · ○ expected</div>
               <div class="edu-phr"><canvas class="edu-pz" id="edu-pz-rx" title="Each channel's phase now"></canvas><canvas class="edu-phh" id="edu-phh-rx" title="Each channel's phase, last 30 s"></canvas></div>
               <div class="edu-chl" id="edu-chl-rx"></div>
-              <div class="edu-cap" id="edu-st-cap" title="Each channel's I (bars) and Q (line) bytes, with a Gaussian of the same mean and spread">Histograms</div>
+              <div class="edu-cap" id="edu-st-cap" title="Each channel's I (bars) and Q (line) bytes, with a Gaussian of the same mean and spread"><b>Histograms</b></div>
               <canvas class="edu-hist" id="edu-hist"></canvas>
               <table class="edl-tab edu-st-tab" id="edu-st-tab"></table>
             </div>
@@ -18471,7 +18473,7 @@ function eduSideHtml(id) {
 function eduPanelHtml(id) {
   return `<div class="edu-cap" id="edu-cap-${id}"></div>` +
     `<canvas class="edu-eig" id="edu-eig-${id}" title="The covariance's eigenvalues: those above the noise floor are the sources"></canvas>` +
-    `<div class="edu-cap">Covariance R · magnitude (mean diagonal 1) · phase</div>` +
+    `<div class="edu-cap"><b>Covariance R</b> · magnitude (mean diagonal 1) · phase</div>` +
     `<div class="edu-phr"><canvas class="edu-rm" id="edu-rm-${id}" title="|R|: each pair of channels' correlation"></canvas>` +
     `<canvas class="edu-rm" id="edu-ra-${id}" title="arg R: each pair of channels' phase difference"></canvas></div>` +
     '';
@@ -18517,6 +18519,13 @@ function eduToggle(k) {
   for (const id in doaPlots) { const p = doaPlots[id]; if (p) p.draw(); eduDrawPanel(id); }
 }
 // a canvas's bitmap at its on-screen size: the 2D context in CSS pixels, or null (hidden)
+// a graph's heading: its name (up to the first ·) in bold, the details after it
+function eduCap(el, t) {
+  if (!el || el.textContent === t) return;
+  const k = t.indexOf(' · '), b = document.createElement('b');
+  b.textContent = k < 0 ? t : t.slice(0, k);
+  el.replaceChildren(b, k < 0 ? '' : t.slice(k));
+}
 function eduCanvas(cv) {
   const w = cv.clientWidth, h = cv.clientHeight, dpr = window.devicePixelRatio || 1;
   if (w < 20 || h < 10) return null;
@@ -18713,7 +18722,7 @@ function eduDrawPanel(id) {
     const t = `Eigenvalues · MUSIC: ${e.sdim} source${e.sdim === 1 ? '' : 's'} ` + (e.est >= 0 ? `(Auto, estimate ${e.est})` : '(set)') +
       (ns && nl ? ` · N = ${ns} × ${nl}` : '') + (e.is3d ? ' · 3D: max over elevation' : '') +
       (e.smoothL ? ` · curves smoothed, ${e.smoothL}-element subarrays` : '');
-    if (cap.textContent !== t) cap.textContent = t;
+    eduCap(cap, t);
   }
   const eig = $id(`edu-eig-${id}`), E = eig && eduCanvas(eig);
   if (E && e.eig.length) {
@@ -18990,7 +18999,7 @@ function eduXcFeed() {
   const cap = $id('edu-xc-cap');
   if (cap) {
     const t = `Cross-correlation with CH0 · N = ${x.n} · ` + (x.noise ? 'noise source' : 'antennas');
-    if (cap.textContent !== t) cap.textContent = t;
+    eduCap(cap, t);
   }
   for (let i = 1; i < M; i++) {
     const c = x.ch[i];
@@ -19101,7 +19110,7 @@ function eduHistDraw() {
   const cap = $id('edu-st-cap');
   if (cap) {
     const t = !st ? 'Histograms: waiting' : `Histograms · N = ${st.n} per channel · ` + (st.noise ? 'noise source' : 'antennas');
-    if (cap.textContent !== t) cap.textContent = t;
+    eduCap(cap, t);
   }
   if (!st || !st.ch || !st.ch.length) return;
   const H = $id('edu-hist'), CH = H && eduCanvas(H);
@@ -19305,7 +19314,7 @@ function eduOffRender() {
   if (o.snr !== undefined) put('edv-snr', o.snr);
   if (eduOff) $id('edv-on').checked = o.errors !== false;
   const pc = $id('edu-ph-cap'), pt = 'Phase vs CH0 · ○ expected' + (eduSim() ? ' · simulated signal' : '');
-  if (pc && pc.textContent !== pt) pc.textContent = pt;
+  eduCap(pc, pt);
   const mp = $id('edv-mp'), ps = o.paths || [];
   if (mp.querySelectorAll('button').length !== ps.length) {
     const f = (k, i, lo, hi, t) => `<input type="number" id="edv-m${k}${i}" min="${lo}" max="${hi}" step="1" title="${t}" onchange="eduOffSend()">`;
