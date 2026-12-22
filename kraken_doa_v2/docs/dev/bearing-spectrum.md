@@ -13,7 +13,7 @@ kraken_doa.html "BEARING SPECTRUM":**
   the 2.4 MHz shows its direction at a glance - signals from one direction
   share a colour, a hopper or a short burst shows where it came from, an
   interferer stands out from its neighbours
-- MUSIC DoA > **Bearing colours**, the row under DoA on / off: a switch
+- MUSIC DoA > **Colour by DoA** ("Bearing colours" until 2026-12-22), the row under DoA on / off: a switch
   (`.sw`) with a `?` tip, the legend ring at its right, and the state /
   park-reason line under it (`.sb-note`, hidden while empty) - moved there
   from Display on 2026-11-19, the user's call; written to the page rules
@@ -178,7 +178,7 @@ kraken_doa.html "BEARING SPECTRUM":**
   it says the receiver is older). An older page never sends it and never gets
   a type 9 frame or the state (it ignores the `BIN_DOA` sync_cmd); an older
   receiver echoes both commands as sync_cmd and sends nothing else - the page
-  shows "This receiver has no bearing colours"
+  shows "This receiver can't colour by DoA"
 - Type 9, little-endian, 32-byte header: u32 9 | u8 display (0) | u8 flags (1
   ULA front assumed, 2 3D horizon, 4 every point's azimuth is its bearing) |
   u8 elements | u8 topology (0 UCA, 1 ULA, 2 custom) | u32 view seq | u32 n

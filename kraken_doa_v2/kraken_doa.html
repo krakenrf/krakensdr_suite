@@ -2523,6 +2523,9 @@ html.sb-drag-on,html.sb-drag-on * {cursor:grabbing !important;user-select:none !
 /* rows: label column | control | unit / value */
 .sidebar .ctrl-row {margin:5px 0;gap:6px;min-height:26px}
 .sidebar .ctrl-row > label:first-child:not([style]) {flex:0 0 100px;min-width:0;display:flex;align-items:center;font-size:12.5px;color:var(--t3);white-space:nowrap}
+/* a label that fills its column: its ? keeps clear of the control */
+.sidebar .ctrl-row > label.lb-tight:first-child {letter-spacing:-.2px}
+.sidebar .ctrl-row > label.lb-tight .help {margin-left:4px}
 .sidebar input[type="number"],.sidebar input[type="text"],.sidebar input[type="password"],.sidebar input[type="search"],.sidebar select,
 .sidebar .ctrl-row input[type="number"],.sidebar .ctrl-row input[type="text"],.sidebar .ctrl-row select,.sidebar .sf-bar input,
 #decimator-list input[type="text"],#decimator-list input[type="number"],#decimator-list select {
@@ -3665,9 +3668,9 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
         <!-- BEARING SPECTRUM: the switch, its legend ring and its state (see the BEARING SPECTRUM script block). Its own
              switch, independent of DoA on / off; the box is coherent-only, as the mode is -->
         <div class="ctrl-row">
-          <label for="bin-doa-cb">Bearing colours<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Colours the spectrum and waterfall by the direction each signal comes from, as on the DoA ring. Hover the spectrum for the bearing. Coherent mode only; uses up to a quarter of a Pi core.</span></span></label>
+          <label for="bin-doa-cb" class="lb-tight">Colour by DoA<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Colours the spectrum and waterfall by the direction each signal comes from, as on the DoA ring. Hover the spectrum for the bearing. Coherent mode only; uses up to a quarter of a Pi core.</span></span></label>
           <input type="checkbox" class="sw" id="bin-doa-cb" onchange="binDoaSet(this.checked)">
-          <canvas id="bin-doa-legend" width="48" height="48" style="width:48px;height:48px;margin-left:auto" title="Bearing colours: the colour of each direction"></canvas>
+          <canvas id="bin-doa-legend" width="48" height="48" style="width:48px;height:48px;margin-left:auto" title="The colour of each direction"></canvas>
         </div>
         <div class="sb-note" id="bin-doa-status"></div>
         <div class="ctrl-row">
@@ -17592,7 +17595,7 @@ swpStatus();
 // ============================================================================
 // BEARING SPECTRUM (FFT message type 9, BIN_DOA:) - docs/dev/bearing-spectrum.md
 // ----------------------------------------------------------------------------
-// With "Bearing colours" on (the MUSIC DoA box, under DoA ON/OFF; the receiver's setting, BIN_DOA:0|1,
+// With "Colour by DoA" on (the MUSIC DoA box, under DoA ON/OFF; the receiver's setting, BIN_DOA:0|1,
 // synced to every page) the receiver estimates a bearing for every point of
 // the main spectrum view and sends it (type 9) just before that view's type
 // 7 frame: u32 9 | u8 display | u8 flags (1 ULA front half, 2 3D horizon,
@@ -17683,7 +17686,7 @@ function binDoaApply(on) {
 }
 function binDoaStateText() {
   const s = binDoaState;
-  if (!binDoaHelloOk) return binDoaHelloTries > 4 ? 'This receiver has no bearing colours (an older kraken_doa)' : '';
+  if (!binDoaHelloOk) return binDoaHelloTries > 4 ? 'This receiver can\'t colour by DoA (an older kraken_doa)' : '';
   if (!s || !s.on) return '';
   if (s.state === 'running') return `Running · ${s.elements} antennas · FFT ${s.fft}` + (s.coverage < 100 ? ` · ${s.coverage} % of the samples (CPU limit)` : '');
   if (s.state === 'parked') return 'Paused: ' + (s.reason || '');
