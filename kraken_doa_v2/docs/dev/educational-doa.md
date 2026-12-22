@@ -353,7 +353,8 @@ UCA accuracy table; `MUSICProcessor::eduParametricLocked`; trailer flags
   use), **Measure + Apply Phase Corrections** (`phase`), **Apply Phase
   Corrections** (`apply`; enabled when the last measurement isn't the one
   applied: `measurement.applied`), **Clear**. The two measuring ones need
-  the samples in sync. **Scramble by** (10 .. 10000 samples, a log scale of
+  the samples in sync. **Scramble samples** (Scramble lags until later that
+  day), its slider **Scramble by** (10 .. 10000 samples, a log scale of
   two-digit numbers, `kraken_edu_scr` in this browser) sends
   `EDU_CAL:scramble:<max>`; the reply shows heimdall's `lags`.
   Test `em/t_scr.py` 27/27

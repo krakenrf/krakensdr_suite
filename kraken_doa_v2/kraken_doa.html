@@ -3727,7 +3727,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
         </div>
         <div class="edl-btns">
           <button class="btn sm" id="edl-lag" onclick="eduCalSend('lag', this)" title="Line the samples up (the lag servo)">Sync samples</button>
-          <button class="btn sm" id="edl-scr" onclick="eduCalSend('scramble:' + eduScrMax(), this)" title="Move every channel's samples to a random lag, up to the slider's">Scramble lags</button>
+          <button class="btn sm" id="edl-scr" onclick="eduCalSend('scramble:' + eduScrMax(), this)" title="Move every channel's samples to a random lag, up to the slider's">Scramble samples</button>
         </div>
         <div class="edl-grp">Phase</div>
         <div class="edl-btns edl-b1">
@@ -18220,10 +18220,10 @@ const EDU_FONT = '11px Arial';  // the panel's graphs' labels       // the linea
 // drawing order, MUSIC last (on top). Data colours (docs/dev/theme.md: not the palette): >= 3.9:1 on the
 // plot well, >= 3:1 on white; the dash patterns tell them apart without colour
 const EDU_ALGOS = [
-  {k: 'bartlett', name: 'Bartlett', col: '#c58a00', dash: [7, 4], w: 1.6},
-  {k: 'capon', name: 'Capon', col: '#4a8fe0', dash: [], w: 1.6},
-  {k: 'mem', name: 'MEM', col: '#25a07a', dash: [2, 3], w: 1.9},
-  {k: 'music', name: 'MUSIC', col: '#c55553', dash: [], w: 2.2},
+  {k: 'bartlett', name: 'Bartlett', col: '#c58a00', dash: [7, 4], w: 0.6},
+  {k: 'capon', name: 'Capon', col: '#4a8fe0', dash: [], w: 0.6},
+  {k: 'mem', name: 'MEM', col: '#25a07a', dash: [2, 3], w: 0.9},
+  {k: 'music', name: 'MUSIC', col: '#c55553', dash: [], w: 1.2},
 ];
 // the parametric estimates (no curve: a marker per source); shape tells them apart without colour
 const EDU_EST = {1: {k: 'esprit', name: 'ESPRIT', col: '#a675dd', shape: 'diamond'},
@@ -18426,9 +18426,7 @@ function eduDrawPolar(p) {
     if (!an) continue;
     const [x, y] = p.azPos(an.az, r);
     ctx.save();
-    ctx.strokeStyle = c.a.col; ctx.fillStyle = c.a.col; ctx.lineWidth = c.a.k === 'music' ? 2.5 : 1.6; ctx.setLineDash(c.a.dash);
-    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(x, y); ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.fillStyle = c.a.col;   // the peak: a dot on the rim, no line to it
     ctx.beginPath(); ctx.arc(x, y, c.a.k === 'music' ? 5 : 4, 0, 2 * Math.PI); ctx.fill();
     ctx.restore();
   }
@@ -18747,7 +18745,7 @@ function eduDrawPanel(id) {
 // heimdall's manual calibration steps; every control drawn from heimdall's state (no optimistic update)
 // ----------------------------------------------------------------------------
 const EDU_CAL_NAMES = {mode: 'Manual', noise: 'Noise source', check: 'Check', lag: 'Sync samples', measure: 'Measure Phase', phase: 'Measure + Apply Phase Corrections',
-  full: 'Full calibration', apply: 'Apply Phase Corrections', clear: 'Clear', scramble: 'Scramble lags',
+  full: 'Full calibration', apply: 'Apply Phase Corrections', clear: 'Clear', scramble: 'Scramble samples',
   cancel: 'Stop the shift', shift: 'Shift lags'};
 // Scramble by: 10 .. 10000 samples, a log scale of round numbers (20 steps a decade); remembered in this browser
 function eduScrMax() {

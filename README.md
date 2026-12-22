@@ -569,7 +569,7 @@ and has **Check Calibration** and **Full Recalibration**.
 **Manual calibration.** The KrakenSDR DOA page's **Educational** mode
 (operating mode selector) has a **Calibration lab**: its **Manual** switch
 stops heimdall's automatic calibration, and you then run each step
-yourself - the **Noise source**, **Sync samples** and **Scramble lags**
+yourself - the **Noise source**, **Sync samples** and **Scramble samples**
 (moves each channel's samples to a random lag, up to the slider's 10 to
 10000 samples, so you can sync them again), **Measure Phase**, **Apply Phase
 Corrections** (or both at once: **Measure + Apply Phase Corrections**) and
