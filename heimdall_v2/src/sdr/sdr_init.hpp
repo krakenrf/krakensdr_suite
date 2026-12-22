@@ -124,6 +124,10 @@ bool rf_frequency_valid(uint64_t rf_hz);
 // on every open tuner, RTL2832 AGC loop off. Diagnostic/tuning aid (control
 // port set_if_vga); the next gain change re-applies the configured step.
 bool set_if_vga_all(int index, const std::vector<std::unique_ptr<SDRDevice>>& devices);
+// The manual-gain IF VGA step that every gain change applies (0-15). Default
+// R820T_IF_VGA_MANUAL_IDX; --wideband_2G4 sets WB2G4_IF_VGA_MANUAL_IDX at start-up.
+void set_manual_if_vga_index(int index);
+int manual_if_vga_index();
 // One tuner's gain as update_sdr_settings writes it (tenths of a dB, -1 = the
 // tuner's AGC): the gain mode, the fixed IF VGA step that goes with it
 // (R820T_IF_VGA_*), the gain. Caller holds device_io_mutex. True = all written.

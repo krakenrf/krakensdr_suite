@@ -354,6 +354,7 @@ std::string TcpControlServer::build_status_json(bool as_reply) {
                << "\"center_freq\":" << current_frequency.load() << ","
                << "\"gain\":" << (current_gain.load() == -1 ? -1 : current_gain.load() / 10.0f) << ","
                << "\"sample_rate\":" << SAMPLE_RATE << ","
+               << "\"if_vga_index\":" << manual_if_vga_index() << ","
                << "\"rtl_tcp_channel\":" << rtl_tcp_channel.load()
                << "},"
                << "\"num_channels\":" << active_num_elements.load() << ","
@@ -1215,9 +1216,9 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
     // Wideband variant: LO synthesizer output drive current (0-7). The LO is
     // shared by all mixers, so a drive change is common-mode across channels
     // and does not invalidate the phase calibration - no recal is triggered.
-    // Diagnostic: fix the R820T IF VGA step on all tuners,
-    // {"command":"set_if_vga","index":0-15}. Not persisted; the next gain
-    // change re-applies the configured step (R820T_IF_VGA_* in config.h).
+    // Set the R820T IF VGA step on all tuners, {"command":"set_if_vga","index":0-15}.
+    // Later gain changes keep this step (manual gain); it is not saved, a
+    // restart returns to the mode's default (R820T_IF_VGA_* / WB2G4_IF_VGA_*).
     if (json_str.find("\"set_if_vga\"") != std::string::npos) {
         size_t pos = json_str.find("\"index\":");
         if (pos == std::string::npos) {

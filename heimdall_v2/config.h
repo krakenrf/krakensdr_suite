@@ -47,7 +47,8 @@
 // source clips ~13% of samples, costing <= ~0.26 deg of phase (simulated). The
 // RF gain does not reduce the noise-source level (it also compresses the tuner
 // front end); strong antenna signals may need a lower RF gain (e.g. 42 dB).
-// Runtime override for tuning: control port {"command":"set_if_vga","index":N}.
+// Runtime override: control port {"command":"set_if_vga","index":N}; it holds
+// across gain changes until the next restart (status JSON settings.if_vga_index).
 #define R820T_IF_VGA_MANUAL_IDX 8
 #define R820T_IF_VGA_AUTO_IDX   11
 #define RTL_TUNER_MIN_HZ 24000000ULL    // R820T/R860 tuning range; every retune
@@ -166,6 +167,12 @@
 #define WB2G4_LO_MIN_HZ       930000000ULL
 #define WB2G4_LO_MAX_HZ      1120000000ULL
 #define WB2G4_DEFAULT_RF_HZ  2450000000ULL   // startup RF when the saved one is out of range
+// --wideband_2G4 runs the KrakenSDR at a low RF gain (~8-20 dB). With the IF VGA at
+// step 8 the receiver noise in the 8-bit stream is then ~0.5 LSB rms (undithered):
+// weak narrowband signals get a 10-25 deg quantisation phase error that changes
+// with every R820T tune / restart. Step 11 (+10.5 dB, ~1.1 LSB) removes it
+// (Array-2400 restart spread 15-28 deg -> 1-3 deg; docs/dev/if-vga-quantization).
+#define WB2G4_IF_VGA_MANUAL_IDX 11
 // CH0-chip GPIO1..GPIO6 = the KrakenSDR's CH0..CH4 bias tees (GPIO6 unused).
 // Array-2400 as built: the board runs from USB (the KrakenSDR bias tees
 // can't supply its current), LNAs and RF switch always powered; only the CH0

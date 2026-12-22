@@ -393,6 +393,14 @@ std::vector<DeviceMapping> enumerate_devices_by_serial() {
 // (rtlsdr_vga_control in the fork); later gain calls keep it. Call after every
 // gain-mode / gain change - an auto-gain switch would otherwise keep the manual
 // index. Non-R820T tuners return -1 (no IF VGA to fix).
+// Manual-gain IF VGA step in use: R820T_IF_VGA_MANUAL_IDX, the board profile's
+// own step (--wideband_2G4) or the last set_if_vga command.
+static std::atomic<int> g_manual_if_vga{R820T_IF_VGA_MANUAL_IDX};
+void set_manual_if_vga_index(int index) {
+    if (index >= 0 && index <= 15) g_manual_if_vga.store(index);
+}
+int manual_if_vga_index() { return g_manual_if_vga.load(); }
+
 static int set_fixed_if_vga(rtlsdr_dev_t* dev, bool auto_gain) {
     // Generic RTL-SDR mode: a tuner without that VGA (E4000, FC001x, FC2580)
     // has nothing to fix - not a failed gain change. (A KrakenSDR's tuners are
@@ -402,12 +410,13 @@ static int set_fixed_if_vga(rtlsdr_dev_t* dev, bool auto_gain) {
         if (t != RTLSDR_TUNER_R820T && t != RTLSDR_TUNER_R828D) return 0;
     }
     return rtlsdr_set_tuner_if_mode(dev, 10000 + (auto_gain ? R820T_IF_VGA_AUTO_IDX
-                                                            : R820T_IF_VGA_MANUAL_IDX));
+                                                            : g_manual_if_vga.load()));
 }
 
 bool set_if_vga_all(int index, const std::vector<std::unique_ptr<SDRDevice>>& devices) {
     if (index < 0 || index > 15) return false;
     std::lock_guard<std::recursive_mutex> dev_lock(device_io_mutex);
+    set_manual_if_vga_index(index);   // held across later gain changes
     bool ok = true;
     for (const auto& d : devices) {
         if (d && d->dev && rtlsdr_set_tuner_if_mode(d->dev, 10000 + index) < 0) ok = false;

@@ -434,6 +434,7 @@ int main(int argc, char* argv[]) {
                    strcmp(argv[i], "--wideband_2g4") == 0 || strcmp(argv[i], "--wideband-2g4") == 0) {
             downconverter.enabled = true;
             wb_set_profile(WbVariant::ARRAY_2G4);
+            set_manual_if_vga_index(WB2G4_IF_VGA_MANUAL_IDX);   // low RF gain: keep the stream dithered
         } else if (strcmp(argv[i], "--kerberos") == 0) {
             kerberos_mode = true;
         } else if (strcmp(argv[i], "--kerberos_sw") == 0 || strcmp(argv[i], "--kerberos-sw") == 0) {
@@ -462,7 +463,8 @@ int main(int argc, char* argv[]) {
                       << "                          tuners at the " << WB2G4_IF_HZ / 1e6 << " MHz IF, LO = RF - IF,\n"
                       << "                          RF " << (WB2G4_IF_HZ + WB2G4_LO_MIN_HZ) / 1e6 << "-"
                       << (WB2G4_IF_HZ + WB2G4_LO_MAX_HZ) / 1e6 << " MHz; its noise source and RF switches\n"
-                      << "                          on the CH0 GPIOs, the internal noise source stays off\n"
+                      << "                          on the CH0 GPIOs, the internal noise source stays off;\n"
+                      << "                          R820T IF VGA step " << WB2G4_IF_VGA_MANUAL_IDX << " (low RF gain)\n"
                       << "  --kerberos              KerberosSDR: no noise-source RF switch (noise coupled\n"
                       << "                          via directional coupler). Manual calibration only -\n"
                       << "                          disconnect the antennas, then press Recalibrate in the\n"

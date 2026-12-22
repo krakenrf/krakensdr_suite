@@ -90,6 +90,8 @@ Open point: the 0.5 LSB was measured in heimdall's compensated output stream. Wh
 
 ## 5. Recommendations
 
+Status: items 1 and 2 are implemented in heimdall. `--wideband_2G4` starts with IF VGA step 11 (`WB2G4_IF_VGA_MANUAL_IDX` in `config.h`), a `set_if_vga` command now holds across gain changes until the next restart, and the status JSON reports the step in use as `settings.if_vga_index`. The other modes keep step 8. An automatic choice of the step from the measured stream noise is not implemented.
+
 1. **`--wideband_2G4` (and any low RF gain):** run the R820T IF VGA at step 11–12 instead of 8, or better, choose the step at start-up and after every gain change so that the receiver noise in the stream is ≥ 1 LSB rms. Keep the same step for calibration and operation (a VGA change shifts each dongle's phase differently).
 2. **`set_gain` currently re-applies the configured VGA step:** a runtime `set_if_vga` override is lost on the next gain change. The chosen step has to survive gain changes.
 3. **Calibration noise level:** a higher VGA lifts the calibration noise too. The Array-2400 with one noise amplifier stage clips 0.1 % at VGA 11 and 4–6 % at VGA 13. Keep one stage, with an optional pad for margin.
