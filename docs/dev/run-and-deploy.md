@@ -50,6 +50,23 @@ network access checks, git secret guards.
 - Headless mode has no supervisor: when heimdall ends on its own, run.sh
   exits with heimdall's status (1 = startup failure, 128+N = killed by signal
   N, e.g. 139 for a crash); a stop it was asked for (Ctrl+C / TERM) exits 0.
+- **A silent dongle** (2026-12-23, `scripts/usb_watch.py`, Linux): a dongle can
+  stop sending samples while its USB link stays up. heimdall waits for that
+  channel, so the others report "L1 overflow: sample drain fell behind" with
+  the silent one's L1 at 0; restarting heimdall doesn't help, a USB reset
+  does (seen on serial 1004: `urbnum` frozen, the others at 148/s). run.sh runs
+  `usb_watch.py watch` beside heimdall (`--usb-watch` of the supervisor, and
+  headless mode). A dongle heimdall has open whose kernel transfer count
+  (sysfs `urbnum`) stays under a tenth of the busiest one's for 10 s is
+  silent; all of them silent is not (starting, reopening). Then: SIGTERM to
+  heimdall (SIGKILL after 15 s), `USBDEVFS_RESET` on that dongle only, exit 3,
+  and heimdall is started again (headless: the client too, `USB_RESET_EXIT`).
+  Two resets in a row at most, then heimdall runs unwatched until the next
+  start (10 minutes of running starts the count anew). Log:
+  `logs/usb_reset.log`. `USB_RESET=0` turns it off; `usb_watch.py check PID`
+  prints the rates and touches nothing. Not covered: Docker, Windows, macOS,
+  a dongle heimdall can't open at all, one that needs its power cut. Tested
+  with stub programs and fake counters, not on a dongle that hung by itself
 - Testing a COPY of run.sh still stops the live stack: before starting it
   replaces any tmux session named `$TMUX_SESSION` (default `krakensdr`) and
   sweeps stale heimdall/kraken_doa processes - give the copy its own

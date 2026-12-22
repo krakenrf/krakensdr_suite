@@ -121,6 +121,7 @@ Options:
 | `--ext_noise` | Add-on antenna array with its own noise source on the CH0 bias tee |
 | `NO_TMUX=1 ./run.sh` | No terminal dashboards; log to `logs/` instead |
 | `NO_AUTOBUILD=1 ./run.sh` | Don't build first (see below) |
+| `USB_RESET=0 ./run.sh` | Don't reset a dongle that stops sending samples (Linux) |
 
 **Automatic build.** If a program isn't built yet, was built for another CPU
 (an SD card moved from a Pi 5 to a Pi 4) or is older than a `git pull`,
