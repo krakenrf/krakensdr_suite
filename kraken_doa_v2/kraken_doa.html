@@ -3805,7 +3805,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <span class="cv" id="est-sources-val" style="display:none"></span>
           </div>
           <div class="ctrl-row">
-            <label>Array offset<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Rotates the reported bearing to match the array's physical mounting.</span></span></label>
+            <label>Array offset<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">How far the array is turned on its mount, counter-clockwise from the front (ring: 0 = ANT0 in front). <b>Heading</b> (Station Information) is where the front points on the compass. Don't enter the same turn in both.</span></span></label>
             <input type="number" id="music-array-offset" min="-359" max="359" step="1" value="0" style="width:60px" onchange="updateArrayOffset(this.value)">
             <span class="u">°</span>
           </div>
@@ -3941,7 +3941,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <input type="number" id="static-lon" value="0" step="any" style="width:115px" onchange="setStaticLocation()">
           </div>
           <div class="ctrl-row">
-            <label>Heading</label>
+            <label>Heading<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Where the front points: degrees clockwise from true north. If the array is turned on its mount, enter that in <b>Array offset</b> instead. Fixed station: leave the offset at 0 and enter ANT0's compass direction here.</span></span></label>
             <input type="number" id="static-heading" value="0" min="0" max="360" step="any" style="width:80px" onchange="setStaticLocation()">
             <span class="u">°</span>
           </div>
