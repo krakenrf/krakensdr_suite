@@ -42,9 +42,13 @@ info_id() {
 print(json.loads(sys.stdin.buffer.read().decode("utf-8"))["id"])' 2>/dev/null | tr -d '\r'
         return "${PIPESTATUS[1]}"
     fi
-    # no python (a bare MSYS2): the shape only
+    # no python (a bare MSYS2): the shape only. The pattern must end at the id:
+    # a "." there doesn't match a 4-byte UTF-8 character (an emoji in a help
+    # text; wchar_t is 16 bits), so a trailing ".*" stops at the first one
     case "$js" in "{"*"}") ;; *) return 1 ;; esac
-    printf '%s' "$js" | sed -n '1s/^{"api":[0-9]*,"id":"\([^"]*\)".*/\1/p'
+    local re='^\{"api":[0-9]+,"id":"([^"]*)"'
+    [[ "$js" =~ $re ]] || return 1
+    printf '%s\n' "${BASH_REMATCH[1]}"
 }
 
 failed=0 n=0
