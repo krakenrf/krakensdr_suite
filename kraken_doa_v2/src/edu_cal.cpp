@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -39,6 +40,23 @@ bool owed = false;            // a status was held back by MIN_GAP: one deferred
 std::atomic<bool> inflight{false};
 std::string busy_action;      // under mtx
 unsigned reply_seq = 0;       // under mtx
+
+// The lab's own connection to heimdall while Educational mode is on (link_main): its 2 Hz status as
+// soon as it is sent, the commands, their replies and - asked for right behind each command - the
+// state after it, all in order. The shared control socket (ingest) is read once a second only: a
+// click took up to 1.5 s to show (2026-12-22); it stays the source while this link is down.
+std::mutex link_mtx;                      // the socket's send / open / close, link_stop
+std::condition_variable link_cv;
+TCPClient link_sock;                      // receives on link_main alone
+std::thread link_thread;
+bool link_stop = false;                   // under link_mtx
+std::atomic<bool> link_up{false};         // connected and a status was heard on it
+struct Asked {                            // the command sent on the link (under mtx)
+    bool active = false, answered = false, ok = false;
+    std::string message, raw;
+    Clock::time_point at;
+} asked;
+constexpr auto REPLY_WAIT = std::chrono::seconds(5);
 
 // The JSON value of top-level member `key` as it is in the text (string with
 // its quotes, object / array balanced, scalar). false: not there.
@@ -114,7 +132,8 @@ std::string state_json_locked() {
 
 // One line from heimdall's shared socket: a status (every one has num_channels)
 // is kept; replies to other commands are not ours. Caller holds mtx. true = tell the pages
-bool handle_line(const std::string& line) {
+// (quiet: the caller sends it)
+bool handle_line(const std::string& line, bool quiet = false) {
     std::string v;
     if (!json_raw(line, "num_channels", v)) return false;
     std::string f;
@@ -130,7 +149,7 @@ bool handle_line(const std::string& line) {
     fields = std::move(f);
     heard = true;
     heard_at = Clock::now();
-    if (!doa_educational.load(std::memory_order_relaxed)) return false;
+    if (quiet || !doa_educational.load(std::memory_order_relaxed)) return false;
     if (heard_at - told_at < MIN_GAP) {
         // Held back - but it may be the newest for a while (statuses come in a
         // burst after a stall, then 2 Hz): send the latest once the gap is over,
@@ -183,6 +202,124 @@ bool is_object(const std::string& s) {
     return d == 0;
 }
 
+// A reply line (it has "status"): its verdict and text, and the whole object when it can be embedded
+void read_reply(const std::string& line, const std::string& status, bool& ok, std::string& message, std::string& raw) {
+    json_find(line, "message", message);
+    ok = status == "success";
+    if (!ok && message == "Unknown command") message = "this heimdall is too old for it - update it";
+    if (message.empty()) message = ok ? "done" : "heimdall refused it";
+    if (is_object(line) && line.size() < 8192) raw = line;
+}
+
+// The command on the lab's link is over: free the lab, tell the pages (with the state heard since)
+void finish_asked(bool ok, const std::string& message, const std::string& raw) {
+    std::string action;
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        if (!asked.active) return;
+        asked = Asked();
+        action = busy_action;
+    }
+    std::cout << "Calibration lab: " << action << (ok ? " - " : " failed - ") << message.substr(0, 200) << std::endl;
+    inflight.store(false);
+    tell_reply(action, ok, message, raw);
+}
+
+// One line of the lab's link: a status broadcast, a command's reply, or the get_status reply behind it
+void link_line(const std::string& line) {
+    std::string st, v, msg;
+    const bool reply = json_find(line, "status", st), state = json_raw(line, "num_channels", v);
+    if (reply && !state) {
+        std::lock_guard<std::mutex> lock(mtx);
+        if (!asked.active || asked.answered) return;
+        asked.answered = true;
+        read_reply(line, st, asked.ok, asked.message, asked.raw);
+        return;
+    }
+    if (!state) return;
+    Asked done;
+    bool tell = false;
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        link_up.store(true);
+        if (reply && asked.active && asked.answered) done = asked;
+        // (a broadcast between a command and its reply is from before it: the page keeps the click)
+        if (handle_line(line, done.active)) {
+            tell = true;
+            msg = "{\"edu_cal\":" + state_json_locked() + "}";
+        }
+    }
+    if (done.active) finish_asked(done.ok, done.message, done.raw);
+    else if (tell) WebSocketServer::broadcast_json_message(msg);
+}
+
+void link_main() {
+    std::string rx;
+    char buf[8192];
+    auto drop = [&] {
+        link_up.store(false);
+        {
+            std::lock_guard<std::mutex> lk(link_mtx);
+            link_sock.disconnect();
+        }
+        rx.clear();
+        finish_asked(false, "heimdall closed the connection", "");
+    };
+    for (;;) {
+        const bool want = doa_educational.load(std::memory_order_relaxed) && !playback::active();
+        {
+            std::unique_lock<std::mutex> lk(link_mtx);
+            if (link_stop) break;
+            if (!want || !link_sock.is_connected()) {
+                if (want && !link_sock.connect_to_port(TCP_CONTROL_PORT)) link_cv.wait_for(lk, std::chrono::seconds(1));
+                else if (!want && !link_sock.is_connected()) link_cv.wait_for(lk, std::chrono::milliseconds(250));
+            }
+        }
+        if (!want) {
+            if (link_sock.is_connected()) drop();
+            continue;
+        }
+        if (!link_sock.is_connected()) continue;
+        const ssize_t n = link_sock.receive_data(buf, sizeof buf);   // 500 ms timeout
+        if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) { drop(); continue; }
+        if (n > 0) rx.append(buf, static_cast<size_t>(n));
+        size_t nl;
+        while ((nl = rx.find('\n')) != std::string::npos) {
+            link_line(rx.substr(0, nl));
+            rx.erase(0, nl + 1);
+        }
+        if (rx.size() > MAX_PENDING) rx.clear();
+        bool late;
+        Asked a;
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            late = asked.active && Clock::now() - asked.at > REPLY_WAIT;
+            a = asked;
+        }
+        if (late) finish_asked(a.answered && a.ok, a.answered ? a.message : "heimdall did not answer", a.raw);
+    }
+    std::lock_guard<std::mutex> lk(link_mtx);
+    link_up.store(false);
+    link_sock.disconnect();
+}
+
+// The command on the lab's link. false: the link is down (use run())
+bool ask_on_link(const std::string& cmd) {
+    if (!link_up.load()) return false;
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        asked = Asked();
+        asked.active = true;
+        asked.at = Clock::now();
+    }
+    const std::string out = cmd + "\n{\"command\":\"get_status\"}\n";
+    std::lock_guard<std::mutex> lk(link_mtx);
+    if (link_sock.send_data(out.data(), out.size())) return true;
+    std::lock_guard<std::mutex> lock(mtx);
+    asked = Asked();
+    return false;
+}
+
 // The command on a connection of its own; its first reply line is the answer
 // (heimdall's 2 Hz status lines have no "status" member). Worker thread.
 void run(std::string action, std::string cmd) {
@@ -213,11 +350,7 @@ void run(std::string action, std::string cmd) {
                 while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
                 std::string st;
                 if (!json_find(line, "status", st)) continue;   // a status broadcast
-                json_find(line, "message", message);
-                ok = st == "success";
-                if (!ok && message == "Unknown command") message = "this heimdall is too old for it - update it";
-                if (message.empty()) message = ok ? "done" : "heimdall refused it";
-                if (is_object(line) && line.size() < 8192) raw = line;
+                read_reply(line, st, ok, message, raw);
                 break;
             }
             if (rx.size() > 65536) rx.clear();
@@ -277,6 +410,7 @@ std::string command_for(const std::string& a, const std::string& arg, std::strin
 }  // namespace
 
 void ingest(const char* data, size_t n) {
+    if (link_up.load()) return;   // (the lab's own link is ahead of this socket)
     bool tell = false;
     std::string msg;
     {
@@ -320,8 +454,24 @@ std::string handle_command(std::string_view m, bool from_page) {
         busy_action = action;
     }
     std::cout << "Calibration lab: " << action << (arg.empty() ? "" : " " + arg.substr(0, 60)) << " (asking heimdall)" << std::endl;
-    std::thread(run, action, std::move(cmd)).detach();
+    if (!ask_on_link(cmd)) std::thread(run, action, std::move(cmd)).detach();
     return "";
+}
+
+void educational_changed() {
+    std::lock_guard<std::mutex> lk(link_mtx);
+    if (link_stop) return;
+    if (!link_thread.joinable() && doa_educational.load(std::memory_order_relaxed)) link_thread = std::thread(link_main);
+    link_cv.notify_all();
+}
+
+void stop() {
+    {
+        std::lock_guard<std::mutex> lk(link_mtx);
+        link_stop = true;
+    }
+    link_cv.notify_all();
+    if (link_thread.joinable()) link_thread.join();   // (at most a receive timeout, 500 ms)
 }
 
 void leave_educational() {

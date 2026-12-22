@@ -627,8 +627,10 @@ void MUSICProcessor::computeCorrelationMatrixOptimized(const MatrixXcd& X) {
     // Standard covariance: Use Eigen's selfadjointView with rankUpdate
     // This is specifically optimized for R = X * X^H and uses BLAS syrk/herk
     double scale = 1.0 / static_cast<double>(N);
-    correlation_matrix_.setZero();
-    correlation_matrix_.selfadjointView<Eigen::Lower>().rankUpdate(X, scale);
+    if (!simulateCovarianceLocked(N)) {   // (Educational mode's simulated source: no received sample is used)
+        correlation_matrix_.setZero();
+        correlation_matrix_.selfadjointView<Eigen::Lower>().rankUpdate(X, scale);
+    }
 
     // Copy lower triangle to upper for consistency (selfadjointView only fills lower)
     correlation_matrix_.triangularView<Eigen::StrictlyUpper>() =
@@ -751,14 +753,85 @@ void MUSICProcessor::eduParametricLocked(int signal_dim, const Eigen::MatrixXcd&
     }
 }
 
+void MUSICProcessor::EduOffset::activate() {
+    bool err = false;
+    for (double p : phase_deg) err = err || p != 0.0;
+    err = errors && (err || !gain_db.empty());
+    if (!std::isfinite(bearing_deg)) simulated = false;
+    on = std::isfinite(bearing_deg) || err;
+}
+
 void MUSICProcessor::setEduOffset(const EduOffset& o) {
     lock_guard<mutex> config_lock(config_mutex_);
+    const bool sim = o.on && o.simulated;
+    // (the average never mixes received and simulated frames, nor two simulated scenes)
+    if (sim || edu_simulated_.load(std::memory_order_relaxed)) {
+        covariance_avg_valid_ = false;
+        resetAutoSourceTracking();
+    }
     edu_offset_ = o;
+    edu_simulated_.store(sim, std::memory_order_relaxed);
 }
 
 MUSICProcessor::EduOffset MUSICProcessor::getEduOffset() const {
     lock_guard<mutex> config_lock(config_mutex_);
     return edu_offset_;
+}
+
+// The steering vector's phases at a shown bearing (= array-frame angle + the array offset); a 3D
+// array: at the horizon. false: none for this array now
+bool MUSICProcessor::eduSteeringLocked(double shown_deg, Eigen::VectorXcd& a) const {
+    if (num_angles_ <= 0 || !std::isfinite(shown_deg)) return false;
+    const double az = std::fmod(std::fmod(shown_deg - array_offset_deg_, 360.0) + 360.0, 360.0);
+    const int col = static_cast<int>(std::lround(az / angular_resolution_)) % num_angles_;
+    if (current_topology == ArrayTopology::CUSTOM && is_3d_array_) {
+        const int el = static_cast<int>(std::lround(90.0 / elevation_resolution_));
+        const Eigen::Index c = static_cast<Eigen::Index>(col) * num_elevation_angles_ + el;
+        if (!steering_vectors_2d_valid_ || el >= num_elevation_angles_ || c >= steering_vectors_2d_.cols()) return false;
+        a = steering_vectors_2d_.col(c);
+    } else {
+        if (!steering_vectors_valid || col >= steering_vectors.cols()) return false;
+        a = steering_vectors.col(col);
+    }
+    for (Eigen::Index i = 0; i < a.size(); i++) a(i) = std::polar(1.0, std::arg(a(i)));
+    return true;
+}
+
+// What the source and its multipath put on the array (EduOffset's comment). false: no source
+bool MUSICProcessor::eduSourceLocked(Eigen::MatrixXcd& C) const {
+    Eigen::VectorXcd v, a;
+    if (!eduSteeringLocked(edu_offset_.bearing_deg, v)) return false;
+    C.setZero(v.size(), v.size());
+    for (const auto& p : edu_offset_.paths) {
+        if (!eduSteeringLocked(p.bearing_deg, a)) continue;
+        const double rho = std::clamp(p.coherence, 0.0, 1.0), g = std::pow(10.0, p.level_db / 20.0);
+        v += std::polar(rho * g, p.phase_deg * M_PI / 180.0) * a;
+        C.noalias() += (g * g * (1.0 - rho * rho)) * a * a.adjoint();
+    }
+    C.noalias() += v * v.adjoint();
+    return true;
+}
+
+bool MUSICProcessor::simulateCovarianceLocked(int snapshots) {
+    if (!edu_offset_.on || !edu_offset_.simulated || !doa_educational.load(std::memory_order_relaxed)) return false;
+    const int M = static_cast<int>(correlation_matrix_.rows());
+    Eigen::MatrixXcd C;
+    if (M < 1 || !eduSourceLocked(C) || C.rows() != M) return false;
+    C *= std::pow(10.0, edu_offset_.snr_db / 10.0);
+    C.diagonal().array() += 1.0;
+    const Eigen::LLT<Eigen::MatrixXcd> llt(C);
+    if (llt.info() != Eigen::Success) return false;
+    // R = L T T^H L^H / n: T lower triangular, |T_ii|^2 ~ Gamma(n - i), the rest complex normal
+    const int n = std::max(snapshots, M);
+    std::normal_distribution<double> gauss(0.0, std::sqrt(0.5));
+    Eigen::MatrixXcd T = Eigen::MatrixXcd::Zero(M, M);
+    for (int i = 0; i < M; i++) {
+        T(i, i) = std::sqrt(std::gamma_distribution<double>(n - i, 1.0)(edu_rng_));
+        for (int k = 0; k < i; k++) T(i, k) = std::complex<double>(gauss(edu_rng_), gauss(edu_rng_));
+    }
+    const Eigen::MatrixXcd B = llt.matrixL() * T;
+    correlation_matrix_.noalias() = (B * B.adjoint()) / static_cast<double>(n);
+    return true;
 }
 
 // Caller holds config_mutex_ (the processing pass). After the temporal average: covariance_avg_ keeps
@@ -768,18 +841,14 @@ void MUSICProcessor::applyEduOffsetLocked() {
     const EduOffset& o = edu_offset_;
     const int M = static_cast<int>(correlation_matrix_.rows());
     if (!o.on || !doa_educational.load(std::memory_order_relaxed) || M <= 0) return;
-    Eigen::VectorXcd d(M);
-    const bool virt = std::isfinite(o.bearing_deg) && steering_vectors_valid && steering_vectors.rows() == M &&
-                      num_angles_ > 0 && !(current_topology == ArrayTopology::CUSTOM && is_3d_array_);
-    int col = 0;
-    if (virt) {   // the shown bearing = array-frame angle + the array offset
-        const double a = std::fmod(std::fmod(o.bearing_deg - array_offset_deg_, 360.0) + 360.0, 360.0);
-        col = static_cast<int>(std::lround(a / angular_resolution_)) % num_angles_;
-    }
-    for (int i = 0; i < M; i++) {
-        double ph = (i < static_cast<int>(o.phase_deg.size()) ? o.phase_deg[i] : 0.0) * M_PI / 180.0;
-        if (virt) ph += std::arg(steering_vectors(i, col)) - std::arg(steering_vectors(0, col));
-        const double g = i < static_cast<int>(o.gain_db.size()) ? std::pow(10.0, -o.gain_db[i] / 20.0) : 1.0;
+    Eigen::MatrixXcd C;
+    if (!o.simulated && eduSourceLocked(C) && C.rows() == M)
+        correlation_matrix_ = correlation_matrix_.cwiseProduct(C).eval();
+    Eigen::VectorXcd d = Eigen::VectorXcd::Ones(M);
+    for (int i = 0; i < M && o.errors; i++) {
+        const double ph = (i < static_cast<int>(o.phase_deg.size()) ? o.phase_deg[i] : 0.0) * M_PI / 180.0;
+        // (a simulated source has no receiver gains to correct)
+        const double g = !o.simulated && i < static_cast<int>(o.gain_db.size()) ? std::pow(10.0, -o.gain_db[i] / 20.0) : 1.0;
         d(i) = std::polar(std::isfinite(g) ? g : 1.0, ph);
     }
     correlation_matrix_ = d.asDiagonal() * correlation_matrix_ * d.conjugate().asDiagonal();
@@ -933,7 +1002,7 @@ void MUSICProcessor::updateEducationalLocked(const Eigen::VectorXd& lambda, cons
     edu_.topology = current_topology;
     edu_.half = activeOutputMode();
     edu_.is3d = use_2d;
-    edu_.noise = noise_input_;
+    edu_.noise = noise_input_ && !(edu_offset_applied_ && edu_offset_.simulated);
     edu_.offsets = edu_offset_applied_;
     edu_.R.resize(static_cast<size_t>(M * M));
     if (correlation_matrix_.rows() == M && correlation_matrix_.cols() == M) {

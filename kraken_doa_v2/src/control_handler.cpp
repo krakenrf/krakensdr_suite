@@ -435,11 +435,23 @@ static string edu_offset_message() {
         s += k ? "],\"gain_db\":[" : ",\"phase_deg\":[";
         for (size_t i = 0; i < v.size(); i++) { snprintf(b, sizeof b, "%s%.2f", i ? "," : "", v[i]); s += b; }
     }
+    snprintf(b, sizeof b, "%.1f", o.snr_db);
+    s += string("],\"errors\":") + (o.errors ? "true" : "false") + ",\"sim\":" + (o.simulated ? "true" : "false") +
+         ",\"snr\":" + b + ",\"paths\":[";
+    for (size_t i = 0; i < o.paths.size(); i++) {
+        const auto& p = o.paths[i];
+        char l[128];
+        snprintf(l, sizeof l, "%s{\"bearing\":%.1f,\"level\":%.1f,\"phase\":%.1f,\"coh\":%.3f}", i ? "," : "",
+                 p.bearing_deg, p.level_db, p.phase_deg, p.coherence);
+        s += l;
+    }
     return s + "]}}";
 }
 
 // EDU_OFFSET:off | EDU_OFFSET:on=1;bearing=<deg|none>;phase=<p0>,<p1>,...;gain=<g0>,<g1>,... (deg, dB)
 // bearing: MUSIC's azimuth with the array offset (counter-clockwise; the page converts its compass)
+// also ;err=0|1 (the phases / gains applied; default 1), ;sim=0|1 (a simulated signal from `bearing`
+// in place of the received one), ;snr=<dB>, ;paths=<deg>:<dB>:<phase deg>:<coherence 0..1>|... (up to 4)
 static void edu_offset_command(string_view v) {
     MUSICProcessor::EduOffset o;
     if (v != "off") {
@@ -474,6 +486,30 @@ static void edu_offset_command(string_view v) {
                     o.bearing_deg = std::fmod(std::fmod(one[0], 360.0) + 360.0, 360.0);
                 }
             }
+            else if (k == "err") o.errors = val != "0";
+            else if (k == "sim") o.simulated = val == "1";
+            else if (k == "snr") {
+                std::vector<double> one;
+                nums(val, &one);
+                if (one.size() != 1 || std::fabs(one[0]) > 60.0) throw CommandRejected("EDU_OFFSET: snr within +-60 dB");
+                o.snr_db = one[0];
+            }
+            else if (k == "paths") {
+                string_view rest = val;
+                while (!rest.empty()) {
+                    const size_t bar = rest.find('|');
+                    string one(rest.substr(0, bar));
+                    std::replace(one.begin(), one.end(), ':', ',');
+                    std::vector<double> f;
+                    nums(one, &f);
+                    if (f.size() != 4 || std::fabs(f[1]) > 60.0 || f[3] < 0.0 || f[3] > 1.0 ||
+                        o.paths.size() >= MUSICProcessor::MAX_EDU_PATHS)
+                        throw CommandRejected("EDU_OFFSET: up to 4 paths <deg>:<dB, +-60>:<phase>:<coherence 0..1>");
+                    o.paths.push_back({std::fmod(std::fmod(f[0], 360.0) + 360.0, 360.0), f[1], f[2], f[3]});
+                    if (bar == string_view::npos) break;
+                    rest.remove_prefix(bar + 1);
+                }
+            }
             else if (k == "phase") nums(val, &o.phase_deg);
             else if (k == "gain") {
                 nums(val, &o.gain_db);
@@ -484,6 +520,7 @@ static void edu_offset_command(string_view v) {
             v.remove_prefix(sc + 1);
         }
     }
+    if (o.on) o.activate();   // (on = something is in effect)
     g_edu_offset = o;
     forEachMusicProcessor([&](auto* mp) { mp->setEduOffset(o); });
 }
@@ -2886,8 +2923,9 @@ void ControlHandler::handle_message_impl(string_view message) {
         const string_view v = message.substr(8);
         if (v != "0" && v != "1") throw CommandRejected("format: EDU_DOA:0|1");
         const bool was = doa_educational.exchange(v == "1", std::memory_order_relaxed);
+        educal::educational_changed();
         if (was && v == "0") educal::leave_educational();
-        if (v == "0" && g_edu_offset.on) {   // the offsets end with the mode
+        if (v == "0") {   // the offsets, the simulated source end with the mode
             edu_offset_command("off");
             broadcast(edu_offset_message());
         }

@@ -93,8 +93,9 @@ plot - `src/signal_processing/edu_doa.cpp` (`include/signal_processing/edu_doa.h
   Transcription and Drive mode; the VFO card's trunk line, Digital decoder
   (tick, list, state) and Transcribe; the right-hand pane's Map and Both
   tabs and the map (`rpApply` shows MUSIC DoA whatever tab is stored), the
-  bottom panel unless it shows Bearings; the rail button's "& Map" (it says
-  "DoA"). Only hidden: a decoder that runs keeps running
+  bottom panel unless it shows Bearings; the rail button and the pane's
+  heading read "Array Lab" (2026-12-22; "DoA" and "MUSIC DoA" before: it
+  shows the receivers and every method). Only hidden: a decoder that runs keeps running
 - **What stays**: the top bar, the spectrum and waterfall, the VFOs
   (frequency, bandwidth, demod, audio, squelch - it holds the DoA),
   MUSIC DoA with the array settings, Beamforming, the IQ recorder (IQ for
@@ -168,14 +169,21 @@ card at the top of the DoA pane (collapsible, localStorage `kraken_edu_rx`).
   until 2026-12-22):
   a page's own socket only (as `ANT_BIAS:` - not the replay, the assistant,
   scanners), only in Educational mode, refused during a playback and while
-  one is in flight; never persisted or echoed. Sent to heimdall on a
-  connection of its own (its first reply line is this command's - the
-  shared control socket carries other commands' replies), off the uWS
-  thread; the answer to every page as `{"edu_cal_reply":{action, ok,
+  one is in flight; never persisted or echoed. Sent on the lab's own
+  connection to heimdall (`link_main`, open while the mode is on; that
+  being down, on one opened for the command) with `get_status` right behind
+  it, so the reply goes out with the state after it; the answer to every page as `{"edu_cal_reply":{action, ok,
   message, seq, reply}}` (reply: heimdall's JSON, e.g. a scramble's
   samples)
-- The state: heimdall's 2 Hz status from the shared socket (`educal::ingest`
-  beside `antbias::ingest`), its calibration members copied as they are
+- **A click's delay** (2026-12-22): heimdall answered in ~20 ms, but the
+  page waited for its next 2 Hz status, read from the shared socket once a
+  second at worst, and flipped the switch back meanwhile: 480 - 890 ms on
+  the rig. Now the state comes with the reply and the switch keeps the
+  position clicked: 40 - 60 ms, never back (`em/t_click.py`); the buttons
+  grey only when an answer takes over 250 ms. heimdall no longer writes its
+  settings file on a mode change (nothing of it is saved; slow on an SD card)
+- The state: heimdall's 2 Hz status from the lab's connection (the shared
+  socket, `educal::ingest`, while that is down), its calibration members copied as they are
   (`KEYS`: calibration_mode, noise_source, manual_calibration, channel_lag,
   channel_lag_state, channel_measured, channel_comp, cal_check, lag_shift,
   channel_sample_corr_ppm, ...), to the pages as `{"edu_cal":{state:
@@ -224,8 +232,7 @@ corrects them).
   again; D_i = 10^(-gain_i/20) e^{j(phi_i + psi_i)}, psi_i = the phase of
   MUSIC's own steering column at the bearing against element 0 (the same
   steering as the search: chirality, the array calibration, the array
-  offset). Every estimator and the covariance grids see it. Not on a 3D
-  custom array's virtual bearing (no azimuth steering there: phases only)
+  offset). Every estimator and the covariance grids see it
 - One state for every VFO (`g_edu_offset`, a new VFO copies it), not
   persisted or replayed - an experiment starts from none; Educational mode
   off switches it off; refused outside the mode
@@ -233,15 +240,40 @@ corrects them).
   the DoA log, bearing history, map, web mapper, Voice to Text, the
   assistant and the 8081 page skip them (8081 serves them with Debug on, as
   it does noise-source frames); trailer flag 16 says so and the plot reads
-  "Offsets" (amber, beside "Noise source"). The beamformer still steers by
+  which (amber). The beamformer still steers by
   every frame's peak (as it did by the noise source's): with offsets on it
   points at the virtual bearing
-- The page box: Offsets switch, Bearing (tick + number, in the page's
-  angle convention - `binDoaShown` converts to MUSIC's azimuth both ways),
-  a phase input per channel, Error σ + Random (Gaussian, CH0 stays 0),
-  Zero, Correct gains (heimdall's last measured gains from the Calibration
-  lab's state; disabled without one), a state line. Every control drawn
-  from `{"edu_offset"}`
+- **Multipath and the simulated signal** (2026-12-22; `EduOffset` in
+  `music_processor.hpp` has the formulas). Up to 4 paths, each a bearing, a
+  level and a phase against the direct path and a coherence rho (1 = an
+  echo, 0 = another transmitter). Direct + paths make C = v v^H + sum |g_k|^2
+  (1 - rho_k^2) a_k a_k^H. **Virtual source**: R <- R o C (elementwise; R =
+  all ones on a calibrated noise source; without paths the D R D^H above).
+  **Simulated**: no received sample is used - `simulateCovarianceLocked`
+  puts a random sample covariance of SNR x C + I in place of the snapshots'
+  (complex Gaussian; Wishart by the Bartlett decomposition, as many degrees
+  of freedom as the frame had samples: the scatter of a real estimate for
+  M^2 random numbers a frame), so forward-backward averaging, smoothing,
+  Sources and Averaging act on it as on a real one. Blocks from heimdall
+  still pace it (heimdall must run); the squelch doesn't hold it
+  (`eduSimulated()`); a 3D array gets the horizon's steering. The spectrum,
+  the audio, the lag graphs and the histograms stay the receiver's
+- The command: `on=1;err=0|1;bearing=<deg|none>;sim=0|1;snr=<dB>;phase=..;
+  gain=..;paths=<deg>:<dB>:<phase>:<rho>|...`; the state echoes all of it,
+  `on` = something is in effect (`activate()`)
+- The page box: Signal (Received / Virtual source / Simulated), Bearing
+  (in the page's angle convention - `binDoaShown` converts to MUSIC's
+  azimuth both ways), SNR, Multipath rows (Add path), Phase errors (a
+  switch that keeps the values, an input per channel), Error σ + Random
+  (Gaussian, CH0 stays 0), Zero, Correct gains (heimdall's last measured
+  gains; disabled without one or on a simulated signal), a state line.
+  Every control drawn from `{"edu_offset"}`; the plots show the true
+  bearings dashed and say Simulated / Virtual source / Phase errors
+- `em/t_sim.py` (22 checks): one click to a bearing with the squelch shut;
+  20 dB on 5 antennas gives 27 dB between the eigenvalues; a second path at
+  rho 0 = two large eigenvalues, both bearings found; at rho 1 one
+  eigenvalue, not both found; a ULA with 4-element smoothing finds both
+  again; never on the 8081 page
 - The lesson it gives: noise source on and the phases calibrated, R is
   all ones - with a virtual bearing MUSIC points there; random errors
   smear it. On the antennas it moves the real bearing (a calibration
@@ -333,11 +365,14 @@ worker - conventions, lag sign, significance in its header;
   visible: renewed every 4 s, at once on opening); `EDU_STATS:0` accepted
   as a no-op (another page may still want them). Neither saved nor echoed.
   While wanted and Educational mode is on, the ingest thread copies a
-  non-retuning 8091 block 10 times a second for a worker thread, which runs
+  non-retuning 8091 block ~25 times a second (`FAST_MS`; less often when the
+  worker would take over a quarter of a core) for a worker thread, which runs
   `edu_stats::compute` (Lmax 1024, no autocorrelation, no window) and sends
   to every page: each time `{"edu_xc":{n, channels, noise, significance, ms,
   ch:[{lag, peak, phase, l0, c[65]}]}}` (8192 samples; `c` = |c(l)| for
-  l = l0 .. l0 + 64, around the integer peak; CH0 `{"lag":0}`; ~2 KB), once
+  l = l0 .. l0 + 64, around the integer peak; CH0 `{"lag":0}`; plus the
+  whole window's trace `w0, ws, w[]`: the largest |c| of every ws lags from
+  w0, in thousandths, <= ~160 points; ~3-4 KB), once
   a second instead from 65536 samples (on this rig 16384) also
   `{"edu_stats":{n, channels, noise, xcorr_lags, significance, ms, ch:[{hist_i,
   hist_q, i:{mean,std,skew,kurt}, q:{...}, clip, lag, peak, phase}]}}`
@@ -367,9 +402,10 @@ worker - conventions, lag sign, significance in its header;
   lag (`correlate()`, `center`), so its peak is as sharp and its graph as
   fast as a near one's, and it is followed while it moves (858 samples / s)
 - The card, top to bottom (Carl, 2026-12-21): Sample alignment; the lag
-  graphs (one per channel, heimdall's Cross-Correlation graphs zoomed to
-  the peak: |c| over the 65 lags, the peak's lag dashed, its title the lag
-  and |c|, the 1/√N chance line, the y scale falling slowly); Phase vs CH0
+  graphs (one per channel, as heimdall's Cross-Correlation graphs: |c| from
+  lag 0 to the peak with a margin of 16 lags or a quarter of the distance,
+  the peak's lag dashed, its title the lag and |c|, the 1/√N chance line;
+  see *The lag graphs' zoom*); Phase vs CH0
   (moved from the DoA panel: the lowest VFO's phasors and 30 s history);
   Histograms (a panel per channel: I bars, Q line, the Gaussian of the same
   mean and spread, σ); the table (lag, |c|, phase, σ I / Q, skew,
@@ -377,13 +413,23 @@ worker - conventions, lag sign, significance in its header;
   phase and gain estimated from the samples without applying anything -
   heimdall's Measure (check_calibration) only reports a drift verdict, and
   its stored measurement is phase-only
+- **The lag graphs' zoom** (2026-12-22, was a fixed +-32 around the peak at
+  10 / s; heimdall's page runs at 20 / s): the window eases to lag 0 .. peak
+  (out 0.12 s, in 0.3 s), and between two data frames the trace glides from
+  the drawn to the new lag (0.05 s), drawn at the screen's rate
+  (`eduXcFrame`). Only noise-source peaks move it once there was one: the
+  antennas' narrow signals correlate at many lags. The receiver keeps the
+  same window, a little wider and slower (`Window`), and correlates the
+  whole +-12000 for each frame while a channel is far (3.9 ms on x86, 1.1
+  near). Measured (`em/t_zoom.py`, 11 checks): 24.5 frames / s, drawn at
+  ~56 / s, the peak never outside the window
 - The sample alignment: row i at -lag (a channel L samples behind sits L to
   the left), so the numbers line up in columns once the lags are 0. Always
   zoomed in - squares as wide as their numbers (6 on a phone, ~18 on a
   desktop) - so a far channel shows its sample numbers (e.g. 856 .. 880) and
   an arrow beside the row toward its sample 0; sample 0 filled in the
   channel's colour, CH0's 0 column dashed. The targets: the fast peaks
-  (`edu_xc`, 10 / s) on the noise source with a clear peak (|c| > 0.05 and
+  (`edu_xc`, ~25 / s) on the noise source with a clear peak (|c| > 0.05 and
   8 / √N), else heimdall's `channel_lag`; the drawn position eases to them
   (0.15 s). Removed on Carl's word (2026-12-21): the squares coloured by
   the raw I values (blue / amber) and the autocorrelation graph - both
@@ -418,10 +464,11 @@ worker - conventions, lag sign, significance in its header;
   uncorrected, 0.02 dB with Correct gains; after Calibrate phase the lab
   table reads CH1 -137.5° (heimdall's correction +137.5°) with no dB
 - Cost, only while a page has the card open in Educational mode: the fast
-  pass 1.2 ms per 5 x 8192 block on x86 (1.2 % of a core at 10 / s), the
-  histograms 0.17 ms per 5 x 65536 (0.2 % at 10 / s), the
+  pass 1.2 ms per 5 x 8192 block on x86 (3 % of a core at 25 / s; ~10 %
+  while a channel is far), the histograms 0.17 ms per 5 x 65536 (0.2 % at 10 / s), the
   full one 7.8 ms per 5 x 65536 once a second. Pi 4 estimated (not
-  measured) 4-6 x: roughly 5-7 % + 3-5 % of a core
+  measured) 4-6 x: roughly 15 % + 3-5 % of a core, far lags at the worker's
+  cap of a quarter
 
 ## Sizes (Carl, 2026-12-19: "The lower graphs are too small. I think we should be able to adjust the size of the DoA graph, and increase the font sizes. The DoA graph could be much smaller by default")
 

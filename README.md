@@ -630,7 +630,10 @@ Direction finding needs Coherent mode.
   same signal). Things to try: two transmitters on one channel at close
   bearings (Bartlett shows one lobe, the others two), a weak signal, the
   wrong number of sources, more averaging. The eigenvalue bars show how
-  many signals stand above the noise. Display only: logging, the map and
+  many signals stand above the noise. **Virtual source** needs no
+  transmitter: put a source at any bearing on the received noise source, or
+  choose **Simulated** for a computed signal that needs no calibration, then
+  add multipath and phase errors. Display only: logging, the map and
   everything else use MUSIC.
 - **A bearing per transmitter.** When a signal names its transmitter (a
   radio ID, callsign, aircraft address, ship, sonde serial, cell ID ...),

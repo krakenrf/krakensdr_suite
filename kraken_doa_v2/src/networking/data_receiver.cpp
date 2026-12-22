@@ -1155,8 +1155,11 @@ void DataReceiver::decimation_processor_thread() {
                         const bool retune_held = doa_retune_hold_active();
                         const bool doa_held = noise_held || retune_held;
                         const bool music_held = retune_held || doa_music_held(noise_held);   // (Educational: runs through it)
+                        // (Educational's simulated source: no received signal, so no squelch)
+                        const bool edu_sim = inst->music_processor && inst->music_processor->eduSimulated() &&
+                                             doa_educational.load(std::memory_order_relaxed);
                         if (!wideband_enabled &&
-                            squelch_allows_music &&
+                            (squelch_allows_music || edu_sim) &&
                             !music_held &&
                             !result.decimated_data.channels.empty() &&
                             result.decimated_data.min_samples > 0 &&
@@ -1183,7 +1186,7 @@ void DataReceiver::decimation_processor_thread() {
                             {
                                 bool fft_bf_hold = !sq_digital && bf_active && sq_on &&
                                                    !inst->squelch_open.load(std::memory_order_relaxed);
-                                inst->music_processor->setPublishHold(fft_bf_hold || dig_doa);
+                                inst->music_processor->setPublishHold((fft_bf_hold || dig_doa) && !edu_sim);
                             }
 
                             inst->music_processor->setNoiseInput(noise_held);

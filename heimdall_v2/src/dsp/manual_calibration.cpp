@@ -452,8 +452,7 @@ std::string manual_cal_set_mode(bool manual, std::string& msg) {
         std::cout << "Manual calibration: off - automatic calibration starting" << std::endl;
         msg = "auto calibration: full calibration started";
     }
-    settings::save();
-    return "";
+    return "";   // (not a saved setting: no file write, which can take long on an SD card)
 }
 
 std::string manual_cal_set_noise(bool on, std::string& msg) {

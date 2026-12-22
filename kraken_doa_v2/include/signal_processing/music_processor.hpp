@@ -5,6 +5,7 @@
 #include <atomic>
 #include <complex>
 #include <mutex>
+#include <random>
 #include <memory>
 #include <chrono>
 #include <deque>
@@ -179,11 +180,31 @@ public:
     // psi_i the phase of the steering vector at bearing_deg (shown bearing, NaN = none), g_i =
     // 10^(-gain_db_i / 20) (heimdall's measured gains, corrected). Frames are marked like noise-source
     // frames (isResultNoise): the logger, map, mapper skip them. Only while doa_educational is on.
+    //
+    // Multipath: further arrivals of the source. With the paths' steering vectors a_k (a_0 the direct
+    // one, amplitude 1) and amplitudes g_k = 10^(level/20) e^{j phase}, the array sees
+    //     C = v v^H + sum_k |g_k|^2 (1 - rho_k^2) a_k a_k^H,   v = a_0 + sum_k rho_k g_k a_k
+    // (rho_k: how much of path k is the direct signal, the rest is independent of it: 1 = a pure
+    // echo, 0 = another transmitter). Virtual source: R <- R o C (elementwise: R = 1 1^H on the noise
+    // source); no path = the D above. Simulated: nothing of the received signal is used - R is a
+    // random sample covariance of `snr_db` C + I (complex Gaussian source and noise, as many
+    // snapshots as the frame had; Wishart by the Bartlett decomposition), then the offsets.
+    struct EduPath {
+        double bearing_deg = 0.0, level_db = 0.0, phase_deg = 0.0, coherence = 1.0;   // rho 0..1
+    };
     struct EduOffset {
-        bool on = false;
+        bool on = false;          // anything below is in effect (activate())
         double bearing_deg = std::numeric_limits<double>::quiet_NaN();
         std::vector<double> phase_deg, gain_db;   // per channel; missing = 0
+        bool errors = true;       // phase_deg / gain_db are applied (false: kept only)
+        bool simulated = false;   // the source at bearing_deg replaces the received signal
+        double snr_db = 20.0;     // simulated: the direct path over the noise, per element
+        std::vector<EduPath> paths;
+        void activate();          // sets `on`
     };
+    static constexpr size_t MAX_EDU_PATHS = 4;
+    // A simulated source shows whatever the squelch says. Thread-safe (one atomic load)
+    bool eduSimulated() const { return edu_simulated_.load(std::memory_order_relaxed); }
     void setEduOffset(const EduOffset& o);
     EduOffset getEduOffset() const;
     // false: mode off, no published frame with them yet, or MUSIC has none
@@ -402,6 +423,11 @@ private:
     void eduParametricLocked(int signal_dim, const Eigen::MatrixXcd& S);
     bool edu_offset_applied_ = false;            // this pass's R had it (config_mutex_)
     void applyEduOffsetLocked();
+    std::atomic<bool> edu_simulated_{false};     // edu_offset_ is a simulated source (Educational mode on: the caller asks)
+    std::mt19937 edu_rng_{0x4b72616b};
+    bool eduSteeringLocked(double shown_deg, Eigen::VectorXcd& a) const;   // unit phasors at a shown bearing
+    bool eduSourceLocked(Eigen::MatrixXcd& C) const;                       // C above
+    bool simulateCovarianceLocked(int snapshots);                          // correlation_matrix_ <- the simulated R
     bool noise_input_ = false;                // ... as the processing pass applied it (under config_mutex_)
 
     // Serializes the processing path against config setters (which resize

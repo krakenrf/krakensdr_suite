@@ -2365,6 +2365,11 @@ body.edu-on .doa-display .edu {display:block}
 .edv-b {display:flex;align-items:center;gap:6px;color:var(--t3)}
 .edv-num {width:64px}
 .edv-cap {text-align:left;margin:6px 0 2px}
+.edv-mp {display:grid;grid-template-columns:1fr 1fr 1fr 1fr 20px;gap:4px;font-size:11px;color:var(--t4);align-items:center}
+.edv-mp:empty {display:none}
+.edv-mp input {width:100%;min-width:0}
+.edv-mp button {background:none;border:0;color:var(--t4);cursor:pointer;padding:0;font-size:14px;line-height:1}
+.edv-mp button:hover {color:var(--bad)}
 .edv-ph {display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:6px}
 .edv-ph label {display:flex;flex-direction:column;font-size:11px;color:var(--t4);gap:1px}
 .edv-ph input {width:100%;min-width:0}
@@ -3740,20 +3745,33 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <div class="sb-section edu-only" data-sb="edu-virt" id="edv-section">
       <div class="sb-header" onclick="toggleSection(this)">
         <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-doa"/></svg><span>Virtual source</span></span>
-          <span class="help" tabindex="0" role="button" aria-label="Help" onclick="event.stopPropagation()">?<span class="tip">Adds phase offsets to each channel after calibration. With the noise source on and the phases calibrated, the DoA points at the virtual bearing; random phase errors show what a bad calibration does.</span></span></h3>
+          <span class="help" tabindex="0" role="button" aria-label="Help" onclick="event.stopPropagation()">?<span class="tip">Tests the DoA methods with a source at a bearing you set, multipath and phase errors. Dashed lines on the plots are the true bearings.</span></span></h3>
         <span class="sb-toggle"></span>
       </div>
       <div class="sb-content">
         <div class="ctrl-row">
-          <label for="edv-on">Offsets</label>
-          <input type="checkbox" class="sw" id="edv-on" onchange="eduOffSend()">
+          <label for="edv-mode">Signal<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Virtual source</b> turns the received signal to the bearing: noise source on, phases corrected. <b>Simulated</b> replaces it with a computed one, so nothing needs calibrating; both end up in the DoA only.</span></span></label>
+          <select id="edv-mode" onchange="eduOffMode()"><option value="rx">Received</option><option value="virt">Virtual source</option><option value="sim">Simulated</option></select>
+        </div>
+        <div class="ctrl-row" id="edv-r-brg">
+          <label for="edv-brg">Bearing</label>
+          <span class="edv-b"><input type="number" class="edv-num" id="edv-brg" min="0" max="359" step="1" value="45" onchange="eduOffSend()"> °</span>
+        </div>
+        <div class="ctrl-row" id="edv-r-snr">
+          <label for="edv-snr">SNR</label>
+          <span class="edv-b"><input type="number" class="edv-num" id="edv-snr" min="-20" max="60" step="1" value="20" title="The direct path over the noise, per antenna" onchange="eduOffSend()"> dB</span>
+        </div>
+        <div id="edv-r-mp">
+          <div class="ctrl-row">
+            <label>Multipath<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Each path is a reflection of the signal: its bearing, its level against the direct path, its phase at the array's centre. Corr is how much of it is the same signal: 100 % for an echo, 0 % for another transmitter.</span></span></label>
+            <button class="btn sm" id="edv-mp-add" onclick="eduPathAdd()">Add path</button>
+          </div>
+          <div class="edv-mp" id="edv-mp"></div>
         </div>
         <div class="ctrl-row">
-          <label for="edv-virt">Bearing</label>
-          <span class="edv-b"><input type="checkbox" id="edv-virt" title="Add the phases of a source at this bearing" onchange="eduOffSend()">
-          <input type="number" class="edv-num" id="edv-brg" min="0" max="359" step="1" value="45" onchange="eduOffSend()"> °</span>
+          <label for="edv-on">Phase errors<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Adds a phase to each channel, as a bad calibration does. Off keeps the values.</span></span></label>
+          <input type="checkbox" class="sw" id="edv-on" checked onchange="eduOffSend()">
         </div>
-        <div class="edu-cap edv-cap">Phase offsets (°)</div>
         <div class="edv-ph" id="edv-ph"></div>
         <div class="ctrl-row">
           <label for="edv-sig">Error σ<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Random draws a new phase error per channel with this spread.</span></span></label>
@@ -4997,7 +5015,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <div class="rp-resizer" id="rp-resizer" title="Drag to resize this pane (double-click: default width)"></div>
       <div class="doa-panel" id="right-pane">
         <div class="doa-header">
-          <span class="title rp-tab coh-only" id="rp-tab-doa" onclick="rpShow('doa')"><svg class="ic" aria-hidden="true"><use href="#i-doa"/></svg><span>MUSIC DoA</span></span>
+          <span class="title rp-tab coh-only" id="rp-tab-doa" onclick="rpShow('doa')"><svg class="ic" aria-hidden="true"><use href="#i-doa"/></svg><span><span class="edu-hide">MUSIC DoA</span><span class="edu-only">Array Lab</span></span></span>
           <span class="title rp-tab" id="rp-tab-map" onclick="rpShow('map')"><svg class="ic" aria-hidden="true"><use href="#i-map"/></svg><span>Map</span></span>
           <span class="title rp-tab coh-only" id="rp-tab-both" onclick="rpShow('both')" title="MUSIC DoA and the map at once"><svg class="ic" aria-hidden="true"><use href="#i-split"/></svg><span>Both</span></span>
           <button type="button" class="info-close rp-close" onclick="mapToggle(false)" title="Close this pane (the rail's button opens it again)"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></button>
@@ -5013,7 +5031,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <canvas class="edu-al" id="edu-al"></canvas>
               <div class="edu-cap" id="edu-xc-cap" title="Each channel correlated with CH0 against the lag in samples; the peak's lag is the channel's sample offset">Cross-correlation with CH0</div>
               <div class="edu-lagg" id="edu-lagg"></div>
-              <div class="edu-cap" title="Arrow: the phase now; shorter = less coherent. Ring: the phase expected from MUSIC's bearing">Phase vs CH0 · ○ expected</div>
+              <div class="edu-cap" id="edu-ph-cap" title="Arrow: the phase now; shorter = less coherent. Ring: the phase expected from MUSIC's bearing">Phase vs CH0 · ○ expected</div>
               <div class="edu-phr"><canvas class="edu-pz" id="edu-pz-rx" title="Each channel's phase now"></canvas><canvas class="edu-phh" id="edu-phh-rx" title="Each channel's phase, last 30 s"></canvas></div>
               <div class="edu-chl" id="edu-chl-rx"></div>
               <div class="edu-cap" id="edu-st-cap" title="Each channel's I (bars) and Q (line) bytes, with a Gaussian of the same mean and spread">Histograms</div>
@@ -5160,7 +5178,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
        (applyMobileRelocation), the assistant keeps its floating button. -->
   <nav class="rail" id="rail" aria-label="Panels">
     <span class="rail-panels" id="rail-panels">
-      <button type="button" class="rail-btn" id="map-btn" onclick="mapToggle()" title="The right-hand pane: MUSIC DoA and the street / satellite map (positions the decoders report, e.g. ADS-B aircraft)"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-map"/></svg></span><span class="v"><span class="coh-only">DoA</span><span class="coh-only edu-hide"> &amp; </span><span class="edu-hide">Map</span></span></button>
+      <button type="button" class="rail-btn" id="map-btn" onclick="mapToggle()" title="The right-hand pane: MUSIC DoA and the street / satellite map (positions the decoders report, e.g. ADS-B aircraft)"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-map"/></svg></span><span class="v"><span class="edu-only">Array Lab</span><span class="coh-only edu-hide">DoA</span><span class="coh-only edu-hide"> &amp; </span><span class="edu-hide">Map</span></span></button>
       <button type="button" class="rail-btn edu-hide" id="rail-dec" onclick="railPanel('dec')" title="Digital decoders: one tab per decoder, in the panel under the waterfall"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-decoder"/></svg></span><span class="v">Decoders</span></button>
       <button type="button" class="rail-btn edu-hide" id="rail-voice" onclick="railPanel('voice')" title="Transcription (Voice to Text): what was said on the VFOs with Transcribe ticked"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-speech"/></svg></span><span class="v">Transcription</span><span class="n" id="rail-voice-n"></span></button>
       <button type="button" class="rail-btn" id="rail-brg" onclick="railPanel('brg')" title="Bearings: each VFO's bearings live and over hours to days (kept on the receiver) - when an intermittent signal was there and from where - and the replay of a DoA log or of a span of the recording, in the panel under the waterfall"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-bhist"/></svg></span><span class="v">Bearings</span><span class="n lr-n" id="rail-brg-n"></span></button>
@@ -5923,13 +5941,14 @@ const EDU_DP_MIN = 160, EDU_DP_MAX = 900, EDU_DP_DEF = 340, EDU_SIDE_MIN = 260; 
 let eduDp = (() => { try { const v = +localStorage.getItem('kraken_edu_dp'); return v >= EDU_DP_MIN && v <= EDU_DP_MAX ? v : EDU_DP_DEF; } catch (e) { return EDU_DP_DEF; } })();   // (the divider)
 let eduCal = null;   // Calibration lab: the last {"edu_cal"} ({state, playback, busy, heimdall:{...}}); null: none yet
 let eduCalPending = '';
+let eduCalWant = null;   // a switch clicked (its new position), shown until heimdall's answer
 let eduCalAt = 0, eduCalPendingAt = 0, eduCalShownOk = false;   // when the last {"edu_cal"} came / the pending action was sent (ms)
 let eduSmooth = 0;   // the receiver's EDU_SMOOTH: (subarray size, 0 = off)
 let eduOff = null;   // Virtual source: the receiver's {"edu_offset"} ({on, bearing, phase_deg, gain_db}); null: none yet   // the lab action sent, until its reply
 let eduAl = {t: [], d: [], at: 0};
 let eduHist = null, eduHistAt = 0, eduHistAx = [];   // the last {"edu_hist"} (10 / s), when it came, each panel's axes held steady
 let eduSt = null, eduStAt = 0;   // the last {"edu_stats"} (raw-sample statistics) and when it came
-let eduXc = null, eduXcAt = 0, eduLgTop = [];   // the last {"edu_xc"} (the lag graphs), when it came, each graph's y scale   // the alignment view: each channel's reported lag (t) and the drawn one (d)
+let eduXc = null, eduXcAt = 0, eduLg = [], eduLgFed = 0;   // the last {"edu_xc"} (the lag graphs), when it came, each graph's y scale   // the alignment view: each channel's reported lag (t) and the drawn one (d)
 let eduPh = {};   // Educational: each VFO's channel phases over the last EDU_PH_SEC s ({id: [{t, ph, coh}]})
 // the polar plot's scale (per browser): 'lin' - each method from its own minimum (centre) to its peak
 // (rim), as Coherent mode draws MUSIC; 'db' - dB below each peak, down to the lowest level shown
@@ -13962,7 +13981,7 @@ function connect() {
           else if(msg.edu_offset) { eduOff = msg.edu_offset; eduOffRender(); }   // VIRTUAL SOURCE
           else if(msg.edu_stats) { eduSt = msg.edu_stats; eduStAt = Date.now(); eduStDraw(); }
           else if(msg.edu_hist) { eduHist = msg.edu_hist; eduHistAt = Date.now(); eduHistDraw(); }   // the histograms, 10 / s
-          else if(msg.edu_xc) { eduXc = msg.edu_xc; eduXcAt = Date.now(); eduXcDraw(); eduAlFeed(); }   // the lag graphs, 10 / s
+          else if(msg.edu_xc) { eduXc = msg.edu_xc; eduXcAt = Date.now(); eduXcFeed(); eduAlFeed(); }   // the lag graphs, ~25 / s
           else if(msg.decoder_secrets || msg.decoder_secrets_notice) { digSecretsOnState(msg); }   // decoder-secrets.md
           else if(msg.submit) { subOnState(msg.submit); }
           else if(msg.decimator_freq_offset) {
@@ -14546,6 +14565,11 @@ function eduModeSync() {
   opSelSync();
   if (document.body.classList.contains('mode-edu') === on) return;
   document.body.classList.toggle('mode-edu', on);
+  const mb = $id('map-btn');
+  if (mb) {
+    if (mb.dataset.t0 === undefined) mb.dataset.t0 = mb.title;
+    mb.title = on ? 'The right-hand pane: the receivers, their lags and phases, and every DoA method' : mb.dataset.t0;
+  }
   if (typeof rpApply === 'function') rpApply();
   setTimeout(() => window.dispatchEvent(new Event('resize')), 0);
 }
@@ -18415,11 +18439,18 @@ function eduDrawPolar(p) {
     eduMark(ctx, mx, my, st.shape, 6 * (p.fk || 1));
     ctx.restore();
   }
+  if (p.edu.offsets) eduTrue().forEach((az, k) => {   // the true bearings: the source, fainter its paths
+    const [x, y] = p.azPos(az, r);
+    ctx.save();
+    ctx.strokeStyle = '#e8edf3'; ctx.lineWidth = 1; ctx.globalAlpha = k ? 0.45 : 0.9; ctx.setLineDash([2, 4]);
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(x, y); ctx.stroke();
+    ctx.restore();
+  });
   if (p.edu.noise || p.edu.offsets) {   // computed from the noise source / with the Virtual source's offsets
     ctx.save();
     ctx.font = 'bold ' + (11 * (p.fk || 1)) + 'px Arial'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
     ctx.fillStyle = '#e3a842';
-    ctx.fillText([p.edu.noise ? 'Noise source' : '', p.edu.offsets ? 'Offsets' : ''].filter(Boolean).join(' · '), 6, 6);
+    ctx.fillText([p.edu.noise ? 'Noise source' : '', p.edu.offsets ? (eduSim() ? 'Simulated' : eduTrue().length ? 'Virtual source' : 'Phase errors') : ''].filter(Boolean).join(' · '), 6, 6);
     ctx.restore();
   }
 }
@@ -18648,6 +18679,13 @@ function eduDrawPanel(id) {
       eduMark(ctx, xx, T + 7, st.shape, 6);
       ctx.globalAlpha = 1;
     }
+    if (e.offsets) eduTrue().forEach((az, k) => {   // the true bearings: the source, fainter its paths
+      const xx = L + pw * xOf(az / res) / span;
+      if (xx < L - 1 || xx > L + pw + 1) return;
+      ctx.strokeStyle = '#e8edf3'; ctx.lineWidth = 1; ctx.globalAlpha = k ? 0.45 : 0.9; ctx.setLineDash([2, 4]);
+      ctx.beginPath(); ctx.moveTo(xx, T); ctx.lineTo(xx, T + ph); ctx.stroke();
+      ctx.setLineDash([]); ctx.globalAlpha = 1;
+    });
     ctx.restore();
   }
   for (const a of EDU_ALGOS) rows.push([a, eduAnalyse(eduDb(eduCurve(p, a.k)), sp, res)]);
@@ -18730,12 +18768,15 @@ function eduCalNow() {
 }
 function eduCalSend(action, el) {
   const now = eduCalNow();
+  if (eduCalPending && Date.now() - eduCalPendingAt < 8000) { eduCalRender(); return; }   // one at a time
   if (!now || now.state !== 'ok') { eduCalMsg('heimdall is not connected', true); eduCalRender(); return; }
   eduCalPending = action.split(':')[0];
   eduCalPendingAt = Date.now();
+  eduCalWant = el && el.type === 'checkbox' ? el.checked : null;
+  setTimeout(eduCalRender, 260);   // (greyed only when the answer takes longer than that)
   eduCalMsg((EDU_CAL_NAMES[eduCalPending] || eduCalPending) + '…', false);
   send('EDU_CAL:' + action);
-  eduCalRender();   // a switch goes back to heimdall's state until heimdall's next status says otherwise
+  eduCalRender();   // (a switch keeps the position clicked until heimdall answers - its state comes with the answer)
 }
 function eduCalMsg(t, bad) {
   const m = $id('edl-msg');
@@ -18746,6 +18787,7 @@ function eduCalOn(msg) {
   if (msg.edu_cal_reply) {
     const r = msg.edu_cal_reply;
     eduCalPending = '';
+    eduCalWant = null;
     let t = (EDU_CAL_NAMES[r.action] || r.action) + ': ' + r.message;
     if (r.ok && r.reply && Array.isArray(r.reply.lags)) t += ' to ' + r.reply.lags.slice(1).map(v => (v > 0 ? '+' : '') + (+v).toFixed(1)).join(', ') + ' samples, ' + Math.ceil(r.reply.seconds || 0) + ' s';
     else if (r.ok && r.reply && Array.isArray(r.reply.samples)) t += ' (' + r.reply.samples.slice(1).map(v => (v > 0 ? '+' : '') + (+v).toFixed(1)).join(', ') + ' samples)';
@@ -18756,12 +18798,12 @@ function eduCalOn(msg) {
 function eduCalRender() {
   const sec = $id('edl-section');
   if (!sec) return;
-  if (eduCalPending && Date.now() - eduCalPendingAt > 8000) eduCalPending = '';   // (its reply lost: a reconnect)
+  if (eduCalPending && Date.now() - eduCalPendingAt > 8000) { eduCalPending = ''; eduCalWant = null; }   // (its reply lost: a reconnect)
   const c = eduCalNow() || {state: 'none'}, h = c.state === 'ok' ? (c.heimdall || {}) : {}, mc = h.manual_calibration || {};
   eduCalShownOk = c.state === 'ok';
   const ok = c.state === 'ok', manual = h.calibration_mode === 'manual', ns = h.noise_source === true;
   const checking = !!(h.cal_check && h.cal_check.running);   // a Measure (check_calibration) still measuring
-  const running = (!!mc.step && mc.step !== 'none') || checking, busy = !!c.busy || !!eduCalPending;
+  const running = (!!mc.step && mc.step !== 'none') || checking, busy = (!!c.busy || !!eduCalPending) && Date.now() - eduCalPendingAt > 250;
   const shifting = !!(h.lag_shift && h.lag_shift.active);
   const st = $id('edl-state');
   if (st) {
@@ -18786,8 +18828,9 @@ function eduCalRender() {
     const lab = el.closest('.ctrl-row');
     if (lab) lab.title = en ? '' : why;
   };
-  sw('edl-man', manual, ok && !busy && !running, ok ? 'Wait for the step to finish' : 'heimdall is not connected');
-  sw('edl-ns', ns, ok && manual && !busy && !running, !ok ? 'heimdall is not connected' : !manual ? 'Turn Manual on first' : 'Wait for the step to finish');
+  const want = (a, v) => eduCalPending === a && eduCalWant !== null ? eduCalWant : v;
+  sw('edl-man', want('mode', manual), ok && !busy && !running, ok ? 'Wait for the step to finish' : 'heimdall is not connected');
+  sw('edl-ns', want('noise', ns), ok && manual && !busy && !running, !ok ? 'heimdall is not connected' : !manual ? 'Turn Manual on first' : 'Wait for the step to finish');
   const meas = !!(mc.measurement && mc.measurement.available), applied = !!(mc.stages && (mc.stages.phase || mc.stages.eq));
   // (an older heimdall doesn't say whether the measurement is the one applied)
   const measOn = applied && (!mc.measurement || mc.measurement.applied !== false), synced = !!(mc.stages && mc.stages.lag);
@@ -18853,7 +18896,7 @@ function eduAlFeed() {
 let eduAlLast = 0;
 function eduAlFrame(now) {
   requestAnimationFrame(eduAlFrame);
-  if (!document.body.classList.contains('mode-edu') || now - eduAlLast < 33) return;
+  if (!document.body.classList.contains('mode-edu') || now - eduAlLast < 15) return;
   const card = $id('edu-rx');
   if (!card || card.classList.contains('closed')) return;
   const dt = Math.min(0.2, (now - (eduAlLast || now)) / 1000);
@@ -18869,6 +18912,7 @@ function eduAlFrame(now) {
     eduAl.d[i] = nd;
   }
   if (moving || !eduAl.drawn || eduAl.drawnAt !== eduAl.at) { eduAlDraw(); eduAl.drawn = true; eduAl.drawnAt = eduAl.at; }
+  eduXcFrame(dt);
 }
 // One row per channel: its samples as numbered squares; a channel L samples behind CH0 sits L to the
 // left, so the numbers line up in columns when the lags are 0. Always zoomed in (squares as wide as
@@ -18929,9 +18973,11 @@ function eduAlDraw() {
     if (sub.textContent !== t) sub.textContent = t;
   }
 }
-// The lag graphs: one per channel, |c| against CH0 near its peak ({"edu_xc"}, 10 / s), the peak's lag
-// marked - heimdall's Cross-Correlation graphs, zoomed to the peak
-function eduXcDraw() {
+// The lag graphs: one per channel, |c| against CH0 from lag 0 to its peak with a margin, the peak's lag
+// marked - heimdall's Cross-Correlation graphs. The data comes ~25 times a second ({"edu_xc"}); between
+// two the window and the trace glide (eduXcFrame): out quickly, in slowly, never past the peak
+const eduLgClear = (c, x) => isFinite(c.lag) && c.lag !== null && isFinite(c.peak) && c.peak > Math.max(0.05, 8 * (x.significance || 0));
+function eduXcFeed() {
   const box = $id('edu-lagg'), x = eduXc;
   if (!box || !x || !Array.isArray(x.ch)) return;
   const M = x.ch.length;
@@ -18939,51 +18985,96 @@ function eduXcDraw() {
     let t = '';
     for (let i = 1; i < M; i++) t += `<canvas class="edu-lg" id="edu-lg-${i}"></canvas>`;
     box.innerHTML = t;
-    eduLgTop = [];
+    eduLg = [];
   }
+  if (Date.now() - eduLgFed > 3000) eduLg = [];   // (nothing came for a while: the lags may be others now)
+  eduLgFed = Date.now();
   const cap = $id('edu-xc-cap');
   if (cap) {
     const t = `Cross-correlation with CH0 · N = ${x.n} · ` + (x.noise ? 'noise source' : 'antennas');
     if (cap.textContent !== t) cap.textContent = t;
   }
-  const sig = x.significance || 0;
   for (let i = 1; i < M; i++) {
-    const c = x.ch[i], cv = $id(`edu-lg-${i}`), C = cv && eduCanvas(cv);
-    if (!C || !Array.isArray(c.c) || c.c.length < 2) continue;
-    const {ctx, w, h} = C, L = 40, T = 20, B = 18, pw = w - L - 8, ph = h - T - B, K = c.c.length, col = eduChCol(i);
-    eduStGrid(ctx, L, T, pw, ph);
-    let top = Math.min(1, Math.max(4 * sig, ...c.c.map(v => +v || 0)) * 1.15) || 1;
-    const prev = eduLgTop[i];   // (the scale drops slowly: no jumping on noise)
-    top = eduLgTop[i] = prev && top < prev ? prev * 0.9 + top * 0.1 : top;
-    ctx.font = EDU_FONT; ctx.fillStyle = '#707883'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-    for (const v of [0, top / 2, top]) ctx.fillText(v < 0.1 ? v.toFixed(3) : v.toFixed(2), L - 3, T + ph * (1 - v / top));
-    const xOf = (l) => L + pw * (l - c.l0) / (K - 1);
-    const step = [1, 2, 4, 5, 8, 10, 16, 20].find(st => pw * st / (K - 1) >= Math.max(34, ctx.measureText(String(c.l0)).width + 8)) || 32;
-    ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.strokeStyle = '#333b46';
-    for (let l = Math.ceil(c.l0 / step) * step; l <= c.l0 + K - 1; l += step) {
-      const xx = xOf(l);
-      ctx.beginPath(); ctx.moveTo(xx + 0.5, T); ctx.lineTo(xx + 0.5, T + ph); ctx.stroke();
-      ctx.fillText(String(l), xx, T + ph + 3);
-    }
-    if (sig > 0 && sig < top) {   // the chance level: |c| of two independent channels is ~1/sqrt(N) rms
-      const y = T + ph * (1 - sig / top);
-      ctx.strokeStyle = '#707883'; ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(L + pw, y); ctx.stroke(); ctx.setLineDash([]);
-      ctx.textAlign = 'right'; ctx.textBaseline = 'bottom'; ctx.fillText('1/√N', L + pw - 2, y - 1);
-    }
-    ctx.save(); ctx.beginPath(); ctx.rect(L, T, pw, ph); ctx.clip();
-    if (isFinite(c.lag)) {
-      const xx = xOf(c.lag);
-      ctx.strokeStyle = col; ctx.globalAlpha = 0.6; ctx.setLineDash([3, 3]);
-      ctx.beginPath(); ctx.moveTo(xx, T); ctx.lineTo(xx, T + ph); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
-    }
-    ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.beginPath();
-    c.c.forEach((v, j) => { const xx = L + pw * j / (K - 1), yy = T + ph * (1 - Math.min(1, (+v || 0) / top)); if (j) ctx.lineTo(xx, yy); else ctx.moveTo(xx, yy); });
-    ctx.stroke(); ctx.lineWidth = 1;
-    ctx.restore();
-    ctx.fillStyle = col; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-    ctx.fillText(`CH${i} · peak ` + (isFinite(c.lag) ? (c.lag > 0 ? '+' : '') + c.lag.toFixed(2) : '-') +
-                 ' · |c| ' + (isFinite(c.peak) ? c.peak.toFixed(3) : '-'), L, 4);
+    const c = x.ch[i];
+    if (!Array.isArray(c.c) || c.c.length < 2) continue;
+    const g = eduLg[i] || (eduLg[i] = {lo: null, hi: null, tlo: 0, thi: 0, peak: null, ns: false, at: null, off: 0, top: 1});
+    if (!x.noise && g.ns) { g.at = null; g.off = 0; }   // (the antennas' narrow signals peak at many lags: the window stays)
+    else if (eduLgClear(c, x)) {
+      g.ns = !!x.noise;
+      // the drawn peak stays where it is and glides on to the new lag (a jump is no motion)
+      const seen = g.at === null ? c.lag : g.at + g.off;
+      g.off = Math.abs(seen - c.lag) > 1500 ? 0 : seen - c.lag;
+      g.at = g.peak = c.lag;
+    } else { g.at = null; g.off = 0; }
+    const m = Math.max(16, 0.25 * Math.abs(g.peak || 0));
+    g.tlo = g.peak === null ? -1000 : Math.min(g.peak, 0) - m;
+    g.thi = g.peak === null ? 1000 : Math.max(g.peak, 0) + m;
+    if (!Array.isArray(c.w)) { g.tlo = c.l0; g.thi = c.l0 + c.c.length - 1; g.lo = g.hi = null; }   // (an older receiver: the peak alone)
+    if (g.lo === null) { g.lo = g.tlo; g.hi = g.thi; }
+    // the scale: steady round steps - 0 .. 1 on the noise source
+    const hi = Math.max(4 * (x.significance || 0), ...c.c.map(v => +v || 0));
+    const want = [0.02, 0.05, 0.1, 0.2, 0.5, 1].find(v => v >= hi * 1.05) || 1;
+    if (want > g.top || hi * 1.05 < g.top * 0.35) g.top = want;
+    g.dirty = true;
   }
+}
+function eduXcFrame(dt) {
+  const x = eduXc;
+  if (!x || !Array.isArray(x.ch)) return;
+  for (let i = 1; i < x.ch.length; i++) {
+    const g = eduLg[i];
+    if (!g || g.lo === null) continue;
+    const ease = (v, t, out) => { const n = v + (t - v) * (1 - Math.exp(-dt / (out ? 0.12 : 0.3))); return Math.abs(n - t) < 0.01 ? t : n; };
+    const lo = ease(g.lo, g.tlo, g.tlo < g.lo), hi = ease(g.hi, g.thi, g.thi > g.hi);
+    const off = Math.abs(g.off) < 0.005 ? 0 : g.off * Math.exp(-dt / 0.05);
+    if (!g.dirty && lo === g.lo && hi === g.hi && off === g.off) continue;
+    g.lo = lo; g.hi = hi; g.off = off; g.dirty = false;
+    eduLgDraw(i, x, g);
+  }
+}
+function eduLgDraw(i, x, g) {
+  const c = x.ch[i], cv = $id(`edu-lg-${i}`), C = cv && eduCanvas(cv);
+  if (!C || !Array.isArray(c.c)) return;
+  const {ctx, w, h} = C, L = 40, T = 20, B = 18, pw = w - L - 8, ph = h - T - B, col = eduChCol(i), sig = x.significance || 0, top = g.top;
+  // (never past the drawn peak, however fast it moves)
+  const at = g.at === null ? null : g.at + g.off, lo = at === null ? g.lo : Math.min(g.lo, at - 8), hi = at === null ? g.hi : Math.max(g.hi, at + 8);
+  eduStGrid(ctx, L, T, pw, ph);
+  ctx.font = EDU_FONT; ctx.fillStyle = '#707883'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for (const v of [0, top / 2, top]) ctx.fillText(String(+v.toFixed(3)), L - 3, T + ph * (1 - v / top));
+  const xOf = (l) => L + pw * (l - lo) / (hi - lo), yOf = (v) => T + ph * (1 - Math.min(1, v / top));
+  // lag labels at round numbers (1, 2, 5 x 10^k)
+  const need = Math.max(38, ctx.measureText(String(-Math.round(Math.max(Math.abs(lo), Math.abs(hi))))).width + 12) * (hi - lo) / pw;
+  const e10 = Math.pow(10, Math.floor(Math.log10(Math.max(1, need)))), step = [1, 2, 5, 10].map(k => k * e10).find(v => v >= need) || 10 * e10;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.lineWidth = 1;
+  for (let l = Math.ceil(lo / step) * step; l <= hi; l += step) {
+    const xx = xOf(l);
+    ctx.strokeStyle = l === 0 ? '#707883' : '#333b46';
+    ctx.beginPath(); ctx.moveTo(xx, T); ctx.lineTo(xx, T + ph); ctx.stroke();
+    if (xx > L + 6 && xx < L + pw - 4) ctx.fillText(String(l || 0), xx, T + ph + 3);
+  }
+  if (sig > 0 && sig < top) {   // the chance level: |c| of two independent channels is ~1/sqrt(N) rms
+    const y = yOf(sig);
+    ctx.strokeStyle = '#707883'; ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(L + pw, y); ctx.stroke(); ctx.setLineDash([]);
+    ctx.textAlign = 'right'; ctx.textBaseline = 'bottom'; ctx.fillText('1/√N', L + pw - 2, y - 1);
+  }
+  ctx.save(); ctx.beginPath(); ctx.rect(L, T, pw, ph); ctx.clip();
+  if (at !== null) {
+    const xx = xOf(at);
+    ctx.strokeStyle = col; ctx.globalAlpha = 0.6; ctx.setLineDash([3, 3]);
+    ctx.beginPath(); ctx.moveTo(xx, T); ctx.lineTo(xx, T + ph); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+  }
+  // w: the window's trace (the largest |c| of every ws lags, in thousandths); c: lag by lag around the peak
+  const l1 = c.l0 + c.c.length - 1, pts = [], W = Array.isArray(c.w) ? c.w : [];
+  W.forEach((v, j) => { const l = c.w0 + j * c.ws; if (l + c.ws - 1 < c.l0) pts.push([l + (c.ws - 1) / 2, v / 1000]); });
+  c.c.forEach((v, j) => pts.push([c.l0 + j, +v || 0]));
+  W.forEach((v, j) => { const l = c.w0 + j * c.ws; if (l > l1) pts.push([l + (c.ws - 1) / 2, v / 1000]); });
+  ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.beginPath();
+  pts.forEach(([l, v], j) => { const xx = xOf(l + g.off), yy = yOf(v); if (j) ctx.lineTo(xx, yy); else ctx.moveTo(xx, yy); });
+  ctx.stroke(); ctx.lineWidth = 1;
+  ctx.restore();
+  ctx.fillStyle = col; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillText(`CH${i} · peak ` + (c.lag !== null && isFinite(c.lag) ? (c.lag > 0 ? '+' : '') + c.lag.toFixed(2) : '-') +
+               ' · |c| ' + (c.peak !== null && isFinite(c.peak) ? c.peak.toFixed(3) : '-'), L, 4);
 }
 requestAnimationFrame(eduAlFrame);
 try { if (localStorage.getItem('kraken_edu_rx') === '0') { const el = document.getElementById('edu-rx'); if (el) el.classList.add('closed'); } } catch (e) {}
@@ -19148,59 +19239,97 @@ function eduOffPhases() {
   }
   return out;
 }
-function eduOffSend(phases) {
-  const on = $id('edv-on').checked;
-  if (!on) { send('EDU_OFFSET:off'); return; }
-  const ph = phases || eduOffPhases(), virt = $id('edv-virt').checked;
-  let b = parseFloat($id('edv-brg').value);
-  b = isFinite(b) ? ((b % 360) + 360) % 360 : 0;
+// the box as the receiver's command; `ch` overrides parts of it ({phase, paths, err})
+function eduOffSend(ch = {}) {
+  const num = (id, d, lo, hi) => { const v = parseFloat($id(id).value); return isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d; };
+  const mode = $id('edv-mode').value, ph = ch.phase || eduOffPhases(), paths = ch.paths || eduPaths();
+  const wrap = v => ((v % 360) + 360) % 360;
   // the receiver takes MUSIC's azimuth; binDoaShown converts both ways (Display > DOA Angles)
-  const parts = ['on=1', 'bearing=' + (virt ? binDoaShown(b).toFixed(1) : 'none'), 'phase=' + ph.map(v => v.toFixed(1)).join(',')];
+  const parts = ['on=1', 'err=' + ((ch.err !== undefined ? ch.err : $id('edv-on').checked) ? 1 : 0),
+                 'bearing=' + (mode === 'rx' ? 'none' : binDoaShown(wrap(num('edv-brg', 0, -360, 720))).toFixed(1)),
+                 'sim=' + (mode === 'sim' ? 1 : 0), 'snr=' + num('edv-snr', 20, -20, 60).toFixed(1), 'phase=' + ph.map(v => v.toFixed(1)).join(',')];
+  if (paths.length) parts.push('paths=' + paths.map(p => [binDoaShown(wrap(p.b)).toFixed(1), p.l.toFixed(1), p.p.toFixed(1), (p.c / 100).toFixed(3)].join(':')).join('|'));
   const g = $id('edv-gain').checked && eduOffGains();
   if (g) parts.push('gain=' + g.map(v => v.toFixed(2)).join(','));
   send('EDU_OFFSET:' + parts.join(';'));
 }
+function eduOffMode() {
+  const m = $id('edv-mode').value;
+  for (const [id, on] of [['edv-r-brg', m !== 'rx'], ['edv-r-snr', m === 'sim'], ['edv-r-mp', m !== 'rx']]) $id(id).style.display = on ? '' : 'none';
+  eduOffSend();
+}
+// a phase typed (or drawn) is meant to act: Phase errors on
+function eduOffErr() { eduOffSend({err: true}); }
+// the multipath rows: [{b: bearing, l: dB, p: phase, c: correlation %}]
+function eduPaths() {
+  const n = $id('edv-mp').querySelectorAll('button').length;
+  return Array.from({length: n}, (_, i) => {
+    const v = (k, d, lo, hi) => { const x = parseFloat($id(`edv-m${k}${i}`).value); return isFinite(x) ? Math.max(lo, Math.min(hi, x)) : d; };
+    return {b: v('b', 0, -360, 720), l: v('l', 0, -60, 60), p: v('p', 0, -360, 360), c: v('c', 100, 0, 100)};
+  });
+}
+function eduPathAdd() {
+  const p = eduPaths(), b = parseFloat($id('edv-brg').value) || 0;
+  if (p.length >= 4) return;
+  p.push({b: (Math.round(b) + 70 * (p.length + 1)) % 360, l: -3 * (p.length + 1), p: 0, c: 100});
+  eduOffSend({paths: p});
+}
+function eduPathDel(i) { const p = eduPaths(); p.splice(i, 1); eduOffSend({paths: p}); }
 function eduOffRandom() {
   let sg = parseFloat($id('edv-sig').value);
   sg = isFinite(sg) ? Math.max(0, Math.min(180, sg)) : 20;
   const gauss = () => Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random());
-  const ph = Array.from({length: eduOffN()}, (_, i) => i === 0 ? 0 : Math.round(gauss() * sg * 10) / 10);
-  $id('edv-on').checked = true;
-  eduOffSend(ph);
+  eduOffSend({err: true, phase: Array.from({length: eduOffN()}, (_, i) => i === 0 ? 0 : Math.round(gauss() * sg * 10) / 10)});
 }
-function eduOffZero() { eduOffSend(Array.from({length: eduOffN()}, () => 0)); }
+function eduOffZero() { eduOffSend({phase: Array.from({length: eduOffN()}, () => 0)}); }
+// the true bearings of the source and its paths (azimuths as the plots take them), [] without one
+function eduTrue() {
+  const o = eduOff;
+  if (!o || !o.on || o.bearing === null || o.bearing === undefined) return [];
+  return [o.bearing].concat((o.paths || []).map(p => p.bearing));
+}
+function eduSim() { return !!(eduOff && eduOff.on && eduOff.sim); }
 function eduOffRender() {
   const box = $id('edv-ph');
   if (!box) return;
-  const o = eduOff || {on: false, bearing: null, phase_deg: [], gain_db: []}, n = eduOffN();
+  const o = eduOff || {on: false, bearing: null, phase_deg: [], gain_db: [], paths: []}, n = eduOffN();
   if (box.children.length !== n) {
     box.innerHTML = Array.from({length: n}, (_, i) =>
-      `<label>CH${i}<input type="number" id="edv-p${i}" step="1" min="-360" max="360" value="0" onchange="eduOffSend()"></label>`).join('');
+      `<label>CH${i}<input type="number" id="edv-p${i}" step="1" min="-360" max="360" value="0" title="Degrees added to CH${i}" onchange="eduOffErr()"></label>`).join('');
   }
-  for (let i = 0; i < n; i++) {
-    const el = $id('edv-p' + i), v = o.phase_deg[i] || 0;
-    if (el && document.activeElement !== el && parseFloat(el.value) !== v) el.value = String(v);
+  const put = (id, v) => { const el = $id(id); if (el && document.activeElement !== el && parseFloat(el.value) !== v) el.value = String(v); };
+  for (let i = 0; i < n; i++) put('edv-p' + i, o.phase_deg[i] || 0);
+  const has = o.bearing !== null && o.bearing !== undefined, mode = !has ? 'rx' : o.sim ? 'sim' : 'virt';
+  const deg = b => Math.round(binDoaShown(b) * 10) / 10 % 360;
+  if ($id('edv-mode').value !== mode) $id('edv-mode').value = mode;
+  for (const [id, on] of [['edv-r-brg', has], ['edv-r-snr', mode === 'sim'], ['edv-r-mp', has]]) $id(id).style.display = on ? '' : 'none';
+  if (has) put('edv-brg', deg(o.bearing));
+  if (o.snr !== undefined) put('edv-snr', o.snr);
+  if (eduOff) $id('edv-on').checked = o.errors !== false;
+  const pc = $id('edu-ph-cap'), pt = 'Phase vs CH0 · ○ expected' + (eduSim() ? ' · simulated signal' : '');
+  if (pc && pc.textContent !== pt) pc.textContent = pt;
+  const mp = $id('edv-mp'), ps = o.paths || [];
+  if (mp.querySelectorAll('button').length !== ps.length) {
+    const f = (k, i, lo, hi, t) => `<input type="number" id="edv-m${k}${i}" min="${lo}" max="${hi}" step="1" title="${t}" onchange="eduOffSend()">`;
+    mp.innerHTML = ps.length ? '<span>Bearing °</span><span>Level dB</span><span>Phase °</span><span>Corr %</span><span></span>' + ps.map((_, i) =>
+      f('b', i, 0, 359, 'Where the path arrives from') + f('l', i, -60, 60, 'Against the direct path') + f('p', i, -360, 360, 'Against the direct path') +
+      f('c', i, 0, 100, 'How much of it is the direct signal') + `<button type="button" title="Remove this path" aria-label="Remove path ${i + 1}" onclick="eduPathDel(${i})">×</button>`).join('') : '';
   }
-  const on = !!o.on;
-  $id('edv-on').checked = on;
-  $id('edv-virt').checked = o.bearing !== null && o.bearing !== undefined;
-  const be = $id('edv-brg');
-  const shown = o.bearing !== null && o.bearing !== undefined ? Math.round(binDoaShown(o.bearing) * 10) / 10 % 360 : null;
-  if (shown !== null && document.activeElement !== be) be.value = String(shown);
+  ps.forEach((p, i) => { put('edv-mb' + i, deg(p.bearing)); put('edv-ml' + i, p.level); put('edv-mp' + i, p.phase); put('edv-mc' + i, Math.round(p.coh * 1000) / 10); });
+  $id('edv-mp-add').disabled = ps.length >= 4;
   const g = eduOffGains(), gs = $id('edv-gain');
-  gs.checked = on && (o.gain_db || []).length > 0;
-  gs.disabled = !g && !gs.checked;
+  gs.checked = (o.gain_db || []).length > 0;
+  gs.disabled = (!g && !gs.checked) || mode === 'sim';
   const row = gs.closest('.ctrl-row');
-  if (row) row.title = gs.disabled ? 'Turn the noise source on with Receivers open' : '';
-  const st = $id('edv-state');
-  let t = 'Off';
-  if (on) {
-    const bits = [];
-    if (gs.checked) bits.push('gains corrected');
-    if (shown !== null) bits.push('virtual source at ' + shown + '°');
-    if ((o.phase_deg || []).some(v => v)) bits.push('phase offsets');
-    t = bits.length ? 'On: ' + bits.join(', ') : 'On: nothing added';
-  }
+  if (row) row.title = mode === 'sim' ? 'A simulated signal has no receiver gains' : gs.disabled ? 'Turn the noise source on with Receivers open' : '';
+  const st = $id('edv-state'), bits = [];
+  if (has) bits.push((mode === 'sim' ? 'simulated signal at ' : 'virtual source at ') + deg(o.bearing) + '°');
+  if (has && ps.length) bits.push(ps.length + (ps.length > 1 ? ' paths' : ' path'));
+  if (o.errors !== false && (o.phase_deg || []).some(v => v)) bits.push('phase errors');
+  if (o.errors !== false && gs.checked && mode !== 'sim') bits.push('gains corrected');
+  let t = bits.length ? 'On: ' + bits.join(', ') : 'Off: the received signal as it is';
+  const h = eduCal && eduCal.state === 'ok' && eduCal.heimdall;
+  if (mode === 'virt' && h && h.noise_source !== true) t += ' - turn the noise source on for it to work';
   if (st.textContent !== t) st.textContent = t;
 }
 
