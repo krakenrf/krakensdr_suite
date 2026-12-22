@@ -333,15 +333,17 @@ void TcpDataServer::broadcast_data(const std::vector<ComplexBuffer>& channel_dat
 
         // Finish the in-flight packet first.
         if (!client->tx_buffer.empty()) {
-            ssize_t n = send_some(*client, reinterpret_cast<const uint8_t*>(client->tx_buffer.data()),
-                                  client->tx_buffer.size());
+            ssize_t n = send_some(*client, reinterpret_cast<const uint8_t*>(client->tx_buffer.data()) + client->tx_sent,
+                                  client->tx_buffer.size() - client->tx_sent);
             if (n < 0) continue;
-            client->tx_buffer.erase(0, static_cast<size_t>(n));
-            if (!client->tx_buffer.empty()) {
+            client->tx_sent += static_cast<size_t>(n);
+            if (client->tx_sent < client->tx_buffer.size()) {
                 dropped_since_warn++;  // still behind: skip this packet whole
                 client->untold_sets += dropped_before + 1;
                 continue;
             }
+            client->tx_buffer.clear();
+            client->tx_sent = 0;
         }
 
         // a client that has had nothing yet misses nothing: its first packet tells 0 (the

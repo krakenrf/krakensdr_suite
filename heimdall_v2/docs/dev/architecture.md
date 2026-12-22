@@ -247,8 +247,9 @@ push_back (before 2026-10-24) 980 us, trunc + compare 2420 us, now 315 us =
 14 vectorizes it for the Cortex-A76, the trunc form not). After a change here
 check `-fopt-info-vec-optimized`.
 
-Left as it is: the data server's `tx_buffer.erase(0, n)` moves at most one
-packet's tail, <= 3 us per packet (Pi 4: 15 us) and only for a client that is behind.
+A packet's unsent tail stays put while it goes out (`TcpClient::tx_sent`);
+erasing the sent bytes moved up to 164 KB, 3 us (Pi 4: 15 us) a packet, for
+a client that is behind.
 
 **Measured** on a Pi 4 (Cortex-A72, 1.8 GHz, 1 GB) and a Pi 5 (Cortex-A76,
 2.4 GHz), each with a KrakenSDR, 100 MHz, gain 49.6, cpufreq governor at

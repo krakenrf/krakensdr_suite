@@ -21,6 +21,8 @@ struct TcpClient {
                             // (control server; the data server keeps the unsent
                             // tail of its in-flight packet here). Never block a
                             // server thread on a client that has stopped reading.
+    size_t tx_sent = 0;        // data server: bytes of tx_buffer already sent (the
+                               // control server erases them instead)
     uint64_t untold_sets = 0;  // data server: sets this client has missed (dropped
                                // upstream or skipped while it was behind) not yet
                                // told in a header - goes out with its next packet
