@@ -600,7 +600,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .info-tab-list > .help {align-self:center}   /* the panel title's ? (Bearings): on the title's middle */
 .bh-viewpop .bh-row {margin-top:4px}
 .bh-viewpop label.off {opacity:.5}   /* (an option a file does not have: Join bursts) */
-.bh-viewpop select {background:var(--s1);border:1px solid var(--l2);color:var(--t0);border-radius:5px;height:26px;padding:3px 7px;font-size:12px}
+.bh-viewpop select,.bh-viewpop input[type="number"] {background:var(--s1);border:1px solid var(--l2);color:var(--t0);border-radius:5px;height:26px;padding:3px 7px;font-size:12px}
 .bh-row {display:flex;gap:5px;align-items:center;flex-wrap:wrap}
 .bh-row.sws {gap:5px 16px}
 .bh-row > select {flex:1;min-width:0}
@@ -2757,12 +2757,12 @@ input[type="checkbox"].sw:disabled {opacity:.45;cursor:default}
 .btn.danger:hover {background:#742f2c;border-color:var(--bad-m)}
 input[type="checkbox"],input[type="radio"] {accent-color:var(--ac-h)}
 /* text boxes and selects of the bars, panels and dialogs */
-.top-bar select,.top-bar input[type="number"],.view-pop select,.info-row input[type="text"],.info-row select,
+.top-bar select,.top-bar input[type="number"],.view-pop select,.view-pop input[type="number"],.info-row input[type="text"],.info-row select,
 .tpane-head select,.tpane-head input[type="number"],.sf-dlg input,.sf-dlg select,.sf-dlg textarea,.wb-sheet select,.wb-sheet input[type="number"],
 .ai-dk-set select,.ai-dk-in textarea,.map-vs select,.map-vs input[type="number"],.map-vs input[type="text"],.lr-strip select,.lr-strip input[type="number"],
 .map-df select,.map-df input[type="number"],.map-mk input,.map-mk textarea,.map-srch-row input,.dig-set select,.dig-set input[type="number"],.dig-set input[type="text"] {
   background:var(--s1);border:1px solid var(--l2);color:var(--t0);border-radius:5px}
-.top-bar select:focus,.top-bar input[type="number"]:focus,.view-pop select:focus,.info-row input:focus,.info-row select:focus,.tpane-head select:focus,
+.top-bar select:focus,.top-bar input[type="number"]:focus,.view-pop select:focus,.view-pop input[type="number"]:focus,.info-row input:focus,.info-row select:focus,.tpane-head select:focus,
 .sf-dlg input:focus,.sf-dlg select:focus,.sf-dlg textarea:focus,.wb-sheet select:focus,.ai-dk-set select:focus,.ai-dk-in textarea:focus,.map-vs select:focus,
 .map-vs input:focus,.lr-strip select:focus,.lr-strip input:focus,.map-df select:focus,.map-df input:focus,.map-mk input:focus,.map-mk textarea:focus,.map-srch-row input:focus {
   border-color:var(--ac-l);outline:none;box-shadow:0 0 0 2px rgba(72,160,244,.22)}
@@ -4978,7 +4978,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 <label title="Hide silence: gaps shorter than this stay; longer ones fold into a squiggle">Join bursts closer than <select id="bh-silg" onchange="bhSilGap(this.value)"><option value="2">2 s</option><option value="5">5 s</option><option value="15">15 s</option><option value="60">1 min</option></select></label>
               </div>
               <div class="bh-row rdf-winl" hidden>
-                <label title="Bearings older than this leave the heat map, live and in the past">Window <input type="number" id="bh-win" min="1" max="1440" step="1" style="width:56px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="rdfSetWin(this.value)"> min</label>
+                <label title="Bearings older than this leave the heat map, live and in the past">Heatmap Window <input type="number" id="bh-win" min="1" max="1440" step="1" style="width:56px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="rdfSetWin(this.value)"> min</label>
               </div>
           </div>
           <!-- the window's "..." menu: open a file (W19: the heat map follows the playhead / the selected ranges by
@@ -5274,7 +5274,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <div class="map-df-row">
                 <label title="Collect bearings for the heat map: driving with GPS, or at a fixed station - a static location or a typed GPS heading (Station Information) - which takes a bearing every few seconds on its own"><input type="checkbox" id="map-df-on" onchange="send('RDF:' + (this.checked ? 1 : 0))"> Collect</label>
                 <label title="Half-width of the heat map's grid - the grid moves with the vehicle (and keeps a confident estimate of the transmitter inside)">Range <input type="number" id="map-df-range" min="1" max="50" step="1" style="width:44px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="rdfSetRange(this.value)"> km</label>
-                <label class="rdf-winl" title="Bearings older than this leave the heat map, live and in the past" hidden>Window <input type="number" id="map-df-win" min="1" max="1440" step="1" style="width:52px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="rdfSetWin(this.value)"> min</label>
+                <label class="rdf-winl" title="Bearings older than this leave the heat map, live and in the past" hidden>Heatmap Window <input type="number" id="map-df-win" min="1" max="1440" step="1" style="width:52px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="rdfSetWin(this.value)"> min</label>
                 <button type="button" class="map-btn" onclick="rdfCentreEst()" title="Centre the map on the estimated transmitter"><svg class="ic" aria-hidden="true"><use href="#i-target"/></svg></button>
                 <button type="button" class="map-btn" onclick="rdfReset()" title="Forget the bearings collected (the shown VFO / radio, or all)">Reset</button>
               </div>
@@ -38359,6 +38359,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         this.updateFine(false);
         this.refresh();
       }
+      // rs into an empty map, all from one position (the fast path): their ratios summed, one estimate at the end
+      addPlace(rs) {
+        for (const r of rs) { this.fpAdd(r); this.recs.push(r); }
+        this.rebuildCoarse(rs[0].lat, rs[0].lon);
+        this.updateFine(false);
+        this.refresh();
+      }
       // every record older than t (ms) out - the sliding window (Solver::drop_before); true when one went
       dropBefore(t) {
         if (!this.recs.some(r => r.t < t)) return false;
@@ -39462,6 +39469,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         return true;
       };
       let keep = null;   // the rows of the records before the first image the live map holds then (null: every one)
+      let bulk = null;   // of those, a fixed station's older ones: added at once (below)
+      const rowLobe = i => { const pj = o.pi[i]; return rdfRowToLobe(o.pq.subarray(pj * 360, pj * 360 + 360), o.pm[pj], o.ph[pj]); };
       if (LIVE && fx) {
         let ri = [], pts = true;
         for (const i of idx) {
@@ -39470,14 +39479,30 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           if (Number.isFinite(o.lat[i]) && o.pf[i] & 4 && o.pi[i] >= 0) ri.push(i);
         }
         if (pts && ri.length > RDF_MAX_RECS) {
-          const lobe = i => { const pj = o.pi[i]; return rdfRowToLobe(o.pq.subarray(pj * 360, pj * 360 + 360), o.pm[pj], o.ph[pj]); };
           const a = [];   // (from the newest back: a row without its lobe never reached the live map)
-          for (let j = ri.length - 1; j >= 0 && a.length < RDF_MAX_RECS; j--) if (lobe(ri[j])) a.push(ri[j]);
+          for (let j = ri.length - 1; j >= 0 && a.length < RDF_MAX_RECS; j--) if (rowLobe(ri[j])) a.push(ri[j]);
           keep = new Set(a);
+          ri = a.reverse();
+        }
+        const TAIL = 20;
+        if (pts && ri.length > 2 * TAIL && ri.every(i => Math.abs(o.lat[i] - o.lat[ri[0]]) <= 1e-9 && Math.abs(o.lon[i] - o.lon[ri[0]]) <= 1e-9)) {
+          bulk = ri.slice(0, -TAIL);
+          keep = new Set(ri.slice(-TAIL));
         }
       }
       const solver = new RdfSolver(m.rangeKm, 256, {fast: true, partial: !!m.last || fx}), gate = new RdfGate();
       L.solver = solver;   // (offline tests compare it with the C++ engine)
+      // (a fixed station: all but the newest 20 of the records before the first image at once, addPlace - the
+      // estimates between them are no one's; the loop counts their rows and adds the rest)
+      if (bulk) {
+        const rs = [];
+        for (const i of bulk) {
+          if (win && o.t[i] < m.fxT - win) continue;
+          const p = rowLobe(i);
+          if (p) rs.push({t: o.t[i], lat: o.lat[i], lon: o.lon[i], conf: Number.isFinite(o.conf[i]) ? o.conf[i] : 0, frames: (o.pf[i] >>> 8) & 1023, p});
+        }
+        if (rs.length) solver.addPlace(rs);
+      }
       const T0 = o.t[idx[0]], T1 = o.t[idx[idx.length - 1]];
       // snapshots of the heat map along the timeline: ~400 at most (64 + 16 KB each); a range's heat map (m.last: shown
       // at its end only - its own playhead never moves) its first record's, then one every 300 ms of work, the last the
@@ -51699,6 +51724,7 @@ function bhIdHeatOnUnpick() {
 const BH_PH_PLAY_MS = 2000;      // playing: at most one change of the image in this much wall time
 const BH_PH_AHEAD = 600;         // s worked out past the playhead by one job (x the speed)
 const BH_PH_STEP = 2;            // s between its images (x the speed)
+const BH_PH_SKIP = 6;            // s past what the running job has worked out: a jump there starts its own
 const BH_PH_NONE_MS = 2000;      // nothing recorded at the playhead this long: the image before goes
 const BH_PH_LIVE_MS = 5000;      // LIVE with a frequency filter / an ID: its heat map asked again this often
 const BH_PH_MAX_ROWS = 20000;    // the export's &max=: a denser span comes thinned (the most confident of k); below it every row, the engine at most 4000 records (as live)
@@ -51842,6 +51868,8 @@ function bhPhPump() {
     return;
   }
   const X = bhPhOf(J, S, S.t1);
+  // (a click or a jump past what the running job has worked out: a job of its own - never the wait for every step between)
+  if (bhPh.jump && J && !J.done && (X === null || (X && X.wait)) && S.t1 - Math.max(J.until, J.s0) > BH_PH_SKIP) { bhPhAsk(S); return; }
   if (X === null || (X && X.wait && !(play && !bhPh.jump))) return;   // (the job gets there)
   if (X && (X.exact || (play && !bhPh.jump))) {   // (a click or a jump: that second's own image - playing: the job's steps)
     const sh = bhPh.shown;
@@ -51877,7 +51905,9 @@ function bhPhFail(J) {
 function bhPhAsk(S) {
   bhPhStop();
   const sp = (S.file ? lrSpeed() : bhClk.speed) || 1, end = S.file ? Math.floor(lr.o.t[lr.n - 1] / 1000) : Math.floor(bhNow()) - 1;
-  const b = S.sel ? S.t1 : Math.max(S.t1, Math.min(S.t1 + BH_PH_AHEAD * sp, end));
+  // (paused: the playhead's second alone - playing on asks from there)
+  const play = S.file ? !!(lr && lr.playing) : bhClk.play;
+  const b = S.sel || !play ? S.t1 : Math.max(S.t1, Math.min(S.t1 + BH_PH_AHEAD * sp, end));
   const J = {seq: ++bhPh.seq, S, sk: S.sk, s0: S.t1, dt: BH_PH_STEP * sp, b, snaps: [], until: S.t1 - 1, done: false, cut: false,
              why: {}, ctl: new AbortController(), t: performance.now(), rk: bhPhRange(), win: bhPhWin()};
   bhPh.job = J; bhPh.at = J.t; bhPh.jump = false; bhPh.asks++;

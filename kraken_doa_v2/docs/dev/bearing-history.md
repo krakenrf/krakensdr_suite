@@ -7703,6 +7703,14 @@ each image's moment minus X before it, takes an image at each 2 s boundary where
 the records before the first image keeps only the newest 4000. The export is thinned past `BH_PH_MAX_ROWS` (20000):
 exact for a window + 600 s (`BH_PH_AHEAD`) of up to 20000 rows (X <= ~320 min at 1 row/s).
 
+**A click's own job (2026-12-22).** A click inside the 600 s a running job covered waited for every 2 s step up to it:
+six clicks a minute apart showed the last one's heat map 12.7 s after it ("loading" until then, load ~15). Now a
+paused playhead asks for its second alone (600 s ahead only while playing), and a jump more than `BH_PH_SKIP` (6 s)
+past what the running job has worked out starts its own. At a fixed station the records before the first image, all
+but the newest 20, go in at once (`RdfSolver.addPlace`: the ratios summed, one estimate) - a moving one's are added
+one by one as before. Click to image, 3500 - 4000 records: 1.4 - 2.4 s before, 0.7 - 1.2 s after; the rasters equal
+cell for cell at five moments of a fixed station's store. Not measured on a Pi or a phone.
+
 **Not exact / open.** The live map's latency (a record reaches it 1 - 3 s after its second) makes the live map at
 "now" lack the newest second or two that the past at that second has, and its window's start differs by as much.
 The DF panel's VFO select still decides which VFO's raster the live map draws; the past follows the timeline's lane.
