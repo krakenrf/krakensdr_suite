@@ -77,6 +77,11 @@ struct Measurement {
     std::array<std::array<Complex, PerBinCalibration::FIR_LEN>, NUM_DEVICES> taps{};
 };
 Measurement meas;                        // under manual_mutex
+bool meas_applied = false;               // under manual_mutex: the applied correction is `meas`
+// A measure step: what was applied before it (valid = false: nothing)
+Measurement prior;                       // under manual_mutex
+bool prior_stale = false, prior_was_meas = false;
+std::atomic<bool> settings_changed{false};   // during the running step
 std::atomic<bool> meas_stale{false};     // settings / lag changed since it was measured
 
 std::mutex fail_mutex;                   // the failure a lag thread posted
@@ -153,15 +158,51 @@ void set_initial_complete(bool v) {
 
 // The applied compensation (a converged calibration) as the measurement
 // Apply restores. Caller holds manual_mutex and state_mutex.
-void snapshot_measurement_locked() {
-    meas.valid = true;
-    meas.channels = active_num_elements.load();
-    for (int i = 0; i < NUM_DEVICES; i++) meas.phasor[i] = phase_compensation->compensation_vector.load(i);
-    meas.eq = per_bin_cal.ready.load(std::memory_order_acquire);
-    if (meas.eq) {
+Measurement applied_now_locked() {
+    Measurement m;
+    m.valid = true;
+    m.channels = active_num_elements.load();
+    for (int i = 0; i < NUM_DEVICES; i++) m.phasor[i] = phase_compensation->compensation_vector.load(i);
+    m.eq = per_bin_cal.ready.load(std::memory_order_acquire);
+    if (m.eq) {
         for (int i = 0; i < NUM_DEVICES && i < static_cast<int>(devices.size()); i++)
-            if (devices[i]) meas.taps[i] = devices[i]->eq_coeff;
+            if (devices[i]) m.taps[i] = devices[i]->eq_coeff;
     }
+    return m;
+}
+
+// Put a measurement on the stream (state_mutex held); returns whether its
+// per-bin EQ is used. `stale` grows true when it can't be.
+bool put_on_locked(const Measurement& m, bool& stale) {
+    bool eq_used = false;
+    for (int i = 0; i < NUM_DEVICES; i++) phase_compensation->compensation_vector.store(i, m.phasor[i]);
+    if (m.eq && per_bin_cal.enabled.load(std::memory_order_acquire)) {
+        // the taps first, then a new generation (every conversion thread
+        // restarts its EQ history), then the single publish flag
+        for (int i = 0; i < NUM_DEVICES && i < static_cast<int>(devices.size()); i++)
+            if (devices[i]) devices[i]->eq_coeff = m.taps[i];
+        per_bin_cal.generation.fetch_add(1, std::memory_order_release);
+        per_bin_cal.ready.store(true, std::memory_order_release);
+        phase_compensation->per_bin_measured = true;
+        eq_used = true;
+    } else {
+        per_bin_cal.ready.store(false, std::memory_order_release);
+        phase_compensation->per_bin_measured = false;
+        // the phasor holds the band-average phase of the EQUALIZED stream
+        // (fold_after_eq): without the EQ it no longer fits
+        if (m.eq) stale = true;
+    }
+    phase_compensation->fold_after_eq = false;
+    phase_compensation->cooldown_active = false;
+    phase_compensation->compensation_applied = true;
+    phase_compensation->state = PhaseCompensatorState::CONVERGED;
+    manual_cal_stale.store(stale, std::memory_order_release);
+    return eq_used;
+}
+
+void snapshot_measurement_locked() {
+    meas = applied_now_locked();
+    meas_applied = true;
     meas_stale.store(manual_cal_stale.load(std::memory_order_acquire), std::memory_order_release);
 }
 
@@ -199,13 +240,25 @@ void finish_step_locked(const char* result, const std::string& message) {
     const ManualStep st = run.step;
     if (st == ManualStep::NONE) return;
     const bool ok = std::string(result) == "done";
-    if (ok && (st == ManualStep::PHASE || st == ManualStep::FULL) && phase_compensation) {
+    if (ok && (st == ManualStep::PHASE || st == ManualStep::FULL || st == ManualStep::MEASURE) && phase_compensation) {
         std::lock_guard<std::mutex> sl(phase_compensation->state_mutex);
         snapshot_measurement_locked();
     }
     step_running.store(static_cast<int>(ManualStep::NONE), std::memory_order_release);
     run.step = ManualStep::NONE;
-    if (!ok) {
+    if (st == ManualStep::MEASURE && phase_compensation) {
+        // what was applied before the measurement comes back
+        std::lock_guard<std::mutex> sl(phase_compensation->state_mutex);
+        if (prior.valid && prior.channels == active_num_elements.load()) {
+            bool stale = prior_stale || settings_changed.load(std::memory_order_acquire);
+            put_on_locked(prior, stale);
+            meas_applied = !ok && prior_was_meas;
+        } else {
+            reset_phase_state_locked(PhaseCompensatorState::WAITING_FOR_LAG_COMPLETION);
+            manual_cal_stale.store(false, std::memory_order_release);
+            meas_applied = false;
+        }
+    } else if (!ok) {
         park_unconverged_lag();
         if (phase_compensation) {
             std::lock_guard<std::mutex> sl(phase_compensation->state_mutex);
@@ -243,6 +296,7 @@ void begin_step_locked(ManualStep step) {
     run.step = step;
     run.started = Clock::now();
     run.noise_was_on = bias_tee_enabled.load(std::memory_order_acquire);
+    settings_changed.store(false, std::memory_order_release);
     {
         std::lock_guard<std::mutex> fl(fft_control.control_mutex);
         run.fft_was_enabled = fft_control.fft_enabled;
@@ -314,6 +368,7 @@ const char* manual_step_name(ManualStep s) {
         case ManualStep::LAG: return "lag";
         case ManualStep::PHASE: return "phase";
         case ManualStep::FULL: return "full";
+        case ManualStep::MEASURE: return "measure";
         default: return "none";
     }
 }
@@ -331,12 +386,12 @@ bool manual_lag_acquisition_allowed() {
 bool manual_phase_start_allowed() {
     if (!manual_calibration_mode()) return true;
     const ManualStep s = manual_step_running();
-    return s == ManualStep::PHASE || s == ManualStep::FULL;
+    return s == ManualStep::PHASE || s == ManualStep::FULL || s == ManualStep::MEASURE;
 }
 
 bool manual_step_owns_phase() {
     const ManualStep s = manual_step_running();
-    return s == ManualStep::PHASE || s == ManualStep::FULL;
+    return s == ManualStep::PHASE || s == ManualStep::FULL || s == ManualStep::MEASURE;
 }
 
 bool manual_cal_try_begin_check() {
@@ -351,6 +406,7 @@ void manual_cal_end_check() {
 }
 
 void manual_cal_note_settings_changed() {
+    settings_changed.store(true, std::memory_order_release);
     meas_stale.store(true, std::memory_order_release);
 }
 
@@ -428,12 +484,19 @@ std::string manual_cal_start_step(ManualStep step, std::string& msg) {
     if (recovery_in_progress.load(std::memory_order_acquire)) return "a recalibration is running";
     if (lag_shift_active())
         return "a lag shift is running - wait for it to end (lag_shift.s_left) or cancel it (cancel_lag_shift)";
-    if (step == ManualStep::PHASE) {
+    if (step == ManualStep::PHASE || step == ManualStep::MEASURE) {
         int bad = -1;
         if (!all_lags_converged(&bad))
             return "channel " + std::to_string(bad) + " is not sample-synchronised - run the lag step first";
     }
 
+    if (step == ManualStep::MEASURE) {
+        std::lock_guard<std::mutex> sl(phase_compensation->state_mutex);
+        prior = Measurement{};
+        if (phase_compensation->state == PhaseCompensatorState::CONVERGED) prior = applied_now_locked();
+        prior_stale = manual_cal_stale.load(std::memory_order_acquire);
+        prior_was_meas = meas_applied;
+    }
     begin_step_locked(step);
     if (step == ManualStep::LAG) {
         // A phase correction applied now was measured at the old lags: it
@@ -449,7 +512,7 @@ std::string manual_cal_start_step(ManualStep step, std::string& msg) {
         set_initial_complete(false);
         fft_on();
         msg = applied ? "sample sync started (the applied phase correction is now stale)" : "sample sync started";
-    } else if (step == ManualStep::PHASE) {
+    } else if (step == ManualStep::PHASE || step == ManualStep::MEASURE) {
         {
             std::lock_guard<std::mutex> sl(phase_compensation->state_mutex);
             // identity, per-bin EQ dropped (re-measured), measuring from the
@@ -459,7 +522,7 @@ std::string manual_cal_start_step(ManualStep step, std::string& msg) {
         }
         clear_l2_buffer();   // state -> flush: the first reading is on the new state
         fft_on();
-        msg = "phase calibration started";
+        msg = step == ManualStep::PHASE ? "phase calibration started" : "phase measurement started (nothing is applied)";
     } else {
         reset_lag_compensation_all_channels();
         set_initial_complete(false);
@@ -489,28 +552,8 @@ std::string manual_cal_apply(std::string& msg) {
     bool eq_used = false;
     {
         std::lock_guard<std::mutex> sl(phase_compensation->state_mutex);
-        for (int i = 0; i < NUM_DEVICES; i++) phase_compensation->compensation_vector.store(i, meas.phasor[i]);
-        if (meas.eq && per_bin_cal.enabled.load(std::memory_order_acquire)) {
-            // the taps first, then a new generation (every conversion thread
-            // restarts its EQ history), then the single publish flag
-            for (int i = 0; i < NUM_DEVICES && i < static_cast<int>(devices.size()); i++)
-                if (devices[i]) devices[i]->eq_coeff = meas.taps[i];
-            per_bin_cal.generation.fetch_add(1, std::memory_order_release);
-            per_bin_cal.ready.store(true, std::memory_order_release);
-            phase_compensation->per_bin_measured = true;
-            eq_used = true;
-        } else {
-            per_bin_cal.ready.store(false, std::memory_order_release);
-            phase_compensation->per_bin_measured = false;
-            // the phasor holds the band-average phase of the EQUALIZED stream
-            // (fold_after_eq): without the EQ it no longer fits
-            if (meas.eq) stale = true;
-        }
-        phase_compensation->fold_after_eq = false;
-        phase_compensation->cooldown_active = false;
-        phase_compensation->compensation_applied = true;
-        phase_compensation->state = PhaseCompensatorState::CONVERGED;
-        manual_cal_stale.store(stale, std::memory_order_release);
+        eq_used = put_on_locked(meas, stale);
+        meas_applied = true;
     }
     msg = std::string("measured compensation applied") + (eq_used ? " (with the per-bin EQ)" : "") +
           (stale ? " - STALE: the settings or lags changed since it was measured" : "");
@@ -594,27 +637,48 @@ std::string manual_cal_shift_lags(const std::vector<double>& samples, double ppm
 std::string manual_cal_scramble_lags(double max_samples, double ppm, std::string& msg, std::string& fields) {
     if (!std::isfinite(max_samples) || max_samples <= 0 || max_samples > LAG_SHIFT_MAX_SAMPLES)
         return "max_samples must be above 0 and at most " + std::to_string(static_cast<int>(LAG_SHIFT_MAX_SAMPLES));
-    if (!std::isfinite(ppm) || ppm <= 0) return "ppm must be a positive number";
+    if (!std::isfinite(ppm) || ppm < 0) return "ppm must be a positive number";
     std::lock_guard<std::mutex> lk(manual_mutex);
     if (const std::string r = shift_refusal_locked(); !r.empty()) return r;
-    // Every non-reference channel: uniform in +-max_samples, at least a
-    // quarter of it either way (every channel visibly moves), in 0.1 samples
+    // Every non-reference channel to a lag uniform in +-max_samples around
+    // its last sample sync (what earlier shifts moved is taken off: pressing
+    // it again never piles up), at least a quarter of it either way and at
+    // least a quarter of it from where it is now, in 0.1 samples
     static std::mt19937 rng{std::random_device{}()};
     std::uniform_real_distribution<double> mag(max_samples / 4, max_samples);
     std::bernoulli_distribution neg(0.5);
     const int n = active_channels();
-    std::vector<double> s(static_cast<size_t>(std::max(n, 0)), 0.0);
+    std::vector<double> s(static_cast<size_t>(std::max(n, 0)), 0.0), to = s;
+    const std::vector<double> at = lag_shift_since_sync(n);
+    double longest = 0;
     for (int i = 0; i < n; i++) {
         if (i == REF_CHANNEL) continue;
-        double m = std::round(mag(rng) * 10.0) / 10.0;
-        if (m < max_samples / 4) m = std::ceil(max_samples / 4 * 10.0) / 10.0;
-        if (m > max_samples) m = std::floor(max_samples * 10.0) / 10.0;
-        if (m <= 0) m = max_samples;
-        s[static_cast<size_t>(i)] = neg(rng) ? -m : m;
+        const size_t k = static_cast<size_t>(i);
+        for (int tries = 0; tries < 50; tries++) {
+            double m = std::round(mag(rng) * 10.0) / 10.0;
+            if (m < max_samples / 4) m = std::ceil(max_samples / 4 * 10.0) / 10.0;
+            if (m > max_samples) m = std::floor(max_samples * 10.0) / 10.0;
+            if (m <= 0) m = max_samples;
+            to[k] = neg(rng) ? -m : m;
+            s[k] = to[k] - at[k];
+            if (std::abs(s[k]) >= max_samples / 4) break;
+        }
+        longest = std::max(longest, std::abs(s[k]));
     }
+    if (ppm == 0)
+        ppm = std::clamp(longest / LAG_SHIFT_AUTO_SECONDS / (SAMPLE_RATE * 1e-6), LAG_SHIFT_DEFAULT_PPM, LAG_SHIFT_AUTO_MAX_PPM);
     const std::string why = shift_locked(s, ppm, fields);
-    if (why.empty()) msg = "lags scrambled";
-    return why;
+    if (!why.empty()) return why;
+    // "lags": where each channel ends, samples from its last sync
+    fields += ",\"lags\":[";
+    for (int i = 0; i < n; i++) {
+        char b[32];
+        std::snprintf(b, sizeof(b), "%s%.1f", i ? "," : "", to[static_cast<size_t>(i)]);
+        fields += b;
+    }
+    fields += "]";
+    msg = "lags scrambled";
+    return "";
 }
 
 std::string manual_cal_cancel_lag_shift(std::string& msg) {
@@ -653,6 +717,7 @@ void manual_cal_tick() {
         (run.step == ManualStep::FULL && get_phase_compensation_state() == PhaseCompensatorState::WAITING_FOR_LAG_COMPLETION);
     if (lag_stage) {
         if (const int ch = first_no_peak_channel(); ch >= 0) {
+            l1_keep_pairing.store(false, std::memory_order_release);   // the next flush re-pairs
             finish_step_locked("failed", "no correlation peak on channel " + std::to_string(ch) +
                                " (the streams are more than a packet apart: run the full step - its flush re-pairs them - or restart heimdall)");
             return;
@@ -674,16 +739,19 @@ void manual_cal_tick() {
     const auto st = get_phase_compensation_state();
     if (st == PhaseCompensatorState::CONVERGED && all_lags_converged()) {
         std::snprintf(tbuf, sizeof(tbuf), "converged in %.1f s", t);
+        if (run.step == ManualStep::MEASURE)
+            std::snprintf(tbuf, sizeof(tbuf), "phases measured in %.1f s, not applied", t);
         finish_step_locked("done", std::string(tbuf) + (per_bin_cal.ready.load() ? " (with the per-bin EQ)" : ""));
         return;
     }
-    if (t > (run.step == ManualStep::PHASE ? PHASE_STEP_TIMEOUT_S : FULL_STEP_TIMEOUT_S))
+    if (t > (run.step == ManualStep::PHASE || run.step == ManualStep::MEASURE ? PHASE_STEP_TIMEOUT_S : FULL_STEP_TIMEOUT_S))
         finish_step_locked("failed", "timeout");
 }
 
 void manual_enter_uncalibrated(const char* reason, bool park_noise_fft) {
     std::lock_guard<std::mutex> lk(manual_mutex);
     lag_shift_cancel(reason);
+    l1_keep_pairing.store(false, std::memory_order_release);   // the flush below re-pairs the streams
     const bool kerb = kerberos_manual_cal_only();
     const bool park = kerb || park_noise_fft;
     if (run.step != ManualStep::NONE) finish_step_locked("failed", std::string(reason) + " - the step was stopped");
@@ -745,7 +813,7 @@ std::string manual_cal_status_fields() {
     double step_s = 0;
     LastResult l;
     Event ev;
-    bool m_valid, m_eq;
+    bool m_valid, m_eq, m_applied;
     int m_ch;
     std::array<Complex, NUM_DEVICES> m_ph{};
     {
@@ -756,6 +824,7 @@ std::string manual_cal_status_fields() {
         ev = event;
         m_valid = meas.valid;
         m_eq = meas.eq;
+        m_applied = meas_applied;
         m_ch = meas.channels;
         m_ph = meas.phasor;
     }
@@ -798,6 +867,8 @@ std::string manual_cal_status_fields() {
     s += m_valid ? "true" : "false";
     s += ",\"stale\":";
     s += (m_valid && meas_stale.load(std::memory_order_acquire)) ? "true" : "false";
+    s += ",\"applied\":";   // the correction on the stream is this measurement
+    s += (m_valid && m_applied && phase_ok) ? "true" : "false";
     s += ",\"eq\":";
     s += (m_valid && m_eq) ? "true" : "false";
     s += ",\"channels\":[";

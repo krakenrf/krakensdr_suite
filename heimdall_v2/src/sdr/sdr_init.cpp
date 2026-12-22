@@ -1574,6 +1574,7 @@ bool set_operating_mode(OperatingMode target, const std::vector<std::unique_ptr<
 
     if (cur == OperatingMode::COHERENT) {
         lag_shift_cancel("coherent mode was left");   // a running lag shift: registers back to 0
+        l1_keep_pairing.store(false, std::memory_order_release);   // (coming back re-pairs the streams)
         // No calibration in any target mode. The tuners all sit at
         // current_frequency until told otherwise.
         for (int i = 0; i < NUM_DEVICES; i++) {

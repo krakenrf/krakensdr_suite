@@ -34,9 +34,10 @@ off - and the user drives each part:
 | The mode | `{"command":"set_calibration_mode","mode":"auto"\|"manual"}` | - | (kraken_doa's Calibration lab: Manual) |
 | Noise source | `{"command":"set_noise_source","enable":true\|false}` | `BIAS_TEE_ENABLE` / `_DISABLE` | Noise source switch |
 | Sample sync (lag servo until CONVERGED) | `{"command":"calibration_step","step":"lag"}` | - | (lab: Sync samples) |
-| Phase calibration (phasor + per-bin EQ, applied) | `{"command":"calibration_step","step":"phase"}` | - | (lab: Calibrate phase) |
+| Phase calibration (phasor + per-bin EQ, applied) | `{"command":"calibration_step","step":"phase"}` | - | (lab: Measure + Apply Phase Corrections) |
+| Phase measurement only: kept for Apply, what was applied before comes back | `{"command":"calibration_step","step":"measure"}` | - | (lab: Measure Phase) |
 | Both, from scratch | `{"command":"calibration_step","step":"full"}` (also `reset_lag_compensation`) | `FORCE_RECAL` | (hidden in manual mode) Full Calibration |
-| Apply the last measurement (no measuring) | `{"command":"apply_calibration"}` | - | (lab: Re-apply) |
+| Apply the last measurement (no measuring) | `{"command":"apply_calibration"}` | - | (lab: Apply Phase Corrections) |
 | Clear it: the raw stream | `{"command":"clear_calibration"}` | - | (lab: Clear) |
 | Check Calibration (measure, report only) | `{"command":"check_calibration"}` | `CHECK_CAL` | Check Calibration |
 | The FFT graphs | - | `FFT_ENABLE` / `FFT_DISABLE` | FFT graphs switch |
@@ -48,8 +49,8 @@ fresh STATE. A step's progress and outcome are in the status (below).
 
 Apply the last measurement has no 8070 button or command (removed
 2026-12-17: it looked useless; since 2026-12-22 the 8070 page has no
-manual controls at all). kraken_doa's lab offers it as **Re-apply**, enabled
-only when nothing is applied. After Calibrate Phase the measurement
+manual controls at all). kraken_doa's lab offers it as **Apply Phase
+Corrections**, enabled when the measurement isn't the one applied. After Calibrate Phase the measurement
 is already applied, so the button only undid a Clear, and Calibrate Phase
 does that in a few seconds with a fresh measurement. `apply_calibration`
 stays on 8092 for scripted with / without comparisons (instant, no noise
@@ -113,6 +114,11 @@ Started synchronously by the command (under `manual_mutex`), supervised by
     STALE (it was measured at the old lags), so does the saved measurement.
   - phase: `reset_phase_state_locked(MEASURING_INITIAL_PHASE)` (identity,
     EQ dropped) + an L2 flush.
+  - measure (2026-12-22): as phase, after noting what is applied now
+    (phasor, EQ taps, stale; or nothing). Done, failed or cancelled, that is
+    put back (`put_on_locked`; STALE if a setting changed meanwhile), and
+    the result is the measurement Apply uses. `measurement.applied` in the
+    status: the correction on the stream is the last measurement.
   - full: lag reset + `reset_phase_state_locked(WAITING_FOR_LAG_COMPLETION)`
     - the automatic start-up sequence, without `recovery_in_progress`.
 - Done: lag when every active lag is CONVERGED; phase / full when the phase
@@ -245,19 +251,37 @@ register holds (`SDRDevice::sample_corr`) for the status.
 
 - `samples`: one value per channel, fractional allowed; `samples[0]` (the
   reference) must be 0; shorter than the channel count = the rest 0; more
-  values than channels, a non-number or |s_i| > 2000 is refused.
+  values than channels, a non-number or |s_i| > 10000 is refused.
 - `ppm`: optional, default 50, > 0; rounded to whole register counts
   (2^-24 = 0.0596 ppm each; 50 -> 839 counts = 50.0083 ppm) and clamped to
   1 .. 0x1FFF counts (0.0596 .. 488.22 ppm, the fork's own clamp; clamped
   as a double, so a huge ppm can't wrap to the slowest rate).
 - Bounds (review, 2026-12-21): a shift that would take more than
   `LAG_SHIFT_MAX_SECONDS` (120 s; a tiny ppm) is refused, and so is one that
-  would put a channel more than 2000 samples from its last sync (what the
+  would put a channel more than 10000 samples from its last sync (what the
   shifts moved since a lag / full step finished, automatic mode came back
   or the channels were reopened: `lag_shift_note_synced()`): repeated
   shifts no longer walk the streams out of the correlation's reach.
-- scramble: |s_i| uniform in [max/4, max], random sign, in 0.1 samples;
-  `max_samples` in (0, 2000], default 100.
+- scramble (since 2026-12-22): each channel goes TO a lag uniform in
+  [max/4, max], random sign, 0.1 samples, counted from its last sync - what
+  earlier shifts moved is taken off, so repeats never pile up; `samples` is
+  the move, `lags` in the reply where it ends. `max_samples` in (0, 10000],
+  default 100. Without `ppm` the rate follows the distance: 50 ppm, faster
+  to be done in ~8 s, at most 6000 counts (357.6 ppm, the lag servo's own
+  ceiling, 858 samples/s): 100 samples 0.8 s, 10000 11.7 s, from -10000 to
+  +10000 23 s.
+- Why 10000 (it was 2000): the lag correlation reaches +-16384 samples and
+  its peak shrinks with the overlap (at 10000: 6384 samples, peak / mean
+  ~70 on the rig; the servo's no-peak limit is 8).
+- **Pairing while scrambled far** (`l1_keep_pairing`, set while the streams
+  are more than a quarter packet apart): packet rounds then overlap in
+  time, so the arrival-based L1 flush may find no quiet point, and a flush
+  served in the middle of a set dropped the channels already collected - a
+  channel slipped by a packet, out of reach (seen on the rig: the sync's
+  own flush, no peak, 90 s timeout). While set, the drain completes the set
+  before it serves a flush and the flush drops the same number of packets
+  from every device. Cleared by a sync, automatic mode, leaving coherent
+  mode, an uncalibrated re-pair and a sync that found no peak.
 - Reply (success): `{"status":"success","message":"lag shift started" |
   "lags scrambled","calibration_mode":"manual","samples":[...],"seconds":x,
   "ppm":x}` - `samples` as applied (the span is timed to the nanosecond, so
@@ -352,6 +376,17 @@ integer lags), every register at 0 and no `frac_delay`. Since 2026-12-22
 heimdall comes back automatic (it calibrates at once), and the lab has no
 Restart button: Scramble lags is the lab's way to raw lags. Without a supervisor the
 button is disabled (`restart_available` false in STATE).
+
+### Tests (2026-12-22, 10000 samples and the measure step; the fake rig, no hardware)
+
+`em/t_sync.py`: scramble 10000 -> sync four times: every channel back to
+within 0.02 samples in 29 - 33 s, no coherence loss. `em/t_scr.py` (the
+lab's buttons in headless Chromium): Measure leaves the identity / the
+applied correction as it was, Apply puts on exactly the measured phases, a
+scramble at the slider's end 2500 - 10000 samples per channel in ~11 s, a
+second one still within +-10000. The fake receiver does not model packet
+arrival times shifting with the lag: the pairing above is proven for the
+mid-set flush only, not on dongles.
 
 ### Tests (2026-12-21, the fake rig; no hardware)
 

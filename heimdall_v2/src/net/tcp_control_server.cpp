@@ -1582,12 +1582,12 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
     // and outcome are in the status (manual_calibration). Names checked
     // against the substring matching: none contains, or is contained in,
     // another command's name.
-    //   {"command":"set_calibration_mode","mode":"auto"|"manual"}  (saved)
+    //   {"command":"set_calibration_mode","mode":"auto"|"manual"}
     //   {"command":"set_noise_source","enable":true|false}
-    //   {"command":"calibration_step","step":"lag"|"phase"|"full"}
+    //   {"command":"calibration_step","step":"lag"|"measure"|"phase"|"full"}
     //   {"command":"apply_calibration"}   {"command":"clear_calibration"}
     //   {"command":"shift_lags","samples":[0,s1,..],"ppm":50}   (lag_shift.hpp)
-    //   {"command":"scramble_lags","max_samples":100,"ppm":50}
+    //   {"command":"scramble_lags","max_samples":100}   ("ppm": by the distance)
     //   {"command":"cancel_lag_shift"}
     {
         auto manual_reply = [](const std::string& why, const std::string& msg) {
@@ -1630,9 +1630,9 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
         if (json_str.find("\"calibration_step\"") != std::string::npos) {
             const std::string v = word_value("step");
             const ManualStep st = v == "lag" ? ManualStep::LAG : v == "phase" ? ManualStep::PHASE
-                                : v == "full" ? ManualStep::FULL : ManualStep::NONE;
+                                : v == "full" ? ManualStep::FULL : v == "measure" ? ManualStep::MEASURE : ManualStep::NONE;
             if (st == ManualStep::NONE)
-                return "{\"status\":\"error\",\"message\":\"step must be \\\"lag\\\", \\\"phase\\\" or \\\"full\\\"\"}";
+                return "{\"status\":\"error\",\"message\":\"step must be \\\"lag\\\", \\\"measure\\\", \\\"phase\\\" or \\\"full\\\"\"}";
             const std::string why = manual_cal_start_step(st, msg);
             return manual_reply(why, msg);
         }
@@ -1665,8 +1665,10 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
         }
         if (json_str.find("\"scramble_lags\"") != std::string::npos) {
             std::string fields;
-            const std::string why = manual_cal_scramble_lags(opt_num("max_samples", 100.0),
-                                                             opt_num("ppm", LAG_SHIFT_DEFAULT_PPM), msg, fields);
+            double ppm = opt_num("ppm", -1.0);
+            if (ppm == 0) ppm = NAN;               // (a 0 asked for is not a rate)
+            else if (ppm == -1.0) ppm = 0;         // not given: by the distance
+            const std::string why = manual_cal_scramble_lags(opt_num("max_samples", 100.0), ppm, msg, fields);
             return shift_reply(why, fields);
         }
         if (json_str.find("\"cancel_lag_shift\"") != std::string::npos)

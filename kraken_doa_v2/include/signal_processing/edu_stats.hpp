@@ -59,7 +59,7 @@ namespace edu_stats {
 constexpr int MAX_CHANNELS = 8;
 constexpr int MAX_SAMPLES = 1 << 20;   // per channel (8091 blocks are <= 65536)
 constexpr int MAX_ACF_LAG = 64;
-constexpr int MAX_XCORR_LAG = 1024;
+constexpr int MAX_XCORR_LAG = 12288;
 constexpr int MAX_WINDOW = 256;
 
 struct Params {

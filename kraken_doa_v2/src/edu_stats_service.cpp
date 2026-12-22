@@ -27,7 +27,8 @@ constexpr int64_t FULL_MS = 1000;     // the full statistics (the table) once a 
 constexpr int FULL_SAMPLES = 65536;   // per channel (the block's first ones when longer)
 constexpr int FAST_SAMPLES = 8192;    // per channel for the fast correlation (FFT 16384: n + the lags);
                                       // the histograms always count the whole block
-constexpr int XCORR_LAGS = 1024;
+constexpr int XCORR_LAGS = 1024;      // around lag 0, or around a far channel's last known lag
+constexpr int COARSE_LAGS = 12000;    // on the noise source, once a second: a scramble goes to +-10000
 constexpr int XC_HALF = 32;           // the lag graphs get |c| at the peak +- this many lags
 
 int64_t now_ms() {
@@ -97,7 +98,8 @@ std::string to_json(const edu_stats::Result& r, bool noise, double ms) {
 }
 
 // {"edu_xc"}: the lag graphs - each channel's cross-correlation with CH0 near its peak
-std::string xc_json(const edu_stats::Result& r, bool noise, double ms) {
+// (`center`: the lag each channel's correlation was taken around)
+std::string xc_json(const edu_stats::Result& r, const int* center, bool noise, double ms) {
     std::string s;
     s.reserve(4096);
     s += "{\"edu_xc\":{\"n\":" + std::to_string(r.n) + ",\"channels\":" + std::to_string(r.channels) +
@@ -106,18 +108,18 @@ std::string xc_json(const edu_stats::Result& r, bool noise, double ms) {
     s += ",\"ms\":";
     fmt_num(s, ms, "%.2f");
     s += ",\"ch\":[";
-    const int Lm = r.xcorr_lags;
     for (size_t c = 0; c < r.ch.size(); c++) {
         const auto& x = r.ch[c];
         if (c) s += ',';
-        if (c == 0 || x.xcorr_mag.size() != static_cast<size_t>(2 * Lm + 1)) { s += "{\"lag\":0}"; continue; }
+        const int Lm = (static_cast<int>(x.xcorr_mag.size()) - 1) / 2;
+        if (c == 0 || Lm < XC_HALF) { s += "{\"lag\":0}"; continue; }
         size_t k = 0;   // the integer peak (index l + Lm)
         for (size_t j = 1; j < x.xcorr_mag.size(); j++) if (x.xcorr_mag[j] > x.xcorr_mag[k]) k = j;
         const int l0 = std::clamp(static_cast<int>(k) - Lm - XC_HALF, -Lm, Lm - 2 * XC_HALF);
         s += "{\"lag\":"; fmt_num(s, x.peak_lag, "%.3f");
         s += ",\"peak\":"; fmt_num(s, x.peak_mag);
         s += ",\"phase\":"; fmt_num(s, x.peak_phase_deg, "%.1f");
-        s += ",\"l0\":" + std::to_string(l0) + ",\"c\":[";
+        s += ",\"l0\":" + std::to_string(l0 + center[c]) + ",\"c\":[";
         for (int l = l0; l <= l0 + 2 * XC_HALF; l++) {
             if (l != l0) s += ',';
             fmt_num(s, x.xcorr_mag[static_cast<size_t>(l + Lm)], "%.3g");
@@ -156,10 +158,59 @@ std::string hist_json(const std::vector<edu_stats::ChannelStats>& chs, int chann
     return s;
 }
 
+// A peak that is no chance one (n = the samples correlated)
+bool clear_peak(const edu_stats::ChannelStats& x, int n) {
+    return std::isfinite(x.peak_mag) && std::isfinite(x.peak_lag) &&
+           x.peak_mag > std::max(0.05, 8.0 / std::sqrt(static_cast<double>(n)));
+}
+
+// The correlations of one block. center[c]: channel c's last known lag (whole
+// samples), kept between blocks. Near lag 0 one compute() does every channel;
+// a channel scrambled far is correlated over the samples it shares with CH0
+// at its lag (x_c[t + center] against x_0[t]), so its peak is as sharp and
+// cheap as a near one's. On the noise source the once-a-second pass finds
+// the lags over +-COARSE_LAGS; between them the peaks are followed.
+bool correlate(const uint8_t* const* ptr, int channels, int n, bool full, bool noise, int* center,
+               edu_stats::Workspace& ws, edu_stats::Workspace& ws2, edu_stats::Result& res, bool& lost) {
+    edu_stats::Params p;
+    p.acf_lags = 0;   // (no autocorrelation, no alignment window: the page shows neither)
+    p.window = 0;
+    lost = false;
+    if (!noise) std::fill(center, center + edu_stats::MAX_CHANNELS, 0);
+    const int w = full ? n : std::min(n, FAST_SAMPLES);
+    p.xcorr_lags = full && noise ? std::min(COARSE_LAGS, std::max(XCORR_LAGS, n - 1024)) : XCORR_LAGS;
+    if (!edu_stats::compute(ptr, channels, w, p, ws, res, nullptr)) return false;
+    if (!noise) return true;
+    p.xcorr_lags = XCORR_LAGS;
+    for (int c = 1; c < channels; c++) {
+        auto& x = res.ch[static_cast<size_t>(c)];
+        if (clear_peak(x, w)) center[c] = static_cast<int>(std::lround(x.peak_lag));
+        if (std::abs(center[c]) <= XCORR_LAGS - 2 * XC_HALF) { center[c] = 0; continue; }
+        const int far = center[c], shared = n - std::abs(far), m = full ? shared : std::min(shared, FAST_SAMPLES);
+        static thread_local edu_stats::Result pair;
+        const uint8_t* two[2] = {ptr[0] + 2 * static_cast<size_t>(std::max(0, -far)),
+                                 ptr[c] + 2 * static_cast<size_t>(std::max(0, far))};
+        if (m < 1024 || !edu_stats::compute(two, 2, m, p, ws2, pair, nullptr) || !clear_peak(pair.ch[1], m)) {
+            center[c] = 0;
+            lost = true;   // (moved on: the next block searches the whole range)
+            continue;
+        }
+        const auto& y = pair.ch[1];
+        x.peak_lag = y.peak_lag + static_cast<float>(far);
+        x.peak_lag_parabolic = y.peak_lag_parabolic + static_cast<float>(far);
+        x.peak_mag = y.peak_mag;
+        x.peak_phase_deg = y.peak_phase_deg;
+        x.xcorr_mag = y.xcorr_mag;
+        res.significance = std::max(res.significance, pair.significance);
+    }
+    return true;
+}
+
 void worker() {
     std::vector<edu_stats::ChannelStats> hist(edu_stats::MAX_CHANNELS);
-    edu_stats::Workspace ws;
+    edu_stats::Workspace ws, ws2, wsf;   // (near, a far pair, the once-a-second one: each keeps its FFT plan)
     edu_stats::Result res;
+    int center[edu_stats::MAX_CHANNELS] = {}, last_channels = 0;
     std::vector<uint8_t> block;
     for (;;) {
         int channels = 0, n = 0;
@@ -182,15 +233,18 @@ void worker() {
         }
         if (doa_educational.load(std::memory_order_relaxed))
             WebSocketServer::broadcast_json_message(hist_json(hist, channels, n, noise));
-        edu_stats::Params p;
-        p.xcorr_lags = XCORR_LAGS;
-        p.acf_lags = 0;   // (no autocorrelation, no alignment window: the page shows neither)
-        p.window = 0;
+        if (channels != last_channels) std::fill(center, center + edu_stats::MAX_CHANNELS, 0);
+        last_channels = channels;
         const auto t0 = std::chrono::steady_clock::now();
-        const bool ok = edu_stats::compute(ptr, channels, full ? n : std::min(n, FAST_SAMPLES), p, ws, res, nullptr);
+        bool lost = false;
+        const bool ok = correlate(ptr, channels, n, full, noise, center, full ? wsf : ws, ws2, res, lost);
+        if (lost) g_last_full.store(now_ms() - FULL_MS + 2 * FAST_MS, std::memory_order_relaxed);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         if (ok && doa_educational.load(std::memory_order_relaxed)) {
-            WebSocketServer::broadcast_json_message(xc_json(res, noise, ms));
+            WebSocketServer::broadcast_json_message(xc_json(res, center, noise, ms));
+            // follow a moving channel: the next block is correlated around this peak
+            for (int c = 1; c < channels; c++)
+                if (center[c] != 0) center[c] = static_cast<int>(std::lround(res.ch[static_cast<size_t>(c)].peak_lag));
             if (full) WebSocketServer::broadcast_json_message(to_json(res, noise, ms));
         }
         g_busy.store(false, std::memory_order_release);

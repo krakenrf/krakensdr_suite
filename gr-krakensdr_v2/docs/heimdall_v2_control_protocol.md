@@ -415,7 +415,7 @@ is not running.
 ```json
 {"command":"set_calibration_mode","mode":"manual"}     // or "auto"; not saved (heimdall starts auto, since 2026-12-22)
 {"command":"set_noise_source","enable":true}            // manual mode only
-{"command":"calibration_step","step":"lag"}             // "lag" | "phase" | "full"
+{"command":"calibration_step","step":"lag"}             // "lag" | "measure" | "phase" | "full"
 {"command":"apply_calibration"}
 {"command":"clear_calibration"}
 ```
@@ -427,11 +427,13 @@ the applied calibration stale, a coherence loss re-pairs the streams and
 leaves them uncalibrated, no periodic check); `auto` starts a full
 calibration. The steps: `lag` runs the lag servo until every channel is
 CONVERGED; `phase` measures and applies the phasor and the per-bin EQ
-(refused until every lag is converged); `full` both. A step turns the noise
+(refused until every lag is converged); `measure` (since 2026-12-22) measures
+the same but applies nothing: what was applied before comes back, the
+result waits for `apply_calibration`; `full` lag and phase. A step turns the noise
 source on if it is off and back off when it ends; its progress and result
 are in the status's `manual_calibration` (`step`, `stage`, `step_s`,
 `last.result` done / failed / cancelled with `last.message`). Timeouts: lag
-90 s, phase 60 s, full 150 s. `apply_calibration` puts the last phase
+90 s, phase / measure 60 s, full 150 s. `apply_calibration` puts the last phase
 measurement back (stale if the settings changed since; refused with another
 channel count), `clear_calibration` removes it (identity phase, no EQ; the
 sample sync stays). Refused: in auto mode (the steps / noise / apply /
@@ -446,7 +448,7 @@ recalibrates). Design: `heimdall_v2/docs/dev/manual-calibration.md`.
 
 ```json
 {"command":"shift_lags","samples":[0,12.25,-7.5,30.75,-3.3],"ppm":50}
-{"command":"scramble_lags","max_samples":100,"ppm":50}
+{"command":"scramble_lags","max_samples":100}
 {"command":"cancel_lag_shift"}
 ```
 
@@ -455,12 +457,15 @@ allowed; afterwards `channel_lag[i]` reads its old value + `samples[i]`) by
 running its sample-clock register (the lag servo's actuator) at -sign x
 `ppm` for |s| / (ppm x 1e-6 x 2400000) s, all channels at once, then writing
 it back to exactly 0 - timed by heimdall. `samples[0]` (the reference) must
-be 0; a shorter list means 0 for the rest; |s| <= 2000, and at most 2000
+be 0; a shorter list means 0 for the rest; |s| <= 10000 (2000 before 2026-12-22), and at most 10000
 from the channel's last sample sync summed over the shifts since; more
 values than channels is refused, so is a shift longer than 120 s. `ppm` optional (default 50, > 0), rounded to whole
 register counts of 2^-24 (0.0596 ppm) and clamped to 1..8191 counts
-(0.0596..488.22 ppm). `scramble_lags`: |s_i| uniform in [max/4, max] (0.1
-sample steps), random sign; `max_samples` in (0, 2000], default 100.
+(0.0596..488.22 ppm). `scramble_lags`: each channel to a random lag
+of [max/4, max] (0.1 sample steps), random sign, from its last sample sync
+(repeats don't add up); `max_samples` in (0, 10000], default 100; without
+`ppm` 50, or as much as finishes in ~8 s, at most 357.6. Its reply adds
+`lags` (where each channel ends; `samples` is the move).
 Success reply: `{"status":"success","message":"lag shift started" | "lags
 scrambled","calibration_mode":"manual","samples":[...],"seconds":0.7615,
 "ppm":50.0083}` (samples as applied, seconds = the longest span, ppm =
@@ -577,7 +582,7 @@ Manual calibration (added 2026-12-17, always present; `heimdall_v2/docs/dev/manu
 `calibrating` / `calibrated` / `stale`), `manual_calibration`
 (`steps_available`, `state`, `stages` {lag, phase, eq}, `stale`, `step`,
 `stage`, `step_s`, `last` {step, result, message, s_ago}, `measurement`
-{available, stale, eq, channels [{amp_db, phase_deg}]}, `event` {what,
+{available, applied, stale, eq, channels [{amp_db, phase_deg}]}, `event` {what,
 count, s_ago}), and per channel `channel_lag` (samples vs the reference:
 the FFT graphs' reading when they are on; with them off and calibration
 manual, coherent mode and the noise source on, a lag-only measurement ~5.5

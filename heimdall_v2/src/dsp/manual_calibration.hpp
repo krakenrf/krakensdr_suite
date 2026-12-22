@@ -21,7 +21,9 @@
 #include <string>
 #include <vector>
 
-enum class ManualStep : int { NONE = 0, LAG = 1, PHASE = 2, FULL = 3 };
+// MEASURE: the phase step without applying - what was applied before (a
+// correction or none) comes back when it ends, the result waits for Apply.
+enum class ManualStep : int { NONE = 0, LAG = 1, PHASE = 2, FULL = 3, MEASURE = 4 };
 const char* manual_step_name(ManualStep s);
 
 // ---- Commands (8092 and 8070 share them). Each returns "" when done /
@@ -37,6 +39,8 @@ std::string manual_cal_clear(std::string& msg);
 // `fields` gets the reply's extra JSON fields (leading commas).
 std::string manual_cal_shift_lags(const std::vector<double>& samples, double ppm, std::string& msg,
                                   std::string& fields);
+// Every channel to a random lag within +-max_samples of its last sample sync
+// (not on top of an earlier scramble). ppm NaN = invalid, 0 = by the distance.
 std::string manual_cal_scramble_lags(double max_samples, double ppm, std::string& msg, std::string& fields);
 std::string manual_cal_cancel_lag_shift(std::string& msg);
 
@@ -48,7 +52,7 @@ bool manual_lag_acquisition_allowed();
 // WAITING_FOR_LAG_COMPLETION may move on to the phase measurement: not
 // manual mode, or a phase / full step runs.
 bool manual_phase_start_allowed();
-// A phase / full step runs: a settings change restarts its phase stage
+// A phase / measure / full step runs: a settings change restarts its phase stage
 // (recovery_settings_changed), and the phase calibration's end leaves the
 // noise source and the FFT to the step (complete_phase_calibration_locked).
 bool manual_step_owns_phase();

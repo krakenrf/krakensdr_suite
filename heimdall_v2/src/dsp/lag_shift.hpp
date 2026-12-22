@@ -22,8 +22,14 @@
 constexpr double LAG_SHIFT_REG_STEP = 1.0 / 16777216.0;
 constexpr int LAG_SHIFT_REG_MAX_COUNTS = 0x1FFF;
 // |shift| per channel (samples) and the default rate (ppm of the sample clock)
-constexpr double LAG_SHIFT_MAX_SAMPLES = 2000.0;
+// (the lag correlation reaches +-NUM_SAMPLES = 16384 and needs an overlap
+// of ~1000 samples for a clear peak)
+constexpr double LAG_SHIFT_MAX_SAMPLES = 10000.0;
 constexpr double LAG_SHIFT_DEFAULT_PPM = 50.0;
+// A scramble without a ppm: at least the default, faster for a long way (done
+// in ~8 s), at most the lag servo's own ceiling (6000 counts, 858 samples/s)
+constexpr double LAG_SHIFT_AUTO_SECONDS = 8.0;
+constexpr double LAG_SHIFT_AUTO_MAX_PPM = 6000 * LAG_SHIFT_REG_STEP * 1e6;
 // The longest a shift may run (s): a tiny ppm would block the steps for hours
 constexpr double LAG_SHIFT_MAX_SECONDS = 120.0;
 
@@ -44,6 +50,8 @@ bool lag_shift_cancel(const char* reason);
 // reopen): what earlier shifts moved no longer counts against the bound
 // (|moved since the sync + the shift| <= LAG_SHIFT_MAX_SAMPLES per channel).
 void lag_shift_note_synced();
+// What the shifts moved each channel since its last sample sync (samples)
+std::vector<double> lag_shift_since_sync(int channels);
 
 // The status fields (leading commas): "lag_shift":{...} and
 // "channel_sample_corr_ppm":[...] for the active channels.

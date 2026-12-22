@@ -87,6 +87,12 @@ void clear_l2_buffer_quiet();
 // stream lost the same packet round and the sets are paired again (false: it
 // flushed anyway after four packet periods, a channel may have slipped)
 bool clear_l1_buffer_paired();
+// The lags were scrambled far (lag_shift.cpp: the streams more than a quarter
+// packet apart, their pairing known good): packet rounds overlap in time, no
+// quiet point may exist and a flush by arrival could slip a channel by a
+// packet. While set, an L1 flush drops the same number of packets from every
+// device instead (whole aligned sets; up to a packet or two stays queued).
+extern std::atomic<bool> l1_keep_pairing;
 // L1 flushes since startup that found no quiet point between packet rounds
 // (flushed anyway: a channel may have slipped by a whole packet)
 uint32_t l1_unquiet_flushes();

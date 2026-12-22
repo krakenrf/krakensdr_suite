@@ -5,6 +5,7 @@
 #include "../core/utils.hpp"
 #include "../sdr/sdr_device.hpp"
 #include "../sdr/sdr_init.hpp"
+#include "../sdr/sdr_pipeline.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -72,6 +73,22 @@ Clock::time_point write_timed(SDRDevice* d, float corr) {
     return mid(a, Clock::now());
 }
 
+// The streams' largest distance from each other, with `add` still to come (shift_mutex held)
+double spread_locked(int n, const std::array<double, NUM_DEVICES>* add = nullptr) {
+    double lo = 0, hi = 0;
+    for (int i = 0; i < n; i++) {
+        const double v = since_sync[i] + (add ? (*add)[i] : 0.0);
+        lo = std::min(lo, v);
+        hi = std::max(hi, v);
+    }
+    return hi - lo;
+}
+// Above a quarter packet apart an L1 flush must keep the pairing (sdr_pipeline.hpp)
+constexpr double KEEP_PAIRING_SPREAD = NUM_SAMPLES / 4.0;
+void end_pairing_if_close_locked() {
+    if (spread_locked(sh.n) <= KEEP_PAIRING_SPREAD) l1_keep_pairing.store(false, std::memory_order_release);
+}
+
 // End channel i's span (shift_mutex held)
 void stop_channel_locked(int i) {
     Chan& c = sh.ch[i];
@@ -119,6 +136,7 @@ void worker_loop() {
         if (next < 0) {
             sh.state = "done";
             sh.ended = Clock::now();
+            end_pairing_if_close_locked();
             shift_active.store(false, std::memory_order_release);
             log_end_locked("done");
             continue;
@@ -213,6 +231,7 @@ std::string lag_shift_begin(const std::vector<double>& samples, double ppm, std:
     // Active from here: a cancel arriving during the writes below waits for
     // shift_mutex and then stops every register (it used to see "not active"
     // and return, leaving the shift to run)
+    if (spread_locked(n, &s) > KEEP_PAIRING_SPREAD) l1_keep_pairing.store(true, std::memory_order_release);
     shift_active.store(true, std::memory_order_release);
 
     // Every register on, back to back, the longest span first (the worker
@@ -253,6 +272,12 @@ std::string lag_shift_begin(const std::vector<double>& samples, double ppm, std:
 void lag_shift_note_synced() {
     std::lock_guard<std::mutex> lk(shift_mutex);
     since_sync.fill(0.0);
+    l1_keep_pairing.store(false, std::memory_order_release);
+}
+
+std::vector<double> lag_shift_since_sync(int channels) {
+    std::lock_guard<std::mutex> lk(shift_mutex);
+    return {since_sync.begin(), since_sync.begin() + std::clamp(channels, 0, NUM_DEVICES)};
 }
 
 bool lag_shift_cancel(const char* reason) {
@@ -263,6 +288,7 @@ bool lag_shift_cancel(const char* reason) {
     sh.state = "cancelled";
     sh.message = reason ? reason : "";
     sh.ended = Clock::now();
+    end_pairing_if_close_locked();
     shift_active.store(false, std::memory_order_release);
     shift_cv.notify_all();
     log_end_locked("cancelled");

@@ -2370,7 +2370,6 @@ body.edu-on .doa-display .edu {display:block}
 .edv-ph input {width:100%;min-width:0}
 .edl-btns {display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:6px 0}
 .edl-btns .btn {width:100%;min-width:0}
-.edl-btns .edl-wide {grid-column:1 / -1}
 .edl-btns.edl-b1 {grid-template-columns:1fr}
 .edl-grp {font-size:12px;color:var(--t4);margin:8px 0 -2px}
 .edl-tab {width:100%;border-collapse:collapse;font-size:12px;margin:4px 0;font-variant-numeric:tabular-nums}
@@ -3702,7 +3701,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <div class="sb-section edu-only" data-sb="edu-lab" id="edl-section">
       <div class="sb-header" onclick="toggleSection(this)">
         <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-flask"/></svg><span>Calibration lab</span></span>
-          <span class="help" tabindex="0" role="button" aria-label="Help" onclick="event.stopPropagation()">?<span class="tip">Run heimdall's calibration one step at a time and watch the DoA change: Sync samples lines up the samples, Calibrate phase the phases; Measure only checks what remains. To see the bare receivers with the noise source off, put 50 Ω terminators on the inputs.</span></span></h3>
+          <span class="help" tabindex="0" role="button" aria-label="Help" onclick="event.stopPropagation()">?<span class="tip">Run heimdall's calibration one step at a time and watch the DoA change: Sync samples lines up the samples, Measure Phase finds the phase errors and Apply Phase Corrections removes them. To see the bare receivers with the noise source off, put 50 Ω terminators on the inputs.</span></span></h3>
         <span class="sb-toggle"></span>
       </div>
       <div class="sb-content">
@@ -3716,18 +3715,21 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <input type="checkbox" class="sw" id="edl-ns" onchange="eduCalSend(this.checked ? 'noise:1' : 'noise:0', this)">
         </div>
         <div class="edl-grp">Lag</div>
+        <div class="ctrl-row">
+          <label for="edl-scr-max">Scramble by<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The furthest a channel may be moved, in samples; each gets a random lag up to it. Large shifts take a few seconds: up to about 25 s at 10000.</span></span></label>
+          <input type="range" class="slider" id="edl-scr-max" min="0" max="60" step="1" value="20" oninput="eduScrShow()">
+          <span class="sv" id="edl-scr-val">±100</span>
+        </div>
         <div class="edl-btns">
           <button class="btn sm" id="edl-lag" onclick="eduCalSend('lag', this)" title="Line the samples up (the lag servo)">Sync samples</button>
-          <button class="btn sm" id="edl-scr" onclick="eduCalSend('scramble', this)" title="Shift every channel's samples by a random amount">Scramble lags</button>
+          <button class="btn sm" id="edl-scr" onclick="eduCalSend('scramble:' + eduScrMax(), this)" title="Move every channel's samples to a random lag, up to the slider's">Scramble lags</button>
         </div>
         <div class="edl-grp">Phase</div>
-        <div class="edl-btns">
-          <button class="btn sm edl-wide" id="edl-phase" onclick="eduCalSend('phase', this)" title="Measure and apply each channel's phase">Calibrate phase</button>
-          <button class="btn sm" id="edl-clear" onclick="eduCalSend('clear', this)" title="Remove the phase correction (the samples stay lined up)">Clear</button>
-          <button class="btn sm" id="edl-apply" onclick="eduCalSend('apply', this)" title="Apply the last phase calibration again, no noise source needed: compare the DoA with and without it">Re-apply</button>
-        </div>
         <div class="edl-btns edl-b1">
-          <button class="btn sm" id="edl-check" onclick="eduCalSend('check', this)" title="Estimate the remaining lags and phases; apply nothing">Measure</button>
+          <button class="btn sm" id="edl-measure" onclick="eduCalSend('measure', this)" title="Measure each channel's phase and keep it for Apply Phase Corrections; nothing is applied">Measure Phase</button>
+          <button class="btn sm" id="edl-phase" onclick="eduCalSend('phase', this)" title="Measure each channel's phase and correct it">Measure + Apply Phase Corrections</button>
+          <button class="btn sm" id="edl-apply" onclick="eduCalSend('apply', this)" title="Correct the phases with the last measurement; the noise source may be off">Apply Phase Corrections</button>
+          <button class="btn sm" id="edl-clear" onclick="eduCalSend('clear', this)" title="Remove the phase corrections (the samples stay lined up)">Clear</button>
         </div>
         <table class="edl-tab" id="edl-tab"></table>
         <div class="sb-note" id="edl-msg"></div>
@@ -18706,9 +18708,21 @@ function eduDrawPanel(id) {
 // CALIBRATION LAB (EDU_CAL:, {"edu_cal"}, {"edu_cal_reply"}) - docs/dev/educational-doa.md "The lab".
 // heimdall's manual calibration steps; every control drawn from heimdall's state (no optimistic update)
 // ----------------------------------------------------------------------------
-const EDU_CAL_NAMES = {mode: 'Manual', noise: 'Noise source', check: 'Measure', lag: 'Sync samples', phase: 'Calibrate phase',
-  full: 'Full calibration', apply: 'Re-apply', clear: 'Clear', scramble: 'Scramble lags',
+const EDU_CAL_NAMES = {mode: 'Manual', noise: 'Noise source', check: 'Check', lag: 'Sync samples', measure: 'Measure Phase', phase: 'Measure + Apply Phase Corrections',
+  full: 'Full calibration', apply: 'Apply Phase Corrections', clear: 'Clear', scramble: 'Scramble lags',
   cancel: 'Stop the shift', shift: 'Shift lags'};
+// Scramble by: 10 .. 10000 samples, a log scale of round numbers (20 steps a decade); remembered in this browser
+function eduScrMax() {
+  const v = 10 * Math.pow(10, (+($id('edl-scr-max') || {value: 20}).value) / 20), d = Math.pow(10, Math.floor(Math.log10(v)) - 1);
+  return Math.min(10000, Math.round(v / d) * d);
+}
+function eduScrShow() {
+  const el = $id('edl-scr-val');
+  if (el) el.textContent = '±' + eduScrMax();
+  try { localStorage.setItem('kraken_edu_scr', $id('edl-scr-max').value); } catch (e) {}
+}
+try { const v = localStorage.getItem('kraken_edu_scr'); if (v !== null && v !== '' && +v >= 0 && +v <= 60) document.getElementById('edl-scr-max').value = v; } catch (e) {}
+eduScrShow();
 // the lab's state as shown: heimdall unheard for 6 s (stopped, the control socket gone) = not connected
 function eduCalNow() {
   if (eduCal && eduCal.state === 'ok' && Date.now() - eduCalAt > 6000) return Object.assign({}, eduCal, {state: 'none', busy: ''});
@@ -18733,7 +18747,8 @@ function eduCalOn(msg) {
     const r = msg.edu_cal_reply;
     eduCalPending = '';
     let t = (EDU_CAL_NAMES[r.action] || r.action) + ': ' + r.message;
-    if (r.ok && r.reply && Array.isArray(r.reply.samples)) t += ' (' + r.reply.samples.slice(1).map(v => (v > 0 ? '+' : '') + (+v).toFixed(1)).join(', ') + ' samples)';
+    if (r.ok && r.reply && Array.isArray(r.reply.lags)) t += ' to ' + r.reply.lags.slice(1).map(v => (v > 0 ? '+' : '') + (+v).toFixed(1)).join(', ') + ' samples, ' + Math.ceil(r.reply.seconds || 0) + ' s';
+    else if (r.ok && r.reply && Array.isArray(r.reply.samples)) t += ' (' + r.reply.samples.slice(1).map(v => (v > 0 ? '+' : '') + (+v).toFixed(1)).join(', ') + ' samples)';
     eduCalMsg(t, !r.ok);
   }
   eduCalRender();
@@ -18774,6 +18789,8 @@ function eduCalRender() {
   sw('edl-man', manual, ok && !busy && !running, ok ? 'Wait for the step to finish' : 'heimdall is not connected');
   sw('edl-ns', ns, ok && manual && !busy && !running, !ok ? 'heimdall is not connected' : !manual ? 'Turn Manual on first' : 'Wait for the step to finish');
   const meas = !!(mc.measurement && mc.measurement.available), applied = !!(mc.stages && (mc.stages.phase || mc.stages.eq));
+  // (an older heimdall doesn't say whether the measurement is the one applied)
+  const measOn = applied && (!mc.measurement || mc.measurement.applied !== false), synced = !!(mc.stages && mc.stages.lag);
   const btn = (id, en, why) => {
     const b = $id(id);
     if (!b) return;
@@ -18781,15 +18798,15 @@ function eduCalRender() {
     b.disabled = !en;
     b.title = en ? b.dataset.t0 : why;
     const k = b.id.slice(4);
-    b.classList.toggle('on', eduCalPending === k || (running && mc.step === k) || (checking && k === 'check'));
+    b.classList.toggle('on', eduCalPending === k || (running && mc.step === k));
   };
   const why = !ok ? 'heimdall is not connected' : !manual ? 'Turn Manual on first' : running ? 'Wait for the step to finish' : busy ? 'Wait' : shifting ? 'Wait for the shift to finish' : '';
   const free = ok && manual && !running && !busy && !shifting;
-  btn('edl-check', free && ns, why || 'Turn the noise source on first');
   btn('edl-lag', free && ns, why || 'Turn the noise source on first');
-  btn('edl-phase', free && ns, why || 'Turn the noise source on first');
-  btn('edl-apply', free && meas && !applied, why || (applied ? 'Already applied: Clear first to compare' : 'Calibrate phase first'));
-  btn('edl-clear', free && applied, why || 'No phase correction to remove');
+  btn('edl-measure', free && ns && synced, why || (ns ? 'Sync samples first' : 'Turn the noise source on first'));
+  btn('edl-phase', free && ns && synced, why || (ns ? 'Sync samples first' : 'Turn the noise source on first'));
+  btn('edl-apply', free && meas && !measOn, why || (measOn ? 'Already applied: Clear first to compare' : 'Measure Phase first'));
+  btn('edl-clear', free && applied, why || 'No phase corrections to remove');
   btn('edl-scr', free && 'lag_shift' in h, why || 'heimdall is too old for it - update it');
   const tab = $id('edl-tab');
   if (tab) {
@@ -18941,7 +18958,7 @@ function eduXcDraw() {
     ctx.font = EDU_FONT; ctx.fillStyle = '#707883'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
     for (const v of [0, top / 2, top]) ctx.fillText(v < 0.1 ? v.toFixed(3) : v.toFixed(2), L - 3, T + ph * (1 - v / top));
     const xOf = (l) => L + pw * (l - c.l0) / (K - 1);
-    const step = [1, 2, 4, 5, 8, 10, 16, 20].find(st => pw * st / (K - 1) >= 34) || 32;
+    const step = [1, 2, 4, 5, 8, 10, 16, 20].find(st => pw * st / (K - 1) >= Math.max(34, ctx.measureText(String(c.l0)).width + 8)) || 32;
     ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.strokeStyle = '#333b46';
     for (let l = Math.ceil(c.l0 / step) * step; l <= c.l0 + K - 1; l += step) {
       const xx = xOf(l);
@@ -19008,40 +19025,55 @@ function eduHistDraw() {
   for (let i = 0; i < M; i++) {
     const c = st.ch[i], x0 = (i % cols) * cw, y0 = Math.floor(i / cols) * chh;
     const T = y0 + 16, B = y0 + chh - 4, Lx = x0 + 4, pw = cw - 8, ph = B - T;
-    const mu = live ? c.mean : c.i.mean, std = (live ? c.std : c.i.std) || 0, sd = Math.max(0.5, std);
+    const std = (live ? c.std : c.i.std) || 0;
     const nI = b => (live ? c.i[b - c.lo] : c.hist_i[b]) || 0, nQ = b => (live ? c.q[b - c.lo] : c.hist_q[b]) || 0;
-    // the byte range: mean +- 4 std
-    const l1 = Math.max(0, Math.floor(mu - 4 * sd)), h1 = Math.min(255, Math.ceil(mu + 4 * sd)), tol = Math.max(1, 0.4 * sd);
+    const mI = eduHistMean(nI, st.n), mQ = eduHistMean(nQ, st.n), sd = Math.max(0.5, std);
+    // the byte range: mean +- 4 std of both
+    const l1 = Math.max(0, Math.floor(Math.min(mI, mQ) - 4 * sd)), h1 = Math.min(255, Math.ceil(Math.max(mI, mQ) + 4 * sd)), tol = Math.max(1, 0.4 * sd);
     let ax = eduHistAx[i];
-    if (!ax || Math.abs(ax.lo - l1) > tol || Math.abs(ax.hi - h1) > tol) ax = eduHistAx[i] = {lo: l1, hi: h1, top: 0};
+    if (!ax || Math.abs(ax.lo - l1) > tol || Math.abs(ax.hi - h1) > tol) ax = eduHistAx[i] = {lo: l1, hi: h1, top: 0, topQ: 0};
     const lo = ax.lo, hi = ax.hi, nb = hi - lo + 1;
-    // the height, as a share of the samples: rises at once, falls slowly
-    const g = 1 / (sd * Math.sqrt(2 * Math.PI));
-    let pk = g;
-    for (let b = lo; b <= hi; b++) pk = Math.max(pk, nI(b) / st.n, nQ(b) / st.n);
-    ax.top = Math.max(pk, ax.top * (live ? 0.98 : 0.8));
-    const mx = ax.top, yOf = share => B - ph * share / mx;
+    // the Gaussian as the ADC would count it: its share of each byte (the measured std includes the rounding's 1/12)
+    const sg = Math.sqrt(Math.max(0.01, std * std - 1 / 12));
+    const gB = b => eduPhi((b + 0.5 - mI) / sg) - eduPhi((b - 0.5 - mI) / sg);
+    // the height: the bars and the Gaussian fill the panel, and so does the Q line - by their own peaks, as a
+    // signal of less than a byte is one tall bar or two half ones by its DC offset alone. The clipped bytes
+    // (0, 255) don't count: they would squash the rest. Rises at once, falls slowly
+    let pk = 0, pkQ = 0;
+    for (let b = lo; b <= hi; b++) {
+      if (b > 0 && b < 255) { pk = Math.max(pk, nI(b) / st.n); pkQ = Math.max(pkQ, nQ(b) / st.n); }
+      pk = Math.max(pk, gB(b));
+    }
+    const fall = live ? 0.9 : 0.5;
+    ax.top = Math.max(pk, ax.top * fall) || 1; ax.topQ = Math.max(pkQ, ax.topQ * fall) || 1;
+    const yOf = (share, top) => B - ph * Math.min(1, share / top);
     ctx.fillStyle = eduHistCol(i); ctx.globalAlpha = 0.55;
     for (let b = lo; b <= hi; b++) {
-      const yy = yOf(nI(b) / st.n);
+      const yy = yOf(nI(b) / st.n, ax.top);
       ctx.fillRect(Lx + pw * (b - lo) / nb, yy, Math.max(1, pw / nb - 0.5), B - yy);
     }
     ctx.globalAlpha = 1; ctx.strokeStyle = eduHistCol(i); ctx.lineWidth = 1.2; ctx.beginPath();
     for (let b = lo; b <= hi; b++) {
-      const xx = Lx + pw * (b - lo + 0.5) / nb, yy = yOf(nQ(b) / st.n);
+      const xx = Lx + pw * (b - lo + 0.5) / nb, yy = yOf(nQ(b) / st.n, ax.topQ);
       if (b === lo) ctx.moveTo(xx, yy); else ctx.lineTo(xx, yy);
     }
     ctx.stroke();
     ctx.strokeStyle = '#e6edf3'; ctx.setLineDash([3, 3]); ctx.beginPath();   // the Gaussian
-    for (let k = 0; k <= 60; k++) {
-      const b = lo + nb * k / 60 - 0.5, yy = yOf(g * Math.exp(-0.5 * ((b - mu) / sd) ** 2));
-      const xx = Lx + pw * (b - lo + 0.5) / nb;
-      if (k) ctx.lineTo(xx, yy); else ctx.moveTo(xx, yy);
+    for (let b = lo; b <= hi; b++) {
+      const xx = Lx + pw * (b - lo + 0.5) / nb, yy = yOf(gB(b), ax.top);
+      if (b === lo) ctx.moveTo(xx, yy); else ctx.lineTo(xx, yy);
     }
     ctx.stroke(); ctx.setLineDash([]);
     ctx.fillStyle = eduHistCol(i); ctx.textAlign = 'left';
     ctx.fillText(`CH${i}  σ ${std.toFixed(1)}`, x0 + 4, y0 + 2);
   }
+}
+function eduHistMean(n, tot) { let m = 0; for (let b = 0; b < 256; b++) m += b * n(b); return m / (tot || 1); }
+// the normal distribution function (Abramowitz & Stegun 26.2.17, error < 1e-7)
+function eduPhi(x) {
+  const t = 1 / (1 + 0.2316419 * Math.abs(x));
+  const q = Math.exp(-x * x / 2) * 0.3989422804 * t * (0.31938153 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+  return x >= 0 ? 1 - q : q;
 }
 function eduHistCol(i) { return i === 0 ? '#b5bfcb' : eduChCol(i); }
 // {"edu_stats"}, once a second: the table (and the histograms of a receiver without {"edu_hist"})

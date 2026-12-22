@@ -1480,7 +1480,7 @@ static int check_lag_during_phase_recal(int channel, float lag, float peak_ratio
     // A manual PHASE step does not re-acquire lags (that is the sync step):
     // it fails with the reason. No peak at all is still a coherence loss
     // (the flush re-pairs the streams; manual mode then goes uncalibrated).
-    if (manual_step_running() == ManualStep::PHASE) {
+    if (manual_step_running() == ManualStep::PHASE || manual_step_running() == ManualStep::MEASURE) {
         char why[200];
         std::snprintf(why, sizeof(why), no_peak
             ? "channel %d has no correlation peak (a packet or more off) - streams re-paired, run the full step"

@@ -570,9 +570,10 @@ and has **Check Calibration** and **Full Recalibration**.
 (operating mode selector) has a **Calibration lab**: its **Manual** switch
 stops heimdall's automatic calibration, and you then run each step
 yourself - the **Noise source**, **Sync samples** and **Scramble lags**
-(moves each channel's samples by a random lag of up to 100 samples, so you
-can sync them again), **Calibrate phase**, **Clear** (the raw phase; the
-sample sync stays) and **Re-apply**, and **Measure** - while watching the
+(moves each channel's samples to a random lag, up to the slider's 10 to
+10000 samples, so you can sync them again), **Measure Phase**, **Apply Phase
+Corrections** (or both at once: **Measure + Apply Phase Corrections**) and
+**Clear** (the raw phase; the sample sync stays) - while watching the
 sample alignment, the lag graphs and the DoA. A retune or gain change keeps
 the calibration but marks it **stale**; a lost sample sync (coherence loss)
 leaves it uncalibrated until you calibrate again. Leaving Educational mode

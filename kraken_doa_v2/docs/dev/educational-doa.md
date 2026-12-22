@@ -315,6 +315,17 @@ UCA accuracy table; `MUSICProcessor::eduParametricLocked`; trailer flags
   saved `calibration_mode=manual` ignored, the 8070 page without the
   controls and its `CAL_*` frames inert).
 
+- **2026-12-22 (second review):** the Phase buttons are, top to bottom,
+  **Measure Phase** (`EDU_CAL:measure`, heimdall's `measure` step: it
+  replaced Measure = `check_calibration`, which stored nothing Apply could
+  use), **Measure + Apply Phase Corrections** (`phase`), **Apply Phase
+  Corrections** (`apply`; enabled when the last measurement isn't the one
+  applied: `measurement.applied`), **Clear**. The two measuring ones need
+  the samples in sync. **Scramble by** (10 .. 10000 samples, a log scale of
+  two-digit numbers, `kraken_edu_scr` in this browser) sends
+  `EDU_CAL:scramble:<max>`; the reply shows heimdall's `lags`.
+  Test `em/t_scr.py` 27/27
+
 **C. The raw-sample statistics** (`edu_stats.{hpp,cpp}` from the numerics
 worker - conventions, lag sign, significance in its header;
 `edu_stats_service.{hpp,cpp}`; the Receivers card):
@@ -341,7 +352,20 @@ worker - conventions, lag sign, significance in its header;
   newer page draws the histograms from it when no `edu_hist` comes (an older
   receiver). The page holds each panel's axes (`eduHistDraw`, `eduHistAx`):
   the byte range moves only when mean +- 4 σ is off by more than 0.4 σ, the
-  height rises at once and falls 2 % per update
+  height rises at once and falls 10 % per update
+- **Panels of unequal height** (2026-12-22): at a low gain with the noise
+  source off the signal is smaller than one ADC step, and a dongle whose DC
+  offset lies between two byte values splits its one tall bar into two half
+  ones: 55 - 75 % of the height at σ 0.3 - 0.6, with the same signal (at σ 3
+  no difference). The bars and the Q line now each fill the panel by their
+  own peak, the clipped bytes (0 / 255) don't set the scale, and the
+  Gaussian is drawn as the ADC would count it (its share of each byte, σ
+  less the rounding's 1/12), so it matches the bars at any σ
+- **Far lags** (a scramble goes to 10000): on the noise source the
+  once-a-second pass searches +-12000 samples; a channel beyond ~960 is
+  then correlated as a pair with CH0 over the samples they share at that
+  lag (`correlate()`, `center`), so its peak is as sharp and its graph as
+  fast as a near one's, and it is followed while it moves (858 samples / s)
 - The card, top to bottom (Carl, 2026-12-21): Sample alignment; the lag
   graphs (one per channel, heimdall's Cross-Correlation graphs zoomed to
   the peak: |c| over the 65 lags, the peak's lag dashed, its title the lag

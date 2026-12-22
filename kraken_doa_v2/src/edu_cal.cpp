@@ -28,7 +28,7 @@ using Clock = std::chrono::steady_clock;
 constexpr auto STALE_AFTER = std::chrono::seconds(5);        // heimdall's status is 2 Hz
 constexpr auto MIN_GAP = std::chrono::milliseconds(150);      // pages hear it at most this often
 constexpr size_t MAX_PENDING = 256 * 1024;                   // a longer line is garbage
-constexpr double MAX_SHIFT = 2000.0;                         // samples, heimdall's own limit
+constexpr double MAX_SHIFT = 10000.0;                        // samples, heimdall's own limit
 
 std::mutex mtx;
 std::string pending;          // the status line being received
@@ -244,7 +244,7 @@ std::string command_for(const std::string& a, const std::string& arg, std::strin
         return std::string("{\"command\":\"set_noise_source\",\"enable\":") + (arg == "1" ? "true" : "false") + "}";
     if (arg.empty()) {
         if (a == "check") return "{\"command\":\"check_calibration\"}";
-        if (a == "lag" || a == "phase" || a == "full") return "{\"command\":\"calibration_step\",\"step\":\"" + a + "\"}";
+        if (a == "lag" || a == "measure" || a == "phase" || a == "full") return "{\"command\":\"calibration_step\",\"step\":\"" + a + "\"}";
         if (a == "apply") return "{\"command\":\"apply_calibration\"}";
         if (a == "clear") return "{\"command\":\"clear_calibration\"}";
         if (a == "scramble") return "{\"command\":\"scramble_lags\"}";
@@ -252,7 +252,7 @@ std::string command_for(const std::string& a, const std::string& arg, std::strin
     }
     if (a == "scramble") {
         double v = 0;
-        if (!num_ok(arg, v) || v < 1 || v > MAX_SHIFT) { why = "scramble: 1 - 2000 samples"; return ""; }
+        if (!num_ok(arg, v) || v < 1 || v > MAX_SHIFT) { why = "scramble: 1 - 10000 samples"; return ""; }
         return "{\"command\":\"scramble_lags\",\"max_samples\":" + std::to_string(static_cast<int>(std::lround(v))) + "}";
     }
     if (a == "shift") {
@@ -263,7 +263,7 @@ std::string command_for(const std::string& a, const std::string& arg, std::strin
         int n = 0;
         while (std::getline(ss, t, ',')) {
             double v = 0;
-            if (!num_ok(t, v) || std::fabs(v) > MAX_SHIFT || ++n > 7) { why = "shift: up to 7 values, each within +-2000 samples"; return ""; }
+            if (!num_ok(t, v) || std::fabs(v) > MAX_SHIFT || ++n > 7) { why = "shift: up to 7 values, each within +-10000 samples"; return ""; }
             o << ',' << v;
         }
         if (n == 0) { why = "shift: no values"; return ""; }

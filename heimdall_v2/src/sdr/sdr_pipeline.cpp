@@ -136,8 +136,32 @@ uint32_t l1_unquiet_flushes() { return l1_unquiet_flush_count.load(std::memory_o
 
 // Returns whether the flush found its quiet point (true without wait_quiet
 // or with no device: nothing to pair)
+std::atomic<bool> l1_keep_pairing{false};
+
 static bool flush_l1_now(int num_elements, bool wait_quiet, bool warn = true) {
     bool found_quiet = true;
+    if (l1_keep_pairing.load(std::memory_order_acquire)) {   // whole aligned sets only (see the header)
+        size_t k = SIZE_MAX;
+        const int n = std::min(num_elements, static_cast<int>(devices.size()));
+        for (int i = 0; i < n; i++)
+            if (devices[i] && devices[i]->dev) k = std::min(k, devices[i]->l1_buffer_size.load(std::memory_order_acquire));
+        for (int i = 0; i < n && k != SIZE_MAX; i++) {
+            if (!devices[i] || !devices[i]->dev) continue;
+            SampleBuffer discard;
+            for (size_t j = 0; j < k; j++) {
+                // (the callback counts a packet before it queues it: wait for one on its way)
+                bool got = devices[i]->l1_buffer.try_dequeue(discard);
+                for (int w = 0; !got && w < 50; w++) {
+                    std::this_thread::sleep_for(std::chrono::microseconds(20));
+                    got = devices[i]->l1_buffer.try_dequeue(discard);
+                }
+                if (!got) break;   // (counted, then dropped by the callback: a coherence loss of its own)
+                devices[i]->l1_buffer_size.fetch_sub(1, std::memory_order_relaxed);
+                devices[i]->sample_pool.release(std::move(discard));
+            }
+        }
+        return true;
+    }
     if (wait_quiet && num_elements > 0) {
         const int64_t period = static_cast<int64_t>(1e9 * NUM_SAMPLES / SAMPLE_RATE);
         const int64_t deadline = steady_now_ns() + 4 * period;
@@ -912,6 +936,9 @@ void sample_processor(const std::vector<std::unique_ptr<SDRDevice>>& devices) {
         auto raw_set = l2_raw_buffer_pool.acquire();
         raw_set.resize(num_elements);
         bool flushed_mid_set = false;
+        // Lags scrambled far (l1_keep_pairing): a flush waits until this set is
+        // complete - dropping a partial one would slip the channels it holds
+        const bool whole_sets = l1_keep_pairing.load(std::memory_order_acquire);
         uint64_t ref_packet = 0;   // the l1_put number of the reference channel's packet (NoiseStamp)
 
         // -------- Phase 1: Collect in device order (only active elements) --------
@@ -934,7 +961,7 @@ void sample_processor(const std::vector<std::unique_ptr<SDRDevice>>& devices) {
                     recycle_partial(raw_set, i);
                     return;
                 }
-                if (l1_request_pending()) {
+                if (!whole_sets && l1_request_pending()) {
                     break;  // served below, with the partial set dropped
                 }
                 waited_ms += slice_ms;
@@ -943,7 +970,7 @@ void sample_processor(const std::vector<std::unique_ptr<SDRDevice>>& devices) {
                     waited_ms = 0;  // re-alert periodically if it stays stuck
                 }
             }
-            if (l1_request_pending()) {
+            if (!whole_sets && l1_request_pending()) {
                 // slot i holds a dequeued buffer unless the wait above broke out
                 // empty-handed; either way everything collected is pre-flush
                 const bool got = !raw_set[i].empty();
