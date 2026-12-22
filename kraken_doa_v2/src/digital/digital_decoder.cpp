@@ -1,6 +1,7 @@
 #include "digital/digital_decoder.hpp"
 #include "digital/dig_plugin.hpp"
 #include "digital/dig_secrets.hpp"
+#include "digital/afc_mixer.hpp"
 #include "digital/auto_lead.hpp"
 #include "ai_sandbox.hpp"
 
@@ -439,15 +440,14 @@ public:
         // ones this block brought (a wanted one it lacks - the pipeline makes
         // it from the next block - gives its plugins nothing this time)
         const bool afc_off = afc_hz_ == 0.0f;
-        if (n > 0) mix(x, n, in_rate_, nco_phase_, mixed_);
+        const std::complex<float>* vfo_x = n > 0 ? mix(x, n, in_rate_, nco_phase_, mixed_) : nullptr;
         for (auto& s : sbuf_) {
             s.x = nullptr;
             s.n = 0;
             for (size_t k = 0; k < naux; k++) {
                 const AuxStream& a = aux[k];
                 if (a.width_hz != s.w || !a.x || a.n == 0) continue;
-                mix(a.x, a.n, static_cast<float>(s.w), s.nco, s.mixed);
-                s.x = a.x;
+                s.x = mix(a.x, a.n, static_cast<float>(s.w), s.nco, s.mixed);
                 s.n = a.n;
                 s.pos = a.pos;
                 s.mc = afc_off && a.mc && a.mc_m >= 2 ? a.mc : nullptr;
@@ -455,7 +455,7 @@ public:
                 break;
             }
         }
-        resample(n);
+        resample(vfo_x, n);
         // every antenna (multichannel plugins at their stream's rate, no AFC
         // correction to apply: what they get is the stream's samples as they are)
         const bool mc_ok = mc && mc_m >= 2 && afc_off;
@@ -470,7 +470,7 @@ public:
             const Resampled* r = rate_buf(rn);
             if (rn.stream_w == 0) {
                 const bool multi = mc_ok && rn.info.multichannel && rate_of(rn) == in_rate_;
-                run(i, r ? r->out.data() : nullptr, r ? r->ny : 0, static_cast<double>(pos), r ? in_rate_ / r->rate : 1.0,
+                run(i, r ? r->y : nullptr, r ? r->ny : 0, static_cast<double>(pos), r ? in_rate_ / r->rate : 1.0,
                     multi ? mc : nullptr, multi ? mc_m : 0, n, lost);
                 continue;
             }
@@ -480,7 +480,7 @@ public:
             const StreamBuf* s = stream_buf(rn.stream_w);
             const bool have = s && s->x && r && r->ny;
             const bool multi = have && s->mc && rn.info.multichannel && rate_of(rn) == static_cast<float>(s->w);
-            run(i, have ? r->out.data() : nullptr, have ? r->ny : 0, have ? s->pos : 0.0, r ? in_rate_ / r->rate : 1.0,
+            run(i, have ? r->y : nullptr, have ? r->ny : 0, have ? s->pos : 0.0, r ? in_rate_ / r->rate : 1.0,
                 multi ? s->mc : nullptr, multi ? s->mc_m : 0, have ? s->n : 0, lost_pos);
         }
         housekeeping();
@@ -632,9 +632,9 @@ private:
     uint64_t next_pos_ = 0;            // VFO stream position after the last block
     double nco_phase_ = 0;
     std::vector<std::complex<float>> mixed_;
-    std::vector<char> mc_buf_;   // a SAMPLES_MC message
     // the internal streams in use (Auto detect; StreamWant): this block's
-    // samples (x null = none came), mixed by the AFC like the VFO's own
+    // samples (x null = none came), mixed by the AFC like the VFO's own: the
+    // caller's own while there is no correction, else `mixed`
     int vfo_bw_ = 0;                   // the VFO's bandwidth (Hz) of the last block
     struct StreamBuf {
         int w = 0;                     // width = rate
@@ -652,7 +652,11 @@ private:
         int w = 0;                     // its stream (0 = the VFO's own)
         float rate = 0;
         msresamp_crcf q = nullptr;     // nullptr = same rate as the input
-        std::vector<std::complex<float>> out;
+        std::vector<std::complex<float>> out;   // q's output (unused without q)
+        // this block's samples: out, or the input itself at the same rate (the
+        // caller's block or a mixer's buffer). Valid during process() only;
+        // null once start() rebuilt the resamplers (run() tells by it)
+        const std::complex<float>* y = nullptr;
         unsigned int ny = 0;
     };
     std::vector<Resampled> rs_;
@@ -858,27 +862,24 @@ private:
         return nullptr;
     }
 
-    // the AFC mixer: x down by afc_hz_ at `rate` into out. No correction
-    // (yet, or the plugins report no offset - e.g. ADS-B at 2.4 MHz): a plain
-    // copy instead of a sin/cos per sample, and nothing to keep continuous -
-    // the mixer's phase goes back to 0. It used to keep the last correction's
+    // the AFC mixer: x down by afc_hz_ at `rate`, into out; returns where the
+    // samples are. No correction (yet, or the plugins report no offset - e.g.
+    // ADS-B at 2.4 MHz): x itself, not even copied, and nothing to keep
+    // continuous - the mixer's phase goes back to 0. It used to keep the last correction's
     // phase for good, so once any decoder on this VFO had reported a
     // frequency error (D-STAR, P25, ...) every later multichannel plugin
     // (lora, ism) got one antenna only (mc_ok in process) until kraken_doa
     // restarted
-    void mix(const std::complex<float>* x, size_t n, float rate, double& phase, std::vector<std::complex<float>>& out) {
-        out.resize(n);
+    const std::complex<float>* mix(const std::complex<float>* x, size_t n, float rate, double& phase,
+                                   std::vector<std::complex<float>>& out) {
         const float w = -2.0f * static_cast<float>(M_PI) * afc_hz_ / rate;
         if (w == 0.0f) {
             phase = 0.0;
-            std::copy(x, x + n, out.begin());
-            return;
+            return x;
         }
-        for (size_t i = 0; i < n; i++) {
-            out[i] = x[i] * std::polar(1.0f, static_cast<float>(phase));
-            phase += w;
-        }
-        phase = std::remainder(phase, 2.0 * M_PI);
+        out.resize(n);
+        afc_mix(x, n, w, phase, out.data());
+        return out.data();
     }
     std::vector<std::string> runner_ids() const {
         std::vector<std::string> ids;
@@ -918,28 +919,28 @@ private:
     }
 
     // this block of every stream to the rates its plugins take (a stream
-    // this block didn't bring: nothing)
-    void resample(size_t n) {
+    // this block didn't bring: nothing). x = the VFO's own, after the AFC
+    void resample(const std::complex<float>* x, size_t n) {
         for (auto& r : rs_) {
-            const std::complex<float>* in = mixed_.data();
+            const std::complex<float>* in = x;
             size_t k = n;
             if (r.w > 0) {
                 const StreamBuf* s = stream_buf(r.w);
-                in = s && s->x ? s->mixed.data() : nullptr;
+                in = s ? s->x : nullptr;
                 k = in ? s->n : 0;
             }
-            unsigned int ny = 0;
-            if (k > 0) {
-                r.out.resize(static_cast<size_t>(std::ceil(k * r.rate / stream_rate(r.w))) + 64);
-                if (r.q) {
-                    msresamp_crcf_execute(r.q, const_cast<std::complex<float>*>(in), static_cast<unsigned int>(k),
-                                          r.out.data(), &ny);
-                } else {
-                    std::copy(in, in + k, r.out.begin());
-                    ny = static_cast<unsigned int>(k);
-                }
+            r.y = nullptr;
+            r.ny = 0;
+            if (k == 0) continue;
+            if (!r.q) {   // the same rate: the samples as they are, not copied
+                r.y = in;
+                r.ny = static_cast<unsigned int>(k);
+                continue;
             }
-            r.ny = ny;
+            r.out.resize(static_cast<size_t>(std::ceil(k * r.rate / stream_rate(r.w))) + 64);
+            // (liquid only reads its input, the parameter just isn't const)
+            msresamp_crcf_execute(r.q, const_cast<std::complex<float>*>(in), static_cast<unsigned int>(k), r.out.data(), &r.ny);
+            r.y = r.out.data();
         }
     }
 
@@ -1244,7 +1245,7 @@ private:
             // start() may have rebuilt the resamplers (new rate): this block
             // is skipped for this plugin
             const Resampled* rb = rate_buf(r);
-            if (!rb || rb->out.data() != y) ny = 0;
+            if (!rb || rb->y != y) ny = 0;
         }
         send_settings(r);
         // what was lost before this block (only for a plugin told of gaps), at its rate: whole
@@ -1267,14 +1268,10 @@ private:
             const size_t n = std::min<size_t>(mc_n, ny);
             for (size_t p = 0; p < n; p += PLUGIN_CHUNK) {
                 const size_t k = std::min<size_t>(PLUGIN_CHUNK, n - p);
-                mc_buf_.resize(4 + k * static_cast<size_t>(mc_m) * 4);
                 const uint32_t m32 = static_cast<uint32_t>(mc_m);
-                memcpy(mc_buf_.data(), &m32, 4);
-                std::complex<int16_t>* d = reinterpret_cast<std::complex<int16_t>*>(mc_buf_.data() + 4);
                 const std::complex<int16_t>* q = mc + p * static_cast<size_t>(mc_m);
-                const size_t cnt = k * static_cast<size_t>(mc_m);
-                std::copy(q, q + cnt, d);
-                if (!send_gap(r, backlog) || !r.proc->send(W_SAMPLES_MC, mc_buf_.data(), mc_buf_.size(), backlog)) {
+                const size_t bytes = k * static_cast<size_t>(mc_m) * sizeof *q;
+                if (!send_gap(r, backlog) || !r.proc->send(W_SAMPLES_MC, &m32, sizeof m32, q, bytes, backlog)) {
                     r.dropped += k;
                     r.gap_pending += k;
                     continue;
