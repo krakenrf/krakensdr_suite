@@ -192,6 +192,61 @@ bool root_music_ula(const Eigen::MatrixXcd& R, int d, double spacing_wl, std::ve
     return true;
 }
 
+bool root_music_fourier(const Eigen::MatrixXcd& R, int d, const Eigen::MatrixXcd& S, int max_out,
+                        std::vector<Estimate>& out) {
+    out.clear();
+    const int N = static_cast<int>(S.cols());
+    if (!valid_r(R) || !valid_d(R, d) || S.rows() != R.rows() || N < 4 * ROOT_MAX_ORDER || max_out < 1) return false;
+    const int M = static_cast<int>(R.rows());
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXcd> es(R);
+    if (es.info() != Eigen::Success) return false;
+    const Eigen::VectorXd f = (es.eigenvectors().leftCols(M - d).adjoint() * S).colwise().squaredNorm().transpose();
+    // F_k, k = 0..: f is real, F_-k = conj(F_k)
+    std::vector<cd> F;
+    int K = 0;
+    for (int k = 0; k <= ROOT_MAX_ORDER + 1; k++) {
+        const cd w = std::polar(1.0, -2.0 * PI * k / N);
+        cd sum(0.0, 0.0), z(1.0, 0.0);
+        for (int i = 0; i < N; i++) { sum += f(i) * z; z *= w; }
+        F.push_back(sum / static_cast<double>(N));
+        if (!std::isfinite(F.back().real())) return false;
+        if (std::abs(F.back()) > 1e-9 * F[0].real()) K = k;   // (deeper than any null)
+    }
+    if (K < 1 || K > ROOT_MAX_ORDER || !(F[0].real() > 0.0)) return false;
+    const int n = 2 * K;
+    auto coef = [&](int j) { return j >= K ? F[static_cast<size_t>(j - K)] : std::conj(F[static_cast<size_t>(K - j)]); };
+    Eigen::MatrixXcd comp = Eigen::MatrixXcd::Zero(n, n);
+    for (int i = 1; i < n; i++) comp(i, i - 1) = 1.0;
+    for (int i = 0; i < n; i++) comp(i, n - 1) = -coef(i) / F[static_cast<size_t>(K)];
+    Eigen::ComplexEigenSolver<Eigen::MatrixXcd> ec(comp, false);
+    if (ec.info() != Eigen::Success) return false;
+    std::vector<cd> roots(static_cast<size_t>(n));
+    for (int i = 0; i < n; i++) {
+        cd z = ec.eigenvalues()(i);
+        if (!std::isfinite(z.real()) || !std::isfinite(z.imag())) return false;
+        // (the companion's entries reach 1e9: polish the roots that matter)
+        for (int it = 0; it < 3 && std::abs(std::abs(z) - 1.0) < 0.5; it++) {
+            cd p(0.0, 0.0), q(0.0, 0.0);
+            for (int j = n; j >= 0; j--) { q = q * z + p; p = p * z + coef(j); }
+            const cd step = p / q;
+            if (!std::isfinite(step.real()) || !std::isfinite(step.imag()) || std::abs(step) > 0.05) break;
+            z -= step;
+        }
+        roots[static_cast<size_t>(i)] = z;
+    }
+    std::sort(roots.begin(), roots.end(), [](const cd& a, const cd& b) { return std::abs(a) < std::abs(b); });
+    for (int k = 0; k < std::min(max_out, K); k++) {   // (the K inner ones of the z, 1 / conj(z) pairs)
+        const cd z = roots[static_cast<size_t>(K - 1 - k)];
+        Estimate e;
+        e.quality = std::min(1.0, std::abs(z));
+        e.az_a = e.az_b = std::fmod(std::arg(z) * 180.0 / PI + 360.0, 360.0);
+        e.source = k;
+        e.visible = e.quality > 0.5;
+        out.push_back(e);
+    }
+    return true;
+}
+
 bool esprit_uca(const Eigen::MatrixXcd& R, int d, double radius_wl, double angle_sign, std::vector<Estimate>& out) {
     out.clear();
     if (!valid_r(R) || !std::isfinite(radius_wl) || !(radius_wl > 0.0) || !std::isfinite(angle_sign) ||

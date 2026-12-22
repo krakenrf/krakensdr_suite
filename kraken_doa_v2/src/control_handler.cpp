@@ -449,7 +449,7 @@ static string edu_offset_message() {
 }
 
 // EDU_OFFSET:off | EDU_OFFSET:on=1;bearing=<deg|none>;phase=<p0>,<p1>,...;gain=<g0>,<g1>,... (deg, dB)
-// bearing: MUSIC's azimuth with the array offset (counter-clockwise; the page converts its compass)
+// bearing (of the simulated signal, sim=1): MUSIC's azimuth with the array offset (counter-clockwise; the page converts its compass)
 // also ;err=0|1 (the phases / gains applied; default 1), ;sim=0|1 (a simulated signal from `bearing`
 // in place of the received one), ;snr=<dB>, ;paths=<deg>:<dB>:<phase deg>:<coherence 0..1>|... (up to 4)
 static void edu_offset_command(string_view v) {
@@ -2942,7 +2942,7 @@ void ControlHandler::handle_message_impl(string_view message) {
         forEachMusicProcessor([&](auto* mp) { mp->setEduSmoothing(L); });
     }
     else if (message.starts_with("EDU_OFFSET:")) {
-        // Educational mode's virtual source / phase offsets / gain correction (not persisted, not
+        // Educational mode's simulated signal / phase errors / gain correction (not persisted, not
         // replayed: the pages get {"edu_offset"}); display only, the frames are marked synthetic
         if (!doa_educational.load(std::memory_order_relaxed) && message.substr(11) != "off")
             throw CommandRejected("EDU_OFFSET: only in Educational mode");

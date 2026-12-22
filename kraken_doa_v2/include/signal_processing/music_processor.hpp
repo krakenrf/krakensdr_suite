@@ -175,26 +175,25 @@ public:
     // ULA spatial smoothing for the Educational estimators (EDU_SMOOTH:): subarray size L, 0 = off
     void setEduSmoothing(int L);
     int getEduSmoothing() const;
-    // Educational mode's virtual source (EDU_OFFSET:, docs/dev/educational-doa.md part E): R <- D R D^H,
-    // D = diag(g_i e^{j(phi_i + psi_i)}) after the averaging; phi_i the user's phase offsets (deg),
-    // psi_i the phase of the steering vector at bearing_deg (shown bearing, NaN = none), g_i =
-    // 10^(-gain_db_i / 20) (heimdall's measured gains, corrected). Frames are marked like noise-source
-    // frames (isResultNoise): the logger, map, mapper skip them. Only while doa_educational is on.
+    // Educational mode's Simulation box (EDU_OFFSET:, docs/dev/educational-doa.md part E).
+    // Phase errors and gain correction: R <- D R D^H after the averaging, D = diag(g_i e^{j phi_i}),
+    // phi_i the user's phase errors (deg), g_i = 10^(-gain_db_i / 20) (heimdall's measured gains,
+    // corrected). Frames are marked like noise-source frames (isResultNoise): the logger, map, mapper
+    // skip them. Only while doa_educational is on.
     //
-    // Multipath: further arrivals of the source. With the paths' steering vectors a_k (a_0 the direct
-    // one, amplitude 1) and amplitudes g_k = 10^(level/20) e^{j phase}, the array sees
+    // Simulated signal: nothing of the received signal is used - R is a random sample covariance of
+    // `snr_db` C + I (complex Gaussian source and noise, as many snapshots as the frame had; Wishart by
+    // the Bartlett decomposition), then the phase errors. With the steering vectors a_0 (the source at
+    // bearing_deg, amplitude 1) and a_k (its multipath, amplitudes g_k = 10^(level/20) e^{j phase}):
     //     C = v v^H + sum_k |g_k|^2 (1 - rho_k^2) a_k a_k^H,   v = a_0 + sum_k rho_k g_k a_k
     // (rho_k: how much of path k is the direct signal, the rest is independent of it: 1 = a pure
-    // echo, 0 = another transmitter). Virtual source: R <- R o C (elementwise: R = 1 1^H on the noise
-    // source); no path = the D above. Simulated: nothing of the received signal is used - R is a
-    // random sample covariance of `snr_db` C + I (complex Gaussian source and noise, as many
-    // snapshots as the frame had; Wishart by the Bartlett decomposition), then the offsets.
+    // echo, 0 = another transmitter)
     struct EduPath {
         double bearing_deg = 0.0, level_db = 0.0, phase_deg = 0.0, coherence = 1.0;   // rho 0..1
     };
     struct EduOffset {
         bool on = false;          // anything below is in effect (activate())
-        double bearing_deg = std::numeric_limits<double>::quiet_NaN();
+        double bearing_deg = std::numeric_limits<double>::quiet_NaN();   // the simulated source (shown bearing)
         std::vector<double> phase_deg, gain_db;   // per channel; missing = 0
         bool errors = true;       // phase_deg / gain_db are applied (false: kept only)
         bool simulated = false;   // the source at bearing_deg replaces the received signal

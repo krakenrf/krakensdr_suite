@@ -27,12 +27,20 @@ plot - `src/signal_processing/edu_doa.cpp` (`include/signal_processing/edu_doa.h
   it; the shared state lives in the receiver (no optimistic update: the
   Mode selector sends, the echo sets it). Allowed during a playback (nothing
   reaches heimdall; not in `playback::refuse`)
-- Each VFO's DoA plot draws the four methods, with a line from the centre
-  to each method's peak and a dot there (MUSIC on top). The scale is the
-  panel's **Linear | dB** (`eduScale`, per browser, localStorage
-  `kraken_edu_scale`): **Linear** (the default) draws each method from its
-  own minimum (centre) to its peak (rim) - what Coherent mode does for
-  MUSIC; **dB** draws each below its own peak down to the floor
+- Each VFO's DoA plot draws the four methods, with a dot at each
+  method's peak (MUSIC on top; no line to it since 2026-12-22). The scale
+  is the panel's **Fit | Linear | dB** (`eduScale`, per browser, localStorage
+  `kraken_edu_scale2`): **Fit** (the default since 2026-12-23) draws each
+  method so that its lobe can be seen (`eduFitR`): a broad one (-3 dB
+  width over 25 deg) in power from its minimum, so a method that varies by
+  a few dB still has a clear direction; a sharp one (under 5 deg) as
+  1 - (dB below its peak / its range)^3, blended between. Plain dB was
+  tried first and is not enough: MUSIC falls ~40 dB within a degree of a
+  simulated 20 dB source, a needle on a polar plot also in dB. Levels are
+  read on the bearing graph beside it. **Linear**
+  (the default before) does the same in power, what Coherent mode does for
+  MUSIC - a simulated 20 dB source made MUSIC a needle there, "far too
+  thin" beside the dB graph; **dB** draws each below its own peak down to the floor
   `eduFloor` (the lowest level of the methods shown, to the next 10 dB,
   -10 .. -60 dB; the rings labelled in dB). Until 2026-12-17 the plot was
   dB with a fixed 40 dB range: Carl found "all the DoA graphs look almost
@@ -44,7 +52,7 @@ plot - `src/signal_processing/edu_doa.cpp` (`include/signal_processing/edu_doa.h
   minimum; Linear shows all four lobes on the bearing. Under the plot (`.edu`, shown
   only with `body.edu-on`): the legend (a chip per method: its line and
   name; a click hides / shows that method on every plot - per browser,
-  localStorage `kraken_edu_hide`), the Linear | dB chips, the same curves
+  localStorage `kraken_edu_hide`), the Fit | Linear | dB chips, the same curves
   over the bearing in dB (its floor `eduFloor` as above, the grid every 5 dB
   down to -20, else 10 dB; the
   whole circle for a UCA / custom array; a ULA's half-plane - the one its
@@ -223,16 +231,19 @@ card at the top of the DoA pane (collapsible, localStorage `kraken_edu_rx`).
   numeric (it was null after a converged step before), the view followed
   within 0.04, Sync samples brought them to 0.01
 
-**E. The Virtual source** (`EDU_OFFSET:`, `MUSICProcessor::setEduOffset`, page "VIRTUAL SOURCE"):
+**E. The Simulation box** (`EDU_OFFSET:`, `MUSICProcessor::setEduOffset`, page "SIMULATION"; the
+Virtual source box until 2026-12-23):
 the letter's step 10 - user phase offsets after calibration - plus the
 amplitude compensation heimdall leaves out (it measures gains, never
 corrects them).
-- The receiver: R <- D R D^H after the temporal average (so switching has
+- **The virtual source is gone** (2026-12-23, on the user's word: confusing
+  beside the simulated signal, not needed). It put a bearing's steering
+  phases on the received noise source - unlike the simulated signal a test
+  of the calibration itself. A chosen bearing now comes from Simulated only
+- Phase errors, gains: R <- D R D^H after the temporal average (so switching has
   no tail; `covariance_avg_` keeps the receiver's own R), then trace 1
-  again; D_i = 10^(-gain_i/20) e^{j(phi_i + psi_i)}, psi_i = the phase of
-  MUSIC's own steering column at the bearing against element 0 (the same
-  steering as the search: chirality, the array calibration, the array
-  offset). Every estimator and the covariance grids see it
+  again; D_i = 10^(-gain_i/20) e^{j phi_i}. Every estimator and the
+  covariance grids see it
 - One state for every VFO (`g_edu_offset`, a new VFO copies it), not
   persisted or replayed - an experiment starts from none; Educational mode
   off switches it off; refused outside the mode
@@ -241,16 +252,15 @@ corrects them).
   assistant and the 8081 page skip them (8081 serves them with Debug on, as
   it does noise-source frames); trailer flag 16 says so and the plot reads
   which (amber). The beamformer still steers by
-  every frame's peak (as it did by the noise source's): with offsets on it
-  points at the virtual bearing
-- **Multipath and the simulated signal** (2026-12-22; `EduOffset` in
+  every frame's peak (as it did by the noise source's): with a simulated
+  signal it points at that bearing
+- **The simulated signal and its multipath** (2026-12-22; `EduOffset` in
   `music_processor.hpp` has the formulas). Up to 4 paths, each a bearing, a
   level and a phase against the direct path and a coherence rho (1 = an
   echo, 0 = another transmitter). Direct + paths make C = v v^H + sum |g_k|^2
-  (1 - rho_k^2) a_k a_k^H. **Virtual source**: R <- R o C (elementwise; R =
-  all ones on a calibrated noise source; without paths the D R D^H above).
-  **Simulated**: no received sample is used - `simulateCovarianceLocked`
-  puts a random sample covariance of SNR x C + I in place of the snapshots'
+  (1 - rho_k^2) a_k a_k^H, with MUSIC's own steering columns (chirality,
+  the array calibration, the array offset). No received sample is used:
+  `simulateCovarianceLocked` puts a random sample covariance of SNR x C + I in place of the snapshots'
   (complex Gaussian; Wishart by the Bartlett decomposition, as many degrees
   of freedom as the frame had samples: the scatter of a real estimate for
   M^2 random numbers a frame), so forward-backward averaging, smoothing,
@@ -261,26 +271,25 @@ corrects them).
 - The command: `on=1;err=0|1;bearing=<deg|none>;sim=0|1;snr=<dB>;phase=..;
   gain=..;paths=<deg>:<dB>:<phase>:<rho>|...`; the state echoes all of it,
   `on` = something is in effect (`activate()`)
-- The page box: Signal (Received / Virtual source / Simulated), Bearing
+- The page box: Signal (Received / Simulated), Bearing
   (in the page's angle convention - `binDoaShown` converts to MUSIC's
   azimuth both ways), SNR, Multipath rows (Add path), Phase errors (a
   switch that keeps the values, an input per channel), Error σ + Random
   (Gaussian, CH0 stays 0), Zero, Correct gains (heimdall's last measured
   gains; disabled without one or on a simulated signal), a state line.
   Every control drawn from `{"edu_offset"}`; the plots show the true
-  bearings dashed and say Simulated / Virtual source / Phase errors
+  bearings dashed and say Simulated / Phase errors / Gains corrected
 - `em/t_sim.py` (22 checks): one click to a bearing with the squelch shut;
   20 dB on 5 antennas gives 27 dB between the eigenvalues; a second path at
   rho 0 = two large eigenvalues, both bearings found; at rho 1 one
   eigenvalue, not both found; a ULA with 4-element smoothing finds both
   again; never on the 8081 page
-- The lesson it gives: noise source on and the phases calibrated, R is
-  all ones - with a virtual bearing MUSIC points there; random errors
-  smear it. On the antennas it moves the real bearing (a calibration
-  error, as the letter asks)
-- Test (`em/t_e.py`, Python fake, real clicks / keys, 21 checks): the box,
-  Offsets on, Bearing 45 -> MUSIC 45.0 (compass), typed 200 -> 200, a CH2
-  offset moves it, Zero back, Random, Correct gains disabled without a
+- The lesson of the phase errors: random ones smear the simulated bearing;
+  on the antennas they move the real one (a calibration error, as the
+  letter asks)
+- Test (`em/t_e.py`, Python fake, real clicks / keys, 22 checks): the box,
+  Simulated at 45 -> MUSIC 45.0 (compass), typed 200 -> 200, a CH2
+  error moves it, Zero back, Random, Correct gains disabled without a
   measurement, a bad number refused, flag 16, the 8081 page holding while
   offsets are on (updating without), a second page synced, leaving the
   mode switches it off, refused outside, phone layout, no page errors.
@@ -298,6 +307,19 @@ UCA accuracy table; `MUSICProcessor::eduParametricLocked`; trailer flags
   the unit circle with no real direction: flag 1 clear, drawn hollow,
   "~" in the table. UCA r > 0.3 λ: flag 4, "≈" on the row (worst
   noise-free bias 0.88° at λ/2 spacing, RMSE ~0.6°; 0.06° at 0.3 λ)
+- **Root-MUSIC on a UCA or a planar custom array** (2026-12-23; until then
+  ULA only, its chip shown but never a marker on a UCA):
+  `root_music_fourier` - the null spectrum over MUSIC's own steering as a
+  Fourier series in e^(j theta), the roots nearest the unit circle
+  (Ruebsamen & Gershman 2009); a custom array's hidden half is left out.
+  Radius up to ~1.3 wavelengths (order 32), not for 3D arrays. Checked with
+  60 random scenes each (4, 5, 8 elements, 2048 snapshots): 5 elements,
+  r 0.425 wavelengths, one source: RMSE 0.26 / 0.020 / 0.002 deg at 0 / 20 /
+  40 dB; two 70 deg apart 0.32 / 0.029 / 0.003. 0.4 ms a frame there on x86,
+  2.4 ms at the largest radius (Pi estimated 4-6 x)
+- A legend chip whose method has no estimate (UCA-ESPRIT with more than one
+  source on 5 antennas, ...) is dimmed, the reason its tooltip
+  (`eduChipsNa`)
 - The page: a marker per source on the polar plot's rim and the linear
   plot's top edge (ESPRIT a violet diamond, Root-MUSIC an orange
   triangle), rows in the table (every source's bearing, the root quality
@@ -438,13 +460,15 @@ worker - conventions, lag sign, significance in its header;
   zoom-out to fit the largest lag; the one-plot cross-correlation
 - Correct gains (part E) takes its gains from heimdall's live
   `channel_measured` (FFT graphs on), else from these statistics on the
-  noise source (rms ratio against CH0). heimdall's `channel_measured`,
-  `measurement.channels` and `channel_comp` are CORRECTIONS (phase =
-  -arg, amp_db = -20 log10 gain: `correlation.cpp`); the lab table shows
-  the channel's own phase and gain (negated), and no dB from the
-  phase-only stored measurement. (The first build used heimdall's amp_db
-  as the gain: Correct gains would have doubled the errors - found by the
-  gains test before it shipped)
+  noise source (rms ratio against CH0). heimdall's `measurement.channels`
+  and `channel_comp` are CORRECTIONS (phase = -arg), its live
+  `channel_measured` is the channel's OWN gain and phase (measured
+  2026-12-23, `em/t_sign.py`: gains set to +2 / -1 / +1 / -2 dB read +2.00 /
+  -1.03 / +1.00 / -2.00, phases as set). The page took it for a correction
+  too: it only exists for a moment after a phase step, and a Correct gains
+  clicked just then doubled the gains instead of removing them. The lab table
+  shows the channel's own phase and gain, and no dB from the phase-only
+  stored measurement
 - Tests: `em/t_c.py` (rig, FAKE_LAG 0,40,-25,90,10, 27 checks; the
   histograms: 40 updates in 4 s, the largest gap 111 ms, every channel's
   counts = N, no axis change in 4 s, σ within 3 % of the table's, drawn from
@@ -620,7 +644,7 @@ as an option.
   mode is on and only for VFOs with extras: u32 0x31554445 "EDU1" | u32
   count | per VFO: u32 id | u32 n | u8 M | u8 topology (0 UCA, 1 ULA, 2
   custom) | u8 half-plane (0 both, 1 forward, 2 backward) | u8 flags (1 =
-  3D, 2 phases follow, 4 noise-source frame, 8 covariance follows, 16 Virtual source offsets applied, 32 estimates follow, 64 smoothed MUSIC follows) | i8 signal dimension | i8 auto estimate (-1 = set) | u16 0 | f32
+  3D, 2 phases follow, 4 noise-source frame, 8 covariance follows, 16 Simulation box in effect (simulated signal, phase errors, gains), 32 estimates follow, 64 smoothed MUSIC follows) | i8 signal dimension | i8 auto estimate (-1 = set) | u16 0 | f32
   offset | f32 eigenvalues[M] (largest first) | f32 Bartlett[n] | f32
   Capon[n] | f32 MEM[n] (linear) [| flag 2: f32 phase[M], coherence[M],
   expected[M]]. Then, when an entry has flag 8, 32 or 64: u32 0x31584445

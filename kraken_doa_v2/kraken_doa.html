@@ -2359,6 +2359,7 @@ body.edu-on .doa-display .edu {display:block}
 .edu-chip:hover {background:var(--s5)}
 .edu-chip[aria-pressed="false"] {color:var(--t6);border-style:dashed}
 .edu-chip[aria-pressed="false"] svg {opacity:.3}
+.edu-chip.na {opacity:.45}
 .edu-sep {width:1px;align-self:stretch;background:var(--l2);margin:0 4px}
 .edu-chip.edu-sc[aria-pressed="false"] {border-style:solid}
 .edu-chip.edu-sc[aria-pressed="true"] {background:var(--l4);border-color:var(--ac-t)}
@@ -3743,17 +3744,17 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       </div>
     </div>
 
-    <!-- VIRTUAL SOURCE (Educational only): EDU_OFFSET:, drawn from {"edu_offset"} -->
+    <!-- SIMULATION (Educational only): EDU_OFFSET:, drawn from {"edu_offset"} -->
     <div class="sb-section edu-only" data-sb="edu-virt" id="edv-section">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-doa"/></svg><span>Virtual source</span></span>
-          <span class="help" tabindex="0" role="button" aria-label="Help" onclick="event.stopPropagation()">?<span class="tip">Tests the DoA methods with a source at a bearing you set, multipath and phase errors. Dashed lines on the plots are the true bearings.</span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-doa"/></svg><span>Simulation</span></span>
+          <span class="help" tabindex="0" role="button" aria-label="Help" onclick="event.stopPropagation()">?<span class="tip">Tries the DoA methods on a computed signal, with multipath and phase errors. Dashed lines on the plots are its true bearings.</span></span></h3>
         <span class="sb-toggle"></span>
       </div>
       <div class="sb-content">
         <div class="ctrl-row">
-          <label for="edv-mode">Signal<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Virtual source</b> turns the received signal to the bearing: noise source on, phases corrected. <b>Simulated</b> replaces it with a computed one, so nothing needs calibrating; both end up in the DoA only.</span></span></label>
-          <select id="edv-mode" onchange="eduOffMode()"><option value="rx">Received</option><option value="virt">Virtual source</option><option value="sim">Simulated</option></select>
+          <label for="edv-mode">Signal<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Simulated</b> puts a computed signal into the DoA in place of the received one, so nothing needs calibrating.</span></span></label>
+          <select id="edv-mode" onchange="eduOffMode()"><option value="rx">Received</option><option value="sim">Simulated</option></select>
         </div>
         <div class="ctrl-row" id="edv-r-brg">
           <label for="edv-brg">Bearing</label>
@@ -5943,10 +5944,11 @@ const EDU_DP_MIN = 160, EDU_DP_MAX = 900, EDU_DP_DEF = 340, EDU_SIDE_MIN = 260; 
 let eduDp = (() => { try { const v = +localStorage.getItem('kraken_edu_dp'); return v >= EDU_DP_MIN && v <= EDU_DP_MAX ? v : EDU_DP_DEF; } catch (e) { return EDU_DP_DEF; } })();   // (the divider)
 let eduCal = null;   // Calibration lab: the last {"edu_cal"} ({state, playback, busy, heimdall:{...}}); null: none yet
 let eduCalPending = '';
+let eduCalNext = null;   // the lab click made while another was being answered: {action, el, on}
 let eduCalWant = null;   // a switch clicked (its new position), shown until heimdall's answer
 let eduCalAt = 0, eduCalPendingAt = 0, eduCalShownOk = false;   // when the last {"edu_cal"} came / the pending action was sent (ms)
 let eduSmooth = 0;   // the receiver's EDU_SMOOTH: (subarray size, 0 = off)
-let eduOff = null;   // Virtual source: the receiver's {"edu_offset"} ({on, bearing, phase_deg, gain_db}); null: none yet   // the lab action sent, until its reply
+let eduOff = null;   // Simulation: the receiver's {"edu_offset"} ({on, bearing, phase_deg, gain_db}); null: none yet   // the lab action sent, until its reply
 let eduAl = {t: [], d: [], at: 0};
 let eduHist = null, eduHistAt = 0, eduHistAx = [];   // the last {"edu_hist"} (10 / s), when it came, each panel's axes held steady
 let eduSt = null, eduStAt = 0;   // the last {"edu_stats"} (raw-sample statistics) and when it came
@@ -5954,7 +5956,7 @@ let eduXc = null, eduXcAt = 0, eduLg = [], eduLgFed = 0;   // the last {"edu_xc"
 let eduPh = {};   // Educational: each VFO's channel phases over the last EDU_PH_SEC s ({id: [{t, ph, coh}]})
 // the polar plot's scale (per browser): 'lin' - each method from its own minimum (centre) to its peak
 // (rim), as Coherent mode draws MUSIC; 'db' - dB below each peak, down to the lowest level shown
-let eduScale = (() => { try { return localStorage.getItem('kraken_edu_scale') === 'db' ? 'db' : 'lin'; } catch (e) { return 'lin'; } })();
+let eduScale = (() => { let v = null; try { v = localStorage.getItem('kraken_edu_scale2'); } catch (e) {} return ['fit', 'lin', 'db'].includes(v) ? v : 'fit'; })();
 let eduRxHas = null;   // the receiver has the mode (its system_status carries edu_doa); null: not heard yet (the Mode selector reads it)
 // Signal ID (see SIGNAL ID below): the receiver's {"sigclass"} state (null =
 // none yet) and when it came, whether one came on this connection; per
@@ -13980,7 +13982,7 @@ function connect() {
           else if(msg.update && typeof msg.update === 'object') { updOnState(msg.update); }   // ⬇ UPDATE
           else if(msg.antenna_bias) { biasOnState(msg.antenna_bias); }
           else if(msg.edu_cal || msg.edu_cal_reply) { eduCalOn(msg); }   // CALIBRATION LAB
-          else if(msg.edu_offset) { eduOff = msg.edu_offset; eduOffRender(); }   // VIRTUAL SOURCE
+          else if(msg.edu_offset) { eduOff = msg.edu_offset; eduOffRender(); }   // SIMULATION
           else if(msg.edu_stats) { eduSt = msg.edu_stats; eduStAt = Date.now(); eduStDraw(); }
           else if(msg.edu_hist) { eduHist = msg.edu_hist; eduHistAt = Date.now(); eduHistDraw(); }   // the histograms, 10 / s
           else if(msg.edu_xc) { eduXc = msg.edu_xc; eduXcAt = Date.now(); eduXcFeed(); eduAlFeed(); }   // the lag graphs, ~25 / s
@@ -18209,8 +18211,9 @@ stnRender();
 // i8 signal dimension | i8 auto estimate (-1 manual) | u16 0 | f32 offset deg | f32 eig[M] (largest
 // first) | f32 Bartlett[n] | f32 Capon[n] | f32 MEM[n] (linear, the array offset baked in like MUSIC's)
 // [| flag 2: f32 phase[M] | f32 coherence[M] | f32 expected[M] - CHANNEL PHASES below].
-// The DoA plot then draws the four - Linear (each from its own minimum to its peak, as Coherent draws
-// MUSIC; the default) or dB below each peak (eduScale, eduFloor) - with a line to each peak, and the
+// The DoA plot then draws the four - Fit (each scaled so its lobe shows, eduFitR; the default),
+// Linear (in power from its minimum to its peak, as Coherent draws MUSIC) or dB below each peak on one scale
+// (eduScale, eduFloor) - with a dot at each peak, and the
 // panel under it (eduPanelHtml) the same curves over angle, each method's peak / -3 dB width / next
 // peak, and the eigenvalues. A click on a legend entry hides / shows that method everywhere (per
 // browser). Display only: nothing else on the page reads these curves.
@@ -18294,7 +18297,7 @@ function eduScan(v, buf, o, count) {
     // flag 2: each channel's phase against CH0 (deg), its coherence (0..1), the phase expected for MUSIC's peak
     if (fl & 2) { if (o + 12 * M > L) break; e.phase = f32(M); e.coh = f32(M); e.exp = f32(M); }
     e.noise = (fl & 4) !== 0;   // flag 4: computed from noise-source samples
-    e.offsets = (fl & 16) !== 0;   // flag 16: the Virtual source's offsets were applied to R
+    e.offsets = (fl & 16) !== 0;   // flag 16: the Simulation box's signal or phase errors are in R
     out[id] = e;
   }
   // The EDX1 block (an older page stops before it): per VFO id, its byte count, then in flag order
@@ -18398,9 +18401,31 @@ function eduFloor(dbs, sp) {
   return Math.max(EDU_FLOOR_DB, Math.min(-10, Math.floor(lo / 10) * 10));
 }
 
-// the polar plot: the curves shown (eduScale: Linear - each from its own minimum at the centre to its
-// peak on the rim, as Coherent mode draws MUSIC; dB - below its peak, the floor at the centre), then a
-// line from the centre to each one's peak and a dot there (MUSIC last, on top)
+// The Fit scale: each bin's radius (0 centre .. 1 rim) for one method, so that its lobe can be seen. A
+// broad one (-3 dB width over 25 deg: Bartlett, any method on a weak signal) in power from its minimum,
+// a clear direction however little it varies. A sharp one (under 5 deg) falls tens of dB within a degree
+// of its peak - a needle in power and in plain dB: 1 - (dB below the peak / its range)^3, which opens
+// the lobe's foot. Blended between; a sharper method keeps the narrower lobe
+function eduFitR(lin, db, sp, res) {
+  const n = db.length, an = eduAnalyse(db, sp, res);
+  let low = 0, mn = Infinity, mx = 0;
+  for (let k = 0; k < sp.len; k++) {
+    const j = (sp.s + k) % n;
+    if (isFinite(db[j]) && db[j] < low) low = db[j];
+    if (isFinite(lin[j])) { mn = Math.min(mn, lin[j]); mx = Math.max(mx, lin[j]); }
+  }
+  low = Math.max(EDU_FLOOR_DB, Math.min(-0.01, low));
+  const t = !an || an.width === null ? 1 : Math.max(0, Math.min(1, (an.width - 5) / 20)), out = new Float32Array(n);
+  for (let j = 0; j < n; j++) {
+    if (!isFinite(db[j])) continue;
+    const d = Math.min(1, db[j] / low);
+    out[j] = (1 - t) * (1 - d * d * d) + t * (mx > mn ? Math.max(0, (lin[j] - mn) / (mx - mn)) : 1);
+  }
+  return out;
+}
+// the polar plot: the curves shown (eduScale: Fit - eduFitR; Linear - each in power from its minimum at
+// the centre to its peak on the rim, a needle for a strong signal; dB - below its peak, one floor at the
+// centre), then a dot at each one's peak (MUSIC last, on top)
 function eduDrawPolar(p) {
   const ctx = p.ctx, cx = p.cx, cy = p.cy, r = p.r, n = p.numAngles, res = p.resolution, sp = eduSpan(p.edu, n, res);
   const cs = EDU_ALGOS.filter(a => !eduHidden[a.k]).map(a => { const lin = eduCurve(p, a.k); return {a, lin, db: eduDb(lin)}; });
@@ -18411,12 +18436,13 @@ function eduDrawPolar(p) {
     let mn = Infinity, mx = -Infinity;
     if (!db) for (let i = 0; i < n; i++) { const v = c.lin[i]; if (isFinite(v)) { if (v < mn) mn = v; if (v > mx) mx = v; } }
     const rng = mx > mn ? mx - mn : 1;
+    const fit = eduScale === 'fit' ? eduFitR(c.lin, c.db, sp, res) : null;
     ctx.save();
     ctx.strokeStyle = c.a.col; ctx.lineWidth = c.a.w; ctx.setLineDash(c.a.dash);
     ctx.beginPath();
     for (let i = 0; i <= n; i++) {
       const j = i % n;
-      const f = db ? (isFinite(c.db[j]) ? (c.db[j] - floor) / -floor : 0) : (isFinite(c.lin[j]) ? (c.lin[j] - mn) / rng : 0);
+      const f = fit ? fit[j] : db ? (isFinite(c.db[j]) ? (c.db[j] - floor) / -floor : 0) : (isFinite(c.lin[j]) ? (c.lin[j] - mn) / rng : 0);
       const [x, y] = p.azPos(j * res, r * Math.max(0, Math.min(1, f)));
       if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
     }
@@ -18446,24 +18472,48 @@ function eduDrawPolar(p) {
     ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(x, y); ctx.stroke();
     ctx.restore();
   });
-  if (p.edu.noise || p.edu.offsets) {   // computed from the noise source / with the Virtual source's offsets
+  if (p.edu.noise || p.edu.offsets) {   // computed from the noise source / the Simulation box in it
     ctx.save();
     ctx.font = 'bold ' + (11 * (p.fk || 1)) + 'px Arial'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
     ctx.fillStyle = '#e3a842';
-    ctx.fillText([p.edu.noise ? 'Noise source' : '', p.edu.offsets ? (eduSim() ? 'Simulated' : eduTrue().length ? 'Virtual source' : 'Phase errors') : ''].filter(Boolean).join(' · '), 6, 6);
+    ctx.fillText([p.edu.noise ? 'Noise source' : '', p.edu.offsets ? (eduSim() ? 'Simulated' : (eduOff && (eduOff.phase_deg || []).some(v => v)) || !eduOff ? 'Phase errors' : 'Gains corrected') : ''].filter(Boolean).join(' · '), 6, 6);
     ctx.restore();
   }
 }
 
+// a method with no estimate from this array and Sources: its legend entry dimmed, the reason its tooltip
+function eduChipsNa(id, e) {
+  const box = $id('doa-container-' + id);
+  if (!box) return;
+  const max = Math.floor((e.M - 1) / 2) - 1;   // UCA-ESPRIT's sources (phase modes)
+  for (const k of ['esprit', 'rootmusic']) {
+    const b = box.querySelector(`.edu-chip[data-k="${k}"]`);
+    if (!b) continue;
+    let t = '';
+    if (!(e.par || []).some(x => EDU_EST[x.m] && EDU_EST[x.m].k === k)) {
+      if (e.is3d) t = 'Not for 3D arrays';
+      else if (k === 'rootmusic') t = 'No estimate: the array is over about 1.3 wavelengths in radius, or too few antennas for this many sources';
+      else if (e.topo === 2) t = 'ESPRIT needs a ULA or a UCA';
+      else if (e.topo === 0 && max < 1) t = 'ESPRIT needs at least 5 antennas on a UCA';
+      else if (e.topo === 0 && e.sdim > max) t = `ESPRIT finds ${max} source${max === 1 ? '' : 's'} at most with ${e.M} antennas on a UCA`;
+      else t = 'No estimate from this signal';
+    }
+    if (b.dataset.t0 === undefined) b.dataset.t0 = b.title;
+    b.classList.toggle('na', !!t);
+    const want = t || b.dataset.t0;
+    if (b.title !== want) b.title = want;
+  }
+}
 function eduLegHtml() {
   const chips = EDU_ALGOS.map(a => `<button type="button" class="edu-chip" data-k="${a.k}" aria-pressed="${eduHidden[a.k] ? 'false' : 'true'}" ` +
     `onclick="eduToggle('${a.k}')" title="Show or hide ${a.name} on every DoA plot"><svg width="18" height="8" aria-hidden="true">` +
     `<line x1="1" y1="4" x2="17" y2="4" stroke="${a.col}" stroke-width="2.2" stroke-dasharray="${a.dash.join(' ')}"/></svg>${a.name}</button>`).join('') +
     [EDU_EST[1], EDU_EST[2]].map(a => `<button type="button" class="edu-chip" data-k="${a.k}" aria-pressed="${eduHidden[a.k] ? 'false' : 'true'}" ` +
-    `onclick="eduToggle('${a.k}')" title="Show or hide ${a.name} (${a.k === 'esprit' ? 'ULA and UCA' : 'ULA'}) on every DoA plot"><svg width="18" height="8" aria-hidden="true">` +
+    `onclick="eduToggle('${a.k}')" title="Show or hide ${a.name} on every DoA plot"><svg width="18" height="8" aria-hidden="true">` +
     (a.shape === 'diamond' ? `<path d="M9 0 L14 4 L9 8 L4 4 Z" fill="${a.col}"/>` : `<path d="M9 8 L14 1 L4 1 Z" fill="${a.col}"/>`) + `</svg>${a.name}</button>`).join('');
-  const sc = [['lin', 'Linear'], ['db', 'dB']].map(([v, t]) => `<button type="button" class="edu-chip edu-sc" data-sc="${v}" aria-pressed="${eduScale === v}" ` +
-    `onclick="eduSetScale('${v}')" title="${v === 'lin' ? 'Each method from its minimum to its peak' : 'Each method in dB below its peak'}">${t}</button>`).join('');
+  const why = {fit: 'Each method scaled so its lobe shows; compare levels on the graph beside it', lin: 'Each method in power from its minimum to its peak: a strong signal is a needle', db: 'Every method on one dB scale'};
+  const sc = [['fit', 'Fit'], ['lin', 'Linear'], ['db', 'dB']].map(([v, t]) => `<button type="button" class="edu-chip edu-sc" data-sc="${v}" aria-pressed="${eduScale === v}" ` +
+    `onclick="eduSetScale('${v}')" title="${why[v]}">${t}</button>`).join('');
   return `<div class="edu-leg">${chips}<span class="edu-sep" aria-hidden="true"></span>${sc}</div>`;
 }
 function eduSideHtml(id) {
@@ -18507,8 +18557,8 @@ function eduDivKey(ev) {
 }
 document.documentElement.style.setProperty('--edu-dp', eduDp + 'px');
 function eduSetScale(v) {
-  eduScale = v === 'db' ? 'db' : 'lin';
-  try { localStorage.setItem('kraken_edu_scale', eduScale); } catch (e) {}
+  eduScale = ['lin', 'db'].includes(v) ? v : 'fit';
+  try { localStorage.setItem('kraken_edu_scale2', eduScale); } catch (e) {}
   document.querySelectorAll('.edu-sc').forEach(b => b.setAttribute('aria-pressed', b.dataset.sc === eduScale ? 'true' : 'false'));
   for (const id in doaPlots) { const p = doaPlots[id]; if (p) p.draw(); }
 }
@@ -18716,6 +18766,7 @@ function eduDrawPanel(id) {
     }
     if (tab.innerHTML !== h) tab.innerHTML = h;
   }
+  eduChipsNa(id, e);
   const cap = $id(`edu-cap-${id}`);
   if (cap) {
     const ns = +($id('music-num-snapshots') || {}).value || 0, nl = +($id('music-snapshot-length') || {}).value || 0;
@@ -18775,7 +18826,10 @@ function eduCalNow() {
 }
 function eduCalSend(action, el) {
   const now = eduCalNow();
-  if (eduCalPending && Date.now() - eduCalPendingAt < 8000) { eduCalRender(); return; }   // one at a time
+  if (eduCalPending && Date.now() - eduCalPendingAt < 8000) {   // one at a time: this one goes when that is answered
+    eduCalNext = {action, el, on: el && el.type === 'checkbox' ? el.checked : null};
+    return;
+  }
   if (!now || now.state !== 'ok') { eduCalMsg('heimdall is not connected', true); eduCalRender(); return; }
   eduCalPending = action.split(':')[0];
   eduCalPendingAt = Date.now();
@@ -18799,13 +18853,22 @@ function eduCalOn(msg) {
     if (r.ok && r.reply && Array.isArray(r.reply.lags)) t += ' to ' + r.reply.lags.slice(1).map(v => (v > 0 ? '+' : '') + (+v).toFixed(1)).join(', ') + ' samples, ' + Math.ceil(r.reply.seconds || 0) + ' s';
     else if (r.ok && r.reply && Array.isArray(r.reply.samples)) t += ' (' + r.reply.samples.slice(1).map(v => (v > 0 ? '+' : '') + (+v).toFixed(1)).join(', ') + ' samples)';
     eduCalMsg(t, !r.ok);
+    const n = eduCalNext;
+    eduCalNext = null;
+    if (n) {
+      eduCalRender();   // (that answer may have taken the control away: Manual off, a step started)
+      if (n.el && n.el.disabled) return;
+      if (n.on !== null) n.el.checked = n.on;
+      eduCalSend(n.action, n.el);
+      return;
+    }
   }
   eduCalRender();
 }
 function eduCalRender() {
   const sec = $id('edl-section');
   if (!sec) return;
-  if (eduCalPending && Date.now() - eduCalPendingAt > 8000) { eduCalPending = ''; eduCalWant = null; }   // (its reply lost: a reconnect)
+  if (eduCalPending && Date.now() - eduCalPendingAt > 8000) { eduCalPending = ''; eduCalWant = eduCalNext = null; }   // (its reply lost: a reconnect)
   const c = eduCalNow() || {state: 'none'}, h = c.state === 'ok' ? (c.heimdall || {}) : {}, mc = h.manual_calibration || {};
   eduCalShownOk = c.state === 'ok';
   const ok = c.state === 'ok', manual = h.calibration_mode === 'manual', ns = h.noise_source === true;
@@ -18868,9 +18931,10 @@ function eduCalRender() {
     for (let i = 0; i < n && ok; i++) {
       const m = live[i] || mm[i], gainKnown = !!live[i];   // (the stored measurement is phase-only)
       const lv = f(lag[i], 1), cls = ls[i] === 'converged' ? 'ok' : (ls[i] === 'servoing' || ls[i] === 'measuring') && lv !== null ? 'mv' : '';
-      // (heimdall's channel_measured is the correction - phase and gain negated: shown as the channel's own)
-      const ms = m && f(m.phase_deg, 1) !== null ? f(m.phase_deg ? -m.phase_deg : 0, 1) + '°' +
-                 (gainKnown ? ' ' + (-m.amp_db >= 0 ? '+' : '') + f(m.amp_db ? -m.amp_db : 0, 1) + ' dB' : '') : '-';
+      // (heimdall's live channel_measured is the channel's own phase and gain, its stored measurement
+      // the correction - negated: both shown as the channel's own)
+      const ms = m && f(m.phase_deg, 1) !== null ? f(gainKnown ? m.phase_deg : m.phase_deg ? -m.phase_deg : 0, 1) + '°' +
+                 (gainKnown ? ' ' + (m.amp_db >= 0 ? '+' : '') + f(m.amp_db, 1) + ' dB' : '') : '-';
       const ap = applied && comp[i] && f(comp[i].phase_deg, 1) !== null ? f(comp[i].phase_deg, 1) + '°' : '-';
       t += `<tr><td>CH${i}</td><td class="${cls}">${i === 0 ? 'ref' : lv === null ? '-' : lv}</td><td>${ms}</td><td>${ap}</td></tr>`;
     }
@@ -19197,8 +19261,8 @@ function eduStDraw() {
 }
 
 // ============================================================================
-// VIRTUAL SOURCE (EDU_OFFSET:, {"edu_offset"}) - docs/dev/educational-doa.md part E. The receiver
-// applies R <- D R D^H to every VFO's MUSIC; the controls are drawn from its state
+// SIMULATION (EDU_OFFSET:, {"edu_offset"}) - docs/dev/educational-doa.md part E. The receiver
+// puts the simulated signal and the phase errors into every VFO's MUSIC; the controls are drawn from its state
 // ----------------------------------------------------------------------------
 // the Smoothing list: Off and every subarray size that leaves 2+ subarrays; the receiver's value selected
 function eduSmoothSync() {
@@ -19216,14 +19280,12 @@ function eduOffN() {
   const h = eduCal && eduCal.heimdall;
   return Math.max(2, Math.min(8, (h && +h.num_channels) || activeNumElements || 5));
 }
-// each channel's gain against CH0 (dB) from heimdall's measurement, or null without one (heimdall
-// reports the correction: amp_db = -gain)
+// each channel's gain against CH0 (dB) from heimdall's live measurement (channel_measured: the
+// channel's own gain; the stored one is phase-only), or null without one
 function eduOffGains() {
-  const h = eduCal && eduCal.state === 'ok' && eduCal.heimdall, mc = h && h.manual_calibration;
-  const m = (h && Array.isArray(h.channel_measured) && h.channel_measured.length && h.channel_measured) ||
-            (mc && mc.measurement && mc.measurement.available && mc.measurement.channels) || null;
-  if (m && m.length) {
-    const g = m.map(c => c && typeof c.amp_db === 'number' && isFinite(c.amp_db) && c.amp_db ? -c.amp_db : 0);
+  const h = eduCal && eduCal.state === 'ok' && eduCal.heimdall, m = h && h.channel_measured;
+  if (Array.isArray(m) && m.length > 1 && m.slice(1).every(c => c && isFinite(c.amp_db))) {
+    const g = m.map((c, i) => i ? +c.amp_db : 0);
     if (!g.every(v => v === 0)) { g.src = 'heimdall'; return g; }
   }
   // else the raw-sample statistics on the noise source (the Receivers card): each channel's rms against CH0
@@ -19262,7 +19324,7 @@ function eduOffSend(ch = {}) {
 }
 function eduOffMode() {
   const m = $id('edv-mode').value;
-  for (const [id, on] of [['edv-r-brg', m !== 'rx'], ['edv-r-snr', m === 'sim'], ['edv-r-mp', m !== 'rx']]) $id(id).style.display = on ? '' : 'none';
+  for (const [id, on] of [['edv-r-brg', m === 'sim'], ['edv-r-snr', m === 'sim'], ['edv-r-mp', m === 'sim']]) $id(id).style.display = on ? '' : 'none';
   eduOffSend();
 }
 // a phase typed (or drawn) is meant to act: Phase errors on
@@ -19292,7 +19354,7 @@ function eduOffZero() { eduOffSend({phase: Array.from({length: eduOffN()}, () =>
 // the true bearings of the source and its paths (azimuths as the plots take them), [] without one
 function eduTrue() {
   const o = eduOff;
-  if (!o || !o.on || o.bearing === null || o.bearing === undefined) return [];
+  if (!o || !o.on || !o.sim || o.bearing === null || o.bearing === undefined) return [];
   return [o.bearing].concat((o.paths || []).map(p => p.bearing));
 }
 function eduSim() { return !!(eduOff && eduOff.on && eduOff.sim); }
@@ -19306,10 +19368,10 @@ function eduOffRender() {
   }
   const put = (id, v) => { const el = $id(id); if (el && document.activeElement !== el && parseFloat(el.value) !== v) el.value = String(v); };
   for (let i = 0; i < n; i++) put('edv-p' + i, o.phase_deg[i] || 0);
-  const has = o.bearing !== null && o.bearing !== undefined, mode = !has ? 'rx' : o.sim ? 'sim' : 'virt';
+  const has = !!o.sim && o.bearing !== null && o.bearing !== undefined, mode = has ? 'sim' : 'rx';
   const deg = b => Math.round(binDoaShown(b) * 10) / 10 % 360;
   if ($id('edv-mode').value !== mode) $id('edv-mode').value = mode;
-  for (const [id, on] of [['edv-r-brg', has], ['edv-r-snr', mode === 'sim'], ['edv-r-mp', has]]) $id(id).style.display = on ? '' : 'none';
+  for (const [id, on] of [['edv-r-brg', has], ['edv-r-snr', has], ['edv-r-mp', has]]) $id(id).style.display = on ? '' : 'none';
   if (has) put('edv-brg', deg(o.bearing));
   if (o.snr !== undefined) put('edv-snr', o.snr);
   if (eduOff) $id('edv-on').checked = o.errors !== false;
@@ -19330,13 +19392,11 @@ function eduOffRender() {
   const row = gs.closest('.ctrl-row');
   if (row) row.title = mode === 'sim' ? 'A simulated signal has no receiver gains' : gs.disabled ? 'Turn the noise source on with Receivers open' : '';
   const st = $id('edv-state'), bits = [];
-  if (has) bits.push((mode === 'sim' ? 'simulated signal at ' : 'virtual source at ') + deg(o.bearing) + '°');
+  if (has) bits.push('simulated signal at ' + deg(o.bearing) + '°');
   if (has && ps.length) bits.push(ps.length + (ps.length > 1 ? ' paths' : ' path'));
   if (o.errors !== false && (o.phase_deg || []).some(v => v)) bits.push('phase errors');
   if (o.errors !== false && gs.checked && mode !== 'sim') bits.push('gains corrected');
-  let t = bits.length ? 'On: ' + bits.join(', ') : 'Off: the received signal as it is';
-  const h = eduCal && eduCal.state === 'ok' && eduCal.heimdall;
-  if (mode === 'virt' && h && h.noise_source !== true) t += ' - turn the noise source on for it to work';
+  const t = bits.length ? 'On: ' + bits.join(', ') : 'Off: the received signal as it is';
   if (st.textContent !== t) st.textContent = t;
 }
 

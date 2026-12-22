@@ -81,6 +81,18 @@ bool esprit_ula(const Eigen::MatrixXcd& R, int d, double spacing_wl, std::vector
 // polynomial's leading coefficient C[0][M-1] vanishes (degenerate subspace).
 bool root_music_ula(const Eigen::MatrixXcd& R, int d, double spacing_wl, std::vector<Estimate>& out);
 
+// Root-MUSIC on any planar array, by the Fourier series of the null spectrum (Ruebsamen & Gershman
+// 2009, IEEE Trans. SP 57(2), "Fourier-domain root-MUSIC"): f(theta) = |En^H a(theta)|^2 has the
+// period 2 pi, f = sum_k F_k z^k with z = e^(j theta), and for an array of radius r its terms vanish
+// beyond k ~ 4 pi r / wavelength. The roots of that polynomial inside the unit circle nearest to it are
+// the sources, arg z the azimuth. S = MUSIC's own steering over the whole circle (M x N, bin i at
+// 360 i / N deg), so the geometry, chirality and array calibration are MUSIC's. Up to max_out roots,
+// nearest the circle first (Estimate::quality = |z|; visible = false below 0.5: no plane wave). false:
+// also for an array too large for ROOT_MAX_ORDER terms (radius over ~1.3 wavelengths).
+constexpr int ROOT_MAX_ORDER = 32;
+bool root_music_fourier(const Eigen::MatrixXcd& R, int d, const Eigen::MatrixXcd& S, int max_out,
+                        std::vector<Estimate>& out);
+
 // UCA-ESPRIT (Mathews & Zoltowski 1994, IEEE Trans. SP 42(9); Van Trees
 // 9.3.5): the phase-mode beamspace of orders -K..K (K = (M - 1) / 2: M = 5
 // gives K = 2, 5 modes), made real-valued (the centro-Hermitian structure

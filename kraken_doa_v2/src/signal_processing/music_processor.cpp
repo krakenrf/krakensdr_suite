@@ -691,7 +691,7 @@ int MUSICProcessor::getEduSmoothing() const {
 
 // Educational part F (docs/dev/educational-doa.md): ULA spatial smoothing of R (the Bartlett / Capon /
 // MEM curves and a MUSIC curve from Rs), ESPRIT and Root-MUSIC (ULA, on Rs when smoothing), UCA-ESPRIT
-// (5+ elements). Caller holds config_mutex_; S = MUSIC's azimuth steering (M x num_angles_)
+// (5+ elements), Root-MUSIC on every other planar array. Caller holds config_mutex_; S = MUSIC's azimuth steering (M x num_angles_)
 void MUSICProcessor::eduParametricLocked(int signal_dim, const Eigen::MatrixXcd& S) {
     const int M = static_cast<int>(correlation_matrix_.rows());
     if (M < 2 || current_frequency <= 0.0 || signal_dim < 1) return;
@@ -733,7 +733,7 @@ void MUSICProcessor::eduParametricLocked(int signal_dim, const Eigen::MatrixXcd&
             x.source = static_cast<uint8_t>(std::clamp(e.source, 0, 255));
             x.quality = static_cast<float>(e.quality);
             x.flags = static_cast<uint8_t>((e.visible ? 1 : 0) | (e.alias > 0 ? 8 : 0) | (max_bias_r > 0.3 ? 4 : 0));
-            if (method == 3) { x.az = shown(e.az_a); edu_.est.push_back(x); continue; }
+            if (method == 3 || current_topology != ArrayTopology::ULA) { x.az = shown(e.az_a); edu_.est.push_back(x); continue; }
             if (half != ULAOutputMode::BACKWARD) { x.az = shown(e.az_a); edu_.est.push_back(x); }
             if (half != ULAOutputMode::FORWARD && std::fabs(e.az_b - e.az_a) > 1e-6) {
                 x.az = shown(e.az_b);
@@ -751,6 +751,19 @@ void MUSICProcessor::eduParametricLocked(int signal_dim, const Eigen::MatrixXcd&
         const double r = array_radius_mm / 1000.0 / wl;
         if (edu_param::esprit_uca(correlation_matrix_, signal_dim, r, uca_angle_sign(), out)) add(3, r);
     }
+    if (current_topology != ArrayTopology::ULA &&
+        edu_param::root_music_fourier(correlation_matrix_, d, S, M + d, out)) {
+        const ULAOutputMode half = activeOutputMode();   // (a custom array's hidden half: MUSIC doesn't show it)
+        std::vector<edu_param::Estimate> keep;
+        for (const auto& e : out) {
+            const bool front = std::cos(e.az_a * M_PI / 180.0) >= 0.0;
+            if (half != ULAOutputMode::BOTH && front != (half == ULAOutputMode::FORWARD)) continue;
+            if (static_cast<int>(keep.size()) < d) keep.push_back(e);
+        }
+        for (size_t i = 0; i < keep.size(); i++) keep[i].source = static_cast<int>(i);
+        out.swap(keep);
+        add(2, 0.0);
+    }
 }
 
 void MUSICProcessor::EduOffset::activate() {
@@ -758,7 +771,7 @@ void MUSICProcessor::EduOffset::activate() {
     for (double p : phase_deg) err = err || p != 0.0;
     err = errors && (err || !gain_db.empty());
     if (!std::isfinite(bearing_deg)) simulated = false;
-    on = std::isfinite(bearing_deg) || err;
+    on = simulated || err;
 }
 
 void MUSICProcessor::setEduOffset(const EduOffset& o) {
@@ -841,9 +854,6 @@ void MUSICProcessor::applyEduOffsetLocked() {
     const EduOffset& o = edu_offset_;
     const int M = static_cast<int>(correlation_matrix_.rows());
     if (!o.on || !doa_educational.load(std::memory_order_relaxed) || M <= 0) return;
-    Eigen::MatrixXcd C;
-    if (!o.simulated && eduSourceLocked(C) && C.rows() == M)
-        correlation_matrix_ = correlation_matrix_.cwiseProduct(C).eval();
     Eigen::VectorXcd d = Eigen::VectorXcd::Ones(M);
     for (int i = 0; i < M && o.errors; i++) {
         const double ph = (i < static_cast<int>(o.phase_deg.size()) ? o.phase_deg[i] : 0.0) * M_PI / 180.0;
