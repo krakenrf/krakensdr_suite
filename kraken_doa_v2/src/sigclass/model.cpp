@@ -573,7 +573,7 @@ void apply_ln(const float* in, float* out, int n, const std::vector<float>& g, c
 }
 
 // one network's probabilities (softmax of its last layer / its temperature)
-void net_forward(const Net& nt, const float* x, std::vector<float>& probs) {
+void net_forward(const Net& nt, const float* x, std::vector<float>& probs, float* excess_energy = nullptr) {
     const int D = feature_dim();
     std::vector<float> a, b, pre;
     const Conv& cv = nt.conv;
@@ -685,30 +685,40 @@ void net_forward(const Net& nt, const float* x, std::vector<float>& probs) {
         v = float(std::exp(double(v - mx)));
         sum += v;
     }
+    if (excess_energy) {
+        const double mean_e = a.empty() ? 1.0 : sum / double(a.size());
+        const double ee = double(nt.temperature) * (double(mx) + std::log(std::max(mean_e, 1e-30)));
+        *excess_energy = finite32(float(ee)) ? float(ee) : 0.0f;
+    }
     probs.resize(a.size());
     for (size_t i = 0; i < a.size(); i++) probs[i] = float(a[i] / sum);
 }
 
 }  // namespace
 
-bool Model::predict(int view, const float* x, std::vector<float>& probs) const {
+bool Model::predict(int view, const float* x, std::vector<float>& probs, float* excess_energy) const {
     SC_PROF("model.predict");
     probs.clear();
+    if (excess_energy) *excess_energy = 0.0f;
     if (!has_view(view) || !x) return false;
     const ViewModel& vm = impl_->views[view];
     if (vm.nets.size() == 1) {
-        net_forward(vm.nets[0], x, probs);
+        net_forward(vm.nets[0], x, probs, excess_energy);
         return true;
     }
-    // an ensemble (format 4): the mean of its members' probabilities
+    // an ensemble (format 4/5): the mean of its members' probabilities (and excess energy)
     std::vector<double> acc(vm.classes.size(), 0.0);
     std::vector<float> p;
+    double ee_sum = 0.0;
     for (const Net& n : vm.nets) {
-        net_forward(n, x, p);
+        float ee = 0.0f;
+        net_forward(n, x, p, excess_energy ? &ee : nullptr);
+        ee_sum += double(ee);
         for (size_t i = 0; i < acc.size() && i < p.size(); i++) acc[i] += p[i];
     }
     probs.resize(acc.size());
     for (size_t i = 0; i < acc.size(); i++) probs[i] = float(acc[i] / double(vm.nets.size()));
+    if (excess_energy) *excess_energy = float(ee_sum / double(vm.nets.size()));
     return true;
 }
 

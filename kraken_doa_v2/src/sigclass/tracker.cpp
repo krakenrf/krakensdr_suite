@@ -101,6 +101,30 @@ bool is_hump(const Track& wide, double wide_bw, bool narrow_bursty, double narro
     return wide.bursty && !wide.fills_band && !narrow_bursty && wide_bw >= 20.0 * narrow_bw && wide_bw >= 200e3;
 }
 
+// per-snapshot quality weight for class evidence: high-SNR looks dominate faint ones
+// near the noise floor; band-filling detections keep weight 1.0 (no floor -> snr ~ 0 dB)
+double snr_weight_of(const Detection& d, const TrackerConfig& cfg) {
+    if (!cfg.snr_weight || d.fills_band) return 1.0;
+    const double lo = double(cfg.snr_min_db);
+    const double hi = std::max(double(cfg.snr_full_db), lo + 1e-3);
+    const double t = std::clamp((double(d.snr_db) - lo) / (hi - lo), 0.0, 1.0);
+    const double wmin = std::clamp(double(cfg.snr_min_w), 0.01, 1.0);
+    return wmin + (1.0 - wmin) * t;
+}
+
+double entropy_of(const std::vector<float>& p) {
+    double sum = 0.0;
+    for (float v : p) sum += std::max(0.0, double(v));
+    if (!(sum > 0.0)) return 0.0;
+    const double inv = 1.0 / sum;
+    double h = 0.0;
+    for (float v : p) {
+        const double q = std::max(0.0, double(v)) * inv;
+        if (q > 1e-12) h -= q * std::log(q);
+    }
+    return h;
+}
+
 }  // namespace
 
 const std::vector<Track>& Tracker::update(const std::vector<Scored>& results, double centre_hz, double t_s) {
@@ -216,16 +240,38 @@ const std::vector<Track>& Tracker::update(const std::vector<Scored>& results, do
         const int v = std::clamp(s.det.view, 0, NUM_VIEWS - 1);
         ev.view_hits[v]++;
         if (!s.probs.empty()) {
+            const double w = snr_weight_of(s.det, cfg_);
+            const double w_cap = a > 0.0 ? 1.0 / a : 1e9;
+            std::vector<float>& pb = ev.prob[v];
             std::vector<float>& lp = ev.logp[v];
-            const bool fresh = lp.size() != s.probs.size();
-            if (fresh) lp.assign(s.probs.size(), 0.0f);
-            // the mean of the first 1 / alpha looks, then an EWMA with weight alpha: a
-            // label rests on ~10 looks (with 0.3 the last three decided - a DMR repeater
-            // whose two busy slots read as P25 in a few snapshots flipped the label)
-            const double an = std::max(a, 1.0 / double(std::max(1, ev.view_hits[v])));
+            const bool fresh = pb.size() != s.probs.size();
+            if (fresh) {
+                pb.assign(s.probs.size(), 0.0f);
+                lp.assign(s.probs.size(), 0.0f);
+                ev.view_w[v] = 0.0;
+                ev.prob_hits[v] = 0;
+                ev.mean_ent[v] = 0.0;
+                ev.mean_energy[v] = 0.0;
+                ev.has_energy[v] = false;
+            }
+            // SNR-weighted mean over the first ~1 / alpha equivalent full-SNR looks,
+            // then an EWMA with step w * alpha (with equal weights w = 1 this reduces
+            // to the exact mean of the first 1 / alpha looks then EWMA(alpha)).
+            const double w_new = std::min(ev.view_w[v] + w, w_cap);
+            const double an = fresh ? 1.0 : (w / std::max(w_new, 1e-9));
+            ev.view_w[v] = w_new;
+            ev.prob_hits[v]++;
             for (size_t c = 0; c < s.probs.size(); c++) {
-                const float l = float(std::log(std::max(double(s.probs[c]), 1e-6)));
-                lp[c] = fresh ? l : float((1.0 - an) * lp[c] + an * l);
+                const double pc = std::max(0.0, double(s.probs[c]));
+                const float l = float(std::log(std::max(pc, 1e-6)));
+                pb[c] = fresh ? float(pc) : float((1.0 - an) * double(pb[c]) + an * pc);
+                lp[c] = fresh ? l : float((1.0 - an) * double(lp[c]) + an * double(l));
+            }
+            const double ent = entropy_of(s.probs);
+            ev.mean_ent[v] = fresh ? ent : (1.0 - an) * ev.mean_ent[v] + an * ent;
+            if (s.has_energy) {
+                ev.mean_energy[v] = !ev.has_energy[v] ? double(s.energy) : (1.0 - an) * ev.mean_energy[v] + an * double(s.energy);
+                ev.has_energy[v] = true;
             }
         }
     }
@@ -301,14 +347,33 @@ const std::vector<Track>& Tracker::update(const std::vector<Scored>& results, do
                         // stay - the evidence per view weighted by the looks, its hits
                         Evidence& K = ev_[keep_i];
                         const Evidence& G = ev_[drop];
+                        const double w_cap = a > 0.0 ? 1.0 / a : 1e9;
                         for (int v = 0; v < NUM_VIEWS; v++) {
-                            if (G.logp[v].empty()) continue;
-                            if (K.logp[v].size() != G.logp[v].size() || K.view_hits[v] <= 0) {
+                            if (G.prob[v].empty()) continue;
+                            if (K.prob[v].size() != G.prob[v].size() || K.view_w[v] <= 0.0) {
+                                K.prob[v] = G.prob[v];
                                 K.logp[v] = G.logp[v];
+                                K.mean_ent[v] = G.mean_ent[v];
+                                K.mean_energy[v] = G.mean_energy[v];
+                                K.has_energy[v] = G.has_energy[v];
+                                K.view_w[v] = G.view_w[v];
+                                K.prob_hits[v] = G.prob_hits[v];
                             } else {
-                                const double wk = K.view_hits[v], wg = G.view_hits[v];
-                                for (size_t c = 0; c < K.logp[v].size(); c++)
-                                    K.logp[v][c] = float((wk * K.logp[v][c] + wg * G.logp[v][c]) / std::max(wk + wg, 1.0));
+                                const double wk = K.view_w[v], wg = G.view_w[v];
+                                const double inv = 1.0 / std::max(wk + wg, 1e-9);
+                                for (size_t c = 0; c < K.prob[v].size(); c++) {
+                                    K.prob[v][c] = float((wk * double(K.prob[v][c]) + wg * double(G.prob[v][c])) * inv);
+                                    K.logp[v][c] = float((wk * double(K.logp[v][c]) + wg * double(G.logp[v][c])) * inv);
+                                }
+                                K.mean_ent[v] = (wk * K.mean_ent[v] + wg * G.mean_ent[v]) * inv;
+                                if (K.has_energy[v] && G.has_energy[v]) {
+                                    K.mean_energy[v] = (wk * K.mean_energy[v] + wg * G.mean_energy[v]) * inv;
+                                } else if (G.has_energy[v]) {
+                                    K.mean_energy[v] = G.mean_energy[v];
+                                    K.has_energy[v] = true;
+                                }
+                                K.view_w[v] = std::min(wk + wg, w_cap);
+                                K.prob_hits[v] += G.prob_hits[v];
                             }
                             K.view_hits[v] += G.view_hits[v];
                         }
@@ -332,24 +397,63 @@ const std::vector<Track>& Tracker::update(const std::vector<Scored>& results, do
         tr.hi_hz = ev.hi;
         tr.bw_hz = ev.hi - ev.lo;
         int bv = 0;
-        for (int v = 1; v < NUM_VIEWS; v++)
-            if (ev.view_hits[v] > ev.view_hits[bv]) bv = v;
+        for (int v = 1; v < NUM_VIEWS; v++) {
+            const bool better = cfg_.snr_weight
+                ? (ev.view_w[v] > ev.view_w[bv] + 1e-9 ||
+                   (std::fabs(ev.view_w[v] - ev.view_w[bv]) <= 1e-9 && ev.view_hits[v] > ev.view_hits[bv]))
+                : (ev.view_hits[v] > ev.view_hits[bv]);
+            if (better) bv = v;
+        }
         tr.view = bv;
+        const std::vector<float>& pb = ev.prob[bv];
         const std::vector<float>& lp = ev.logp[bv];
         tr.probs.clear();
         tr.best = -1;
         tr.best_p = 0.0f;
-        if (!lp.empty()) {
-            float mx = lp[0];
-            for (float l : lp) mx = std::max(mx, l);
-            double sum = 0.0;
-            tr.probs.resize(lp.size());
-            for (size_t c = 0; c < lp.size(); c++) {
-                tr.probs[c] = float(std::exp(double(lp[c] - mx)));
-                sum += tr.probs[c];
+        if (!pb.empty()) {
+            if (cfg_.linear_pool) {
+                double sum = 0.0;
+                tr.probs.resize(pb.size());
+                for (size_t c = 0; c < pb.size(); c++) {
+                    const double q = std::max(0.0, double(pb[c]));
+                    tr.probs[c] = float(q);
+                    sum += q;
+                }
+                const double inv = sum > 0.0 ? 1.0 / sum : 1.0 / double(pb.size());
+                for (size_t c = 0; c < tr.probs.size(); c++)
+                    tr.probs[c] = float(sum > 0.0 ? double(tr.probs[c]) * inv : inv);
+            } else {
+                float mx = lp[0];
+                for (float l : lp) mx = std::max(mx, l);
+                double sum = 0.0;
+                tr.probs.resize(lp.size());
+                for (size_t c = 0; c < lp.size(); c++) {
+                    tr.probs[c] = float(std::exp(double(lp[c] - mx)));
+                    sum += tr.probs[c];
+                }
+                for (size_t c = 0; c < lp.size(); c++) tr.probs[c] = float(tr.probs[c] / sum);
             }
-            for (size_t c = 0; c < lp.size(); c++) {
-                tr.probs[c] = float(tr.probs[c] / sum);
+            // open-set OOD confidence gate: monotonic uniform mixing damps confidence
+            // on tracks with high cross-snapshot disagreement (JS divergence) or low
+            // excess free energy without ever changing argmax
+            if (cfg_.ood_max_damp > 0.0f && tr.probs.size() > 1) {
+                double s_js = 0.0;
+                if (cfg_.ood_js_slope > 0.0f && ev.prob_hits[bv] >= 2) {
+                    const double h_arith = cfg_.linear_pool ? entropy_of(tr.probs) : entropy_of(pb);
+                    const double js = std::max(0.0, h_arith - ev.mean_ent[bv]);
+                    s_js = std::max(0.0, (js - double(cfg_.ood_js_thresh)) * double(cfg_.ood_js_slope));
+                }
+                double s_e = 0.0;
+                if (cfg_.ood_energy_slope > 0.0f && ev.has_energy[bv]) {
+                    s_e = std::max(0.0, (double(cfg_.ood_energy_min) - ev.mean_energy[bv]) * double(cfg_.ood_energy_slope));
+                }
+                const double damp = std::clamp(std::max(s_js, s_e), 0.0, double(cfg_.ood_max_damp));
+                if (damp > 0.0) {
+                    const double inv_c = 1.0 / double(tr.probs.size());
+                    for (float& p : tr.probs) p = float((1.0 - damp) * double(p) + damp * inv_c);
+                }
+            }
+            for (size_t c = 0; c < tr.probs.size(); c++) {
                 if (tr.probs[c] > tr.best_p) {
                     tr.best_p = tr.probs[c];
                     tr.best = int(c);

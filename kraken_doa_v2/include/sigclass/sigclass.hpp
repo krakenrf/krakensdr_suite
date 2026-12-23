@@ -97,6 +97,8 @@ struct Scored {
     std::vector<float> probs;   // one per class of det.view's model; empty without one
     int best = -1;              // index into probs
     float best_p = 0.0f;
+    float energy = 0.0f;        // pre-mask excess free energy T * log(mean_c exp(z_c / T))
+    bool has_energy = false;    // true when energy was computed by Model::predict()
 };
 
 struct ClassInfo {
@@ -121,7 +123,9 @@ public:
     const std::string& meta_json() const;              // the model's metadata, verbatim
     // features (feature_dim() floats) -> probabilities (classes(view)); false
     // without a model for the view. Thread-safe.
-    bool predict(int view, const float* features, std::vector<float>& probs) const;
+    // excess_energy (optional): class-count-invariant excess free energy
+    // T * log(mean_c exp(z_c / T)) before any RF mask (averaged across ensemble).
+    bool predict(int view, const float* features, std::vector<float>& probs, float* excess_energy = nullptr) const;
     // the RF plausibility mask (model format 3: per class where it can exist,
     // exclusive bands): probabilities of the classes a detection at [lo_hz,
     // hi_hz] (absolute RF) cannot be set to 0, the rest renormalised; all
@@ -220,6 +224,24 @@ struct TrackerConfig {
     // clipping splatter, a key-up click) neither takes a continuous channel inside it
     // nor counts it as its piece, whatever the hits (false: the rules before 2026-11-24)
     bool hump_guard = true;
+    // SNR-weighted class evidence: stronger looks weigh more than faint looks near
+    // the noise floor (band-filling detections keep weight 1.0 since their SNR is ~0 dB).
+    bool snr_weight = true;
+    float snr_min_db = 0.0f;     // SNR at or below which a look gets weight snr_min_w
+    float snr_full_db = 20.0f;   // SNR at or above which a look gets full weight 1.0
+    float snr_min_w = 0.25f;
+    // log-opinion (geometric) pooling (false, default) vs linear probability pooling (true):
+    // geometric pooling combines independent snapshots cleanly via Bayes rule while the
+    // JS divergence term below catches cross-snapshot disagreement on OOD signals
+    bool linear_pool = false;
+    // open-set OOD confidence gate (monotonic uniform mixing: preserves top-1 argmax
+    // while demoting low-energy or temporally disagreeing tracks below min_confidence;
+    // ood_max_damp = 0 disables the gate)
+    float ood_energy_min = 2.05f;    // excess free energy floor (below this -> damping)
+    float ood_energy_slope = 0.45f;  // damping per unit of energy deficit
+    float ood_js_thresh = 0.35f;     // Jensen-Shannon divergence (nats) across looks before damping
+    float ood_js_slope = 0.85f;      // damping per nat of excess JS divergence
+    float ood_max_damp = 0.34f;      // cap on uniform mixing weight (demotes sure -> unsure without hiding)
 };
 
 struct Track {
@@ -254,8 +276,14 @@ public:
 
 private:
     struct Evidence {
+        std::vector<float> prob[NUM_VIEWS];
         std::vector<float> logp[NUM_VIEWS];
         int view_hits[NUM_VIEWS] = {0, 0, 0, 0};
+        int prob_hits[NUM_VIEWS] = {0, 0, 0, 0};
+        double view_w[NUM_VIEWS] = {0.0, 0.0, 0.0, 0.0};
+        double mean_ent[NUM_VIEWS] = {0.0, 0.0, 0.0, 0.0};
+        double mean_energy[NUM_VIEWS] = {0.0, 0.0, 0.0, 0.0};
+        bool has_energy[NUM_VIEWS] = {false, false, false, false};
         double lo = 0.0, hi = 0.0;   // the band its detections cover (grows at once, shrinks slowly)
         double energy = 0.0;         // its latest detection's power over the floor x width (x duty when bursty)
         double det_bw = 0.0;         // ... and that detection's width

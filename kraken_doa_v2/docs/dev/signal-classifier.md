@@ -331,10 +331,17 @@ no other dependency; the same code runs in kraken_doa and in
   is dropped instead (a key-up click's splatter); similar widths overlapping
   >= 25 % = one channel (the one with fewer hits goes, the survivor takes
   the union band). `expire(t)` (no snapshot) and `Track::fills_band` added
-  for the service. Class evidence: per view the mean of the log-probabilities
-  of the first 1 / alpha looks, then an EWMA with weight alpha (phase 5:
-  alpha 0.1, was a plain EWMA 0.3), the track's view = the one most of its
-  detections had. Why: the debug playback's DMR entry (a repeater with both
+  for the service. Class evidence: per view the SNR-weighted mean of the
+  log-probabilities of the first `1 / alpha` equivalent full-SNR looks, then
+  an EWMA with step `w * alpha` (phase 5: `alpha = 0.1`, was a plain EWMA
+  `0.3`; 2026-12-23: per-look SNR weight `w` ramps linearly from `snr_min_w`
+  `0.25` at `<= 0 dB` to `1.0` at `>= 20 dB`, staying `1.0` for band-filling
+  detections), the track's view = the one with highest accumulated weight
+  (tie-broken by hit count). After softmax, an open-set OOD confidence gate
+  applies monotonic uniform mixing (`damp <= ood_max_damp = 0.34`, never
+  altering `argmax`) driven by cross-snapshot Jensen-Shannon divergence
+  (`JS > 0.35 nats`, slope `0.85`) and pre-mask excess free energy
+  (`T * log(mean_c exp(z_c / T)) < 2.05`, slope `0.45`). Why `alpha = 0.1`: the debug playback's DMR entry (a repeater with both
   timeslots busy, then two radios in direct mode, 12 s looped) ended "P25
   Phase 1 50 %" live and "DMR 97 %" offline - not a difference of the paths
   but of where the evidence ended: per snapshot the repeater part reads P25
@@ -5189,3 +5196,44 @@ Format 5, `1.79 ms` NN / `78.1 ms` total on 32-sig capture):**
 - **Checks**: `--selfcheck 10/10`, `sigclass_tool selftest` PASS, 28-entry
   playback **`28/28`** (`dvbt=0.83`), 500-cap synthetic regression `0.6712 /
   0.6608` with **`136` FL** (down from `139`).
+
+### Tracker SNR-weighting & Open-Set OOD Gate (2026-12-23)
+
+Added inference-only tracker calibration in `include/sigclass/sigclass.hpp`,
+`src/sigclass/model.cpp`, `src/sigclass/analyzer.cpp`, and
+`src/sigclass/tracker.cpp` (zero retraining, zero model format change,
+`Model::predict()` probabilities bit-exact at `3.41e-7` vs `model_io.py`):
+
+- **SNR-weighted log-opinion pooling (`TrackerConfig::snr_weight = true`)**:
+  Each look's weight ramps linearly from `snr_min_w = 0.25` (`<= 0 dB`) to
+  `1.0` (`>= 20 dB`), staying `1.0` for `fills_band` detections (which have
+  no visible noise floor and report `~0 dB`). Accumulates weighted log-probs,
+  linear probs, per-snapshot entropy, and excess energy with effective window
+  cap `1 / alpha = 10` full-SNR looks (reduces identically to the legacy
+  unweighted mean + EWMA when `w = 1`). Ablation showed SNR-weighted
+  log-opinion pooling (`linear_pool = false`) strictly outperforms linear
+  pooling on playback (`28/28` vs `27/28`), 500-cap synthetic (`0.6738` vs
+  `0.6693`), and real `shown_ok`.
+- **Open-set OOD confidence gate**: `Model::predict(..., float* excess_energy)`
+  optionally returns pre-mask class-count-invariant excess free energy
+  `E_excess = T * log((1/C) * sum_c exp(z_c / T))` (averaged over ensemble
+  members). In `Tracker::update()`, tracks with high cross-snapshot
+  disagreement (`JS = H(p_arith) - mean(H(p_t)) > 0.35 nats`, slope `0.85`,
+  for `>= 2` classified looks) or low excess free energy (`E_excess < 2.05`,
+  slope `0.45`) are damped via monotonic uniform mixing
+  `p_out = (1 - damp) * p + damp / C` (`damp <= 0.34`), preserving `argmax`
+  while demoting overconfident OOD tracks below `min_confidence`.
+- **CLI ablation flags & tests (`tools/sigclass_tool.cpp`)**: Added
+  `--snr-weight`, `--linear-pool`, `--ood-gate`, `--ood-energy`, `--ood-js`,
+  and `--ood-damp`, plus unit tests in `selftest`.
+
+**A/B benchmark on deployed `kraken_doa_v2/sigclass.model`:**
+
+| Metric | Baseline Tracker | SNR-Weighted + OOD Gate | Delta |
+|---|---:|---:|---:|
+| Open-set pass (`48` detected / `50` scored) | `32/48` (67%), `15` sure wrong | **`37/48` (77%)**, **`11` sure wrong** | **+5 (+10 pp), -4 sure wrong** |
+| Own Native (`169` scored) | `139/169` (82.2%), `134` shown, `131/8` sure | **`140/169` (82.8%)**, `134` shown, `131/8` sure | **+1 top-1, 0 sure loss** |
+| Public Confirmed (`340` scored) | `283/340` (83.2%), `177/3 (0.98)` sure | **`284/340` (83.5%)**, `174/3 (0.98)` sure | **+1 top-1, 0.98 prec** |
+| Held-out Half B (`173` scored) | `144/173` (83.2%), `85/2 (0.98)` | `144/173` (83.2%), `83/2 (0.98)` | Matched top-1 & prec |
+| 500-cap Synthetic Regression | `0.6712` top-1, `136` FL | **`0.6738` top-1**, **`134` FL** | **+4 signals, -2 FL** |
+| 28-entry Playback / `--selfcheck` / `selftest` | `28/28` / `10/10` / PASS | **`28/28`** (`dvbt=0.83`) / **`10/10`** / **PASS** | All green |

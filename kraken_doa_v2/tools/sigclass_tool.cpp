@@ -67,6 +67,8 @@ struct Opts {
     // (rule parameters for experiments; < 0 = the core's default)
     double second_view_max = -1.0, image_share = -1.0, min_channel = -1.0, core_ratio = -1.0, lobe_widths = -1.0;
     int hump_guard = -1;
+    int snr_weight = -1, linear_pool = -1, ood_gate = -1;
+    double ood_energy = -1.0, ood_js = -1.0, ood_damp = -1.0;
     int settled = 0;
     int tone_merge = -1;
     bool track = false, requant = false;
@@ -383,6 +385,12 @@ int mode_classify(const Opts& o) {
     if (o.min_channel >= 0.0) tcfg.min_channel_hz = o.min_channel;
     if (o.core_ratio >= 0.0) tcfg.core_energy_ratio = o.core_ratio;
     if (o.hump_guard >= 0) tcfg.hump_guard = o.hump_guard != 0;
+    if (o.snr_weight >= 0) tcfg.snr_weight = o.snr_weight != 0;
+    if (o.linear_pool >= 0) tcfg.linear_pool = o.linear_pool != 0;
+    if (o.ood_gate == 0) tcfg.ood_max_damp = 0.0f;
+    if (o.ood_energy >= 0.0) tcfg.ood_energy_min = float(o.ood_energy);
+    if (o.ood_js >= 0.0) tcfg.ood_js_thresh = float(o.ood_js);
+    if (o.ood_damp >= 0.0) tcfg.ood_max_damp = float(o.ood_damp);
     sigclass::Tracker tr(tcfg);
     std::string cur;
     // S1 emulated (--settled 1): the service's known_bands() on this tracker (its looks: the snapshots of the file)
@@ -753,6 +761,53 @@ int mode_selftest() {
         if (ts.size() != 1 || ts[0].id != id2 || ts[0].hits != 3) ok = false;
         check(ok, "tracker ids, drift, expiry, retune");
     }
+    // ---- tracker SNR weighting, linear pooling, and open-set OOD gate
+    {
+        auto mk = [](float snr, std::vector<float> p, float energy, bool has_e) {
+            sigclass::Scored s;
+            s.det.offset_hz = 10000.0;
+            s.det.bw_hz = 9000.0;
+            s.det.snr_db = snr;
+            s.det.view = 0;
+            s.probs = std::move(p);
+            s.energy = energy;
+            s.has_energy = has_e;
+            return s;
+        };
+        // (1) SNR weighting: one strong 25 dB look outweighs two faint 0 dB looks
+        sigclass::TrackerConfig tc1;
+        tc1.ood_max_damp = 0.0f;
+        sigclass::Tracker tr1(tc1);
+        tr1.update({mk(0.0f, {0.8f, 0.2f, 0.0f}, 4.0f, true)}, 446e6, 0.0);
+        tr1.update({mk(0.0f, {0.8f, 0.2f, 0.0f}, 4.0f, true)}, 446e6, 1.0);
+        const auto& ts1 = tr1.update({mk(25.0f, {0.1f, 0.9f, 0.0f}, 4.0f, true)}, 446e6, 2.0);
+        const bool snr_ok = ts1.size() == 1 && ts1[0].best == 1 && ts1[0].best_p > 0.6f;
+        // (2) JS disagreement damping vs agreeing snapshots (monotonic: preserves argmax)
+        sigclass::TrackerConfig tc_nodamp;
+        tc_nodamp.ood_max_damp = 0.0f;
+        sigclass::Tracker tr_agree, tr_disagree, tr_disagree_raw(tc_nodamp);
+        for (int k = 0; k < 4; k++) {
+            tr_agree.update({mk(20.0f, {0.9f, 0.04f, 0.04f, 0.02f}, 4.0f, true)}, 446e6, k * 1.0);
+            // realistic OOD jitter: alternating sharp predictions across 4 classes (JS > 0.55)
+            const std::vector<float> p = (k < 2) ? std::vector<float>{0.96f, 0.02f, 0.01f, 0.01f}
+                                                 : (k == 2 ? std::vector<float>{0.05f, 0.93f, 0.01f, 0.01f}
+                                                           : std::vector<float>{0.05f, 0.01f, 0.93f, 0.01f});
+            tr_disagree.update({mk(20.0f, p, 4.0f, true)}, 446e6, k * 1.0);
+            tr_disagree_raw.update({mk(20.0f, p, 4.0f, true)}, 446e6, k * 1.0);
+        }
+        const bool js_ok = tr_agree.tracks()[0].best == 0 && tr_agree.tracks()[0].best_p > 0.89f &&
+                           tr_disagree.tracks()[0].best == tr_disagree_raw.tracks()[0].best &&
+                           tr_disagree.tracks()[0].best_p < tr_disagree_raw.tracks()[0].best_p - 0.10f;
+        // (3) Excess free energy OOD gate damps low-energy tracks while preserving argmax
+        sigclass::Tracker tr_hi, tr_lo;
+        tr_hi.update({mk(20.0f, {0.85f, 0.10f, 0.05f}, 3.5f, true)}, 446e6, 0.0);
+        tr_lo.update({mk(20.0f, {0.85f, 0.10f, 0.05f}, 1.2f, true)}, 446e6, 0.0);
+        const bool e_ok = tr_hi.tracks()[0].best == 0 && std::fabs(tr_hi.tracks()[0].best_p - 0.85f) < 1e-4f &&
+                          tr_lo.tracks()[0].best == 0 && tr_lo.tracks()[0].best_p < 0.70f &&
+                          tr_lo.tracks()[0].best_p < tr_hi.tracks()[0].best_p - 0.15f;
+        check(snr_ok && js_ok && e_ok, "tracker SNR weighting, JS + energy OOD gate",
+              "snr=" + std::to_string(snr_ok) + " js=" + std::to_string(js_ok) + " e=" + std::to_string(e_ok));
+    }
     // ---- detector: noise only, and a carrier + an FSK-like block
     {
         std::vector<cf> x(N);
@@ -818,6 +873,12 @@ int main(int argc, char** argv) {
         else if (a == "--min-channel") o.min_channel = std::atof(val().c_str());
         else if (a == "--core-ratio") o.core_ratio = std::atof(val().c_str());
         else if (a == "--hump-guard") o.hump_guard = std::atoi(val().c_str());
+        else if (a == "--snr-weight") o.snr_weight = std::atoi(val().c_str());
+        else if (a == "--linear-pool") o.linear_pool = std::atoi(val().c_str());
+        else if (a == "--ood-gate") o.ood_gate = std::atoi(val().c_str());
+        else if (a == "--ood-energy") o.ood_energy = std::atof(val().c_str());
+        else if (a == "--ood-js") o.ood_js = std::atof(val().c_str());
+        else if (a == "--ood-damp") o.ood_damp = std::atof(val().c_str());
         else if (a == "--settled") o.settled = std::atoi(val().c_str());
         else if (a == "--track") o.track = true;
         else if (a == "--requant") o.requant = true;
