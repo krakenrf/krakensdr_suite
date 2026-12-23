@@ -41,6 +41,10 @@ WIFI_COUNTRY="${WIFI_COUNTRY:-US}"
 
 mkdir -p "$WORK" "$OUT"
 OUT="$(cd "$OUT" && pwd)"; WORK="$(cd "$WORK" && pwd)"
+# a build that was killed can leave the host's /dev mounted in the scratch
+# folder: nothing in there is deleted then
+unmounted() { ! awk -v d="$WORK/" 'index($2, d) == 1 { f = 1 } END { exit !f }' /proc/mounts; }
+unmounted || die "something is still mounted under $WORK (an earlier build was killed) - restart, or umount it"
 # root reads a clone that belongs to the user; only for the git calls here
 export GIT_CONFIG_GLOBAL="$WORK/gitconfig"
 printf '[safe]\n\tdirectory = *\n' > "$GIT_CONFIG_GLOBAL"
@@ -58,7 +62,7 @@ if [[ "$(cat "$WORK/pi-gen/.commit" 2>/dev/null)" != "$PIGEN_COMMIT" ]]; then
     echo "$PIGEN_COMMIT" > "$WORK/pi-gen/.commit"
 fi
 touch "$WORK/pi-gen/stage2/SKIP_IMAGES"        # not Raspberry Pi OS Lite itself too
-rm -rf "$WORK/stage-krakensdr" "$WORK/image" "$WORK/deploy"
+rm -rf --one-file-system "$WORK/stage-krakensdr" "$WORK/image" "$WORK/deploy"
 cp -R "$HERE/stage-krakensdr" "$WORK/"
 g bundle create "$WORK/suite.bundle" HEAD
 
@@ -92,7 +96,7 @@ q() { printf '%s=%q\n' "$1" "$2"; }
 # cloud-init's packages would bring netplan, which rewrites WiFi profiles
 touch "$WORK/pi-gen/stage2/04-cloud-init/SKIP"
 
-( cd "$WORK/pi-gen" && ./build.sh -c "$WORK/config" )
+( unset GIT_CONFIG_GLOBAL; cd "$WORK/pi-gen" && ./build.sh -c "$WORK/config" )
 
 IMG="$WORK/deploy/$NAME.img.xz"
 [[ -f "$IMG" ]] || die "pi-gen made no $NAME.img.xz"
@@ -100,5 +104,5 @@ IMG="$WORK/deploy/$NAME.img.xz"
 mv -f "$IMG" "$OUT/"
 ( cd "$OUT" && sha256sum "$NAME.img.xz" > "$NAME.img.xz.sha256" )
 [[ -z "${SUDO_UID:-}" ]] || chown "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" "$OUT/$NAME".img.xz*
-rm -rf "$WORK/image"
+if unmounted; then rm -rf --one-file-system "$WORK/image"; fi
 echo "Image: $OUT/$NAME.img.xz ($(du -h "$OUT/$NAME.img.xz" | cut -f1))"
