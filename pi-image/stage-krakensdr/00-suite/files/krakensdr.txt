@@ -2,16 +2,18 @@
 # Edit this file on any computer: it is on the SD card's "bootfs" drive.
 # One NAME=value per line. No quotes; everything after the = counts.
 
-# The WiFi network to join: a phone's mobile hotspot, or your router.
-# WIFI_SSID= (empty) joins none.
+# The WiFi networks to join: a phone's mobile hotspot, or your router.
+# With both in range the first is used. An empty name joins none.
 WIFI_SSID=KrakenAndroid
 WIFI_PASSWORD=KrakenAndroid
+WIFI_SSID_2=KrakenLink
+WIFI_PASSWORD_2=KrakenLink
 
 # Without a known WiFi network in range, the KrakenSDR makes its own.
 # Join it and open https://192.168.50.5:8080
 # HOTSPOT=off turns this off. The password needs 8 to 63 characters.
 HOTSPOT=on
-HOTSPOT_SSID=krakensdr
+HOTSPOT_SSID=KrakenSDR
 HOTSPOT_PASSWORD=krakensdr
 
 # Your country's two-letter code (WiFi channels and power differ): US, NZ, DE ...

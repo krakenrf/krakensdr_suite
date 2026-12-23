@@ -146,7 +146,7 @@ jobs:
           {
             if [ -n "$pi" ]; then
               echo "### Raspberry Pi 4 and 5"
-              echo "\`$pi\`: write it to an SD card (16 GB or more) with Raspberry Pi Imager, Use custom. It joins a phone hotspot named \`KrakenAndroid\` (password \`KrakenAndroid\`), else it makes its own WiFi network \`krakensdr\` (password \`krakensdr\`): join that and open https://192.168.50.5:8080. To use other names and passwords, edit \`krakensdr.txt\` on the card."
+              echo "\`$pi\`: write it to an SD card (16 GB or more) with Raspberry Pi Imager, Use custom. It joins a phone hotspot named \`KrakenAndroid\` (password \`KrakenAndroid\`) or \`KrakenLink\` (password \`KrakenLink\`), else it makes its own WiFi network \`KrakenSDR\` (password \`krakensdr\`): join that and open https://192.168.50.5:8080. To use other names and passwords, edit \`krakensdr.txt\` on the card."
               echo
             fi
             if [ -n "$win" ]; then

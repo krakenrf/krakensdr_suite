@@ -15,8 +15,8 @@ WiFi, at every start:
 
 | In range | The Pi |
 |---|---|
-| the network in `krakensdr.txt` (`KrakenAndroid` / `KrakenAndroid`: a phone's hotspot) or one added on the Pi | joins it |
-| none | makes its own: `krakensdr` / `krakensdr`, page at https://192.168.50.5:8080 |
+| a network in `krakensdr.txt` (a phone's hotspot named `KrakenAndroid`, password `KrakenAndroid`, or `KrakenLink`, password `KrakenLink`; the first wins) or one added on the Pi | joins it |
+| none | makes its own: `KrakenSDR`, password `krakensdr`, page at https://192.168.50.5:8080 |
 
 While its own network has no visitors, the Pi pauses it every 5 minutes for up
 to 25 s to look for a known one, so a phone hotspot switched on later is found.

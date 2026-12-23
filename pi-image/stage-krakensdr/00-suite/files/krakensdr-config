@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 #
 # krakensdr-config - applies krakensdr.txt (the SD card's boot partition) at
-# every start, before NetworkManager: the two WiFi profiles, the WiFi country,
+# every start, before NetworkManager: the WiFi profiles, the WiFi country,
 # SSH and a new password. The profiles are written to /run, so the file is the
 # only place they are set; networks added on the Pi itself (nmtui,
 # raspi-config) are kept in /etc and stay.
@@ -25,31 +25,37 @@ profile() {   # profile <file>, content on stdin
     ( umask 077; cat > "$PROFILES/$1.nmconnection" )
 }
 
+# a network to join: wifi_profile <profile> <name's key> <password's key> <uuid end> <priority>
+wifi_profile() {
+    local ssid psk
+    ssid="$(conf "$2")" psk="$(conf "$3")"
+    [[ -n "$ssid" ]] || return 0
+    if ! ssid_ok "$ssid"; then log "$2 is longer than 32 bytes - not used"; return 0; fi
+    if [[ -n "$psk" ]] && ! psk_ok "$psk"; then
+        log "$3 must have 8 to 63 plain characters - $2 not used"
+        return 0
+    fi
+    {   printf '[connection]\nid=%s\nuuid=6b72616b-656e-4000-8000-%s\ntype=wifi\n' "$1" "$4"
+        printf 'autoconnect=true\nautoconnect-priority=%s\nautoconnect-retries=0\n\n' "$5"
+        printf '[wifi]\nmode=infrastructure\nssid=%s\n\n' "$(ssid_bytes "$ssid")"
+        [[ -z "$psk" ]] || printf '[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n' "$(key_string "$psk")"
+        printf '[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n'
+    } | profile "$1"
+}
+
 write_profiles() {
     local ssid psk
     mkdir -p "$PROFILES"
-    rm -f "$PROFILES/krakensdr-wifi.nmconnection" "$PROFILES/krakensdr-hotspot.nmconnection"
+    rm -f "$PROFILES"/krakensdr-{wifi,wifi-2,hotspot}.nmconnection
 
-    ssid="$(conf WIFI_SSID)" psk="$(conf WIFI_PASSWORD)"
-    if [[ -n "$ssid" ]]; then
-        if ! ssid_ok "$ssid"; then
-            log "WIFI_SSID is longer than 32 bytes - not used"
-        elif [[ -n "$psk" ]] && ! psk_ok "$psk"; then
-            log "WIFI_PASSWORD must have 8 to 63 plain characters - WIFI_SSID not used"
-        else
-            {   printf '[connection]\nid=krakensdr-wifi\nuuid=6b72616b-656e-4000-8000-000000000001\ntype=wifi\n'
-                printf 'autoconnect=true\nautoconnect-priority=10\nautoconnect-retries=0\n\n'
-                printf '[wifi]\nmode=infrastructure\nssid=%s\n\n' "$(ssid_bytes "$ssid")"
-                [[ -z "$psk" ]] || printf '[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n' "$(key_string "$psk")"
-                printf '[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n'
-            } | profile krakensdr-wifi
-        fi
-    fi
+    # the first is preferred when both are in range
+    wifi_profile krakensdr-wifi WIFI_SSID WIFI_PASSWORD 000000000001 10
+    wifi_profile krakensdr-wifi-2 WIFI_SSID_2 WIFI_PASSWORD_2 000000000003 9
 
     [[ "$(conf HOTSPOT)" == off ]] && return
     ssid="$(conf HOTSPOT_SSID)" psk="$(conf HOTSPOT_PASSWORD)"
     # a mistake here must not lock anyone out: the defaults then
-    if ! ssid_ok "$ssid"; then log "HOTSPOT_SSID not usable - using krakensdr"; ssid=krakensdr; fi
+    if ! ssid_ok "$ssid"; then log "HOTSPOT_SSID not usable - using KrakenSDR"; ssid=KrakenSDR; fi
     if ! psk_ok "$psk"; then log "HOTSPOT_PASSWORD must have 8 to 63 plain characters - using krakensdr"; psk=krakensdr; fi
     # started by krakensdr-wifi only (autoconnect=false). 2.4 GHz channel 6:
     # allowed everywhere. pmf=1 (off): the Pi's WiFi chip and some phones don't
