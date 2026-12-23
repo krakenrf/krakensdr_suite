@@ -5034,7 +5034,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <canvas class="edu-al" id="edu-al"></canvas>
               <div class="edu-cap" id="edu-xc-cap" title="Each channel correlated with CH0 against the lag in samples; the peak's lag is the channel's sample offset"><b>Cross-correlation with CH0</b></div>
               <div class="edu-lagg" id="edu-lagg"></div>
-              <div class="edu-cap" id="edu-ph-cap" title="Arrow: the phase now; shorter = less coherent. Ring: the phase expected from MUSIC's bearing"><b>Phase vs CH0</b> · ○ expected</div>
+              <div class="edu-cap" id="edu-ph-cap" title="Arrow: the phase now; shorter = less coherent. Ring and end mark: the phase a signal from MUSIC's bearing would give (a gap: calibration error, multipath); not shown for the noise source"><b>Phase vs CH0</b></div>
               <div class="edu-phr"><canvas class="edu-pz" id="edu-pz-rx" title="Each channel's phase now"></canvas><canvas class="edu-phh" id="edu-phh-rx" title="Each channel's phase, last 30 s"></canvas></div>
               <div class="edu-chl" id="edu-chl-rx"></div>
               <div class="edu-cap" id="edu-st-cap" title="Each channel's I (bars) and Q (line) bytes, with a Gaussian of the same mean and spread"><b>Histograms</b></div>
@@ -18608,6 +18608,12 @@ function eduRxVfo() {
 // key: the canvases' id suffix; hid: whose history (eduPh)
 function eduDrawPhases(id, e, hid = id) {
   const has = e.phase && e.phase.length === e.M;
+  // the phases MUSIC's bearing would give: only where there is one - the noise source has no direction
+  // (all channels in phase fits none, the peak jumps about), nor has noise (the channels incoherent)
+  let coh = 0;
+  for (let i = 1; has && i < e.M; i++) coh += isFinite(e.coh[i]) ? e.coh[i] / (e.M - 1) : 0;
+  const exp = has && !e.noise && coh >= 0.2;
+  if (id === 'rx') eduCap($id('edu-ph-cap'), 'Phase vs CH0' + (eduSim() ? ' · simulated signal' : e.noise ? ' · noise source' : '') + (exp ? ' · ○ expected from the bearing' : ''));
   const pz = $id(`edu-pz-${id}`), Z = pz && eduCanvas(pz);
   if (Z) {
     const {ctx, w, h} = Z, cx = w / 2, cy = h / 2, R = Math.min(w / 2 - 30, h / 2 - 16);
@@ -18622,7 +18628,7 @@ function eduDrawPhases(id, e, hid = id) {
     if (has) {
       const at = (deg, f) => { const a = deg * Math.PI / 180; return [cx + R * f * Math.cos(a), cy - R * f * Math.sin(a)]; };
       for (let i = 0; i < e.M; i++) {
-        if (!isFinite(e.exp[i])) continue;
+        if (!exp || !isFinite(e.exp[i])) continue;
         const [x, y] = at(e.exp[i], 1);
         ctx.strokeStyle = eduChCol(i); ctx.lineWidth = 1.5;
         ctx.beginPath(); ctx.arc(x, y, 4, 0, 2 * Math.PI); ctx.stroke();
@@ -18662,7 +18668,7 @@ function eduDrawPhases(id, e, hid = id) {
         ctx.fillRect(x - 1, yOf(s.ph[i]) - 1, 2.5, 2.5);
       }
       ctx.globalAlpha = 1;
-      if (has && isFinite(e.exp[i])) {
+      if (exp && isFinite(e.exp[i])) {
         const y = yOf(e.exp[i]);
         ctx.strokeStyle = eduChCol(i); ctx.lineWidth = 2;
         ctx.beginPath(); ctx.moveTo(L + pw + 1, y); ctx.lineTo(L + pw + Rm, y); ctx.stroke();
@@ -19375,8 +19381,6 @@ function eduOffRender() {
   if (has) put('edv-brg', deg(o.bearing));
   if (o.snr !== undefined) put('edv-snr', o.snr);
   if (eduOff) $id('edv-on').checked = o.errors !== false;
-  const pc = $id('edu-ph-cap'), pt = 'Phase vs CH0 · ○ expected' + (eduSim() ? ' · simulated signal' : '');
-  eduCap(pc, pt);
   const mp = $id('edv-mp'), ps = o.paths || [];
   if (mp.querySelectorAll('button').length !== ps.length) {
     const f = (k, i, lo, hi, t) => `<input type="number" id="edv-m${k}${i}" min="${lo}" max="${hi}" step="1" title="${t}" onchange="eduOffSend()">`;

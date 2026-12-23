@@ -436,6 +436,11 @@ worker - conventions, lag sign, significance in its header;
   phase and gain estimated from the samples without applying anything -
   heimdall's Measure (check_calibration) only reports a drift verdict, and
   its stored measurement is phase-only
+- **The expected phases** (the rings, the marks at the history's right end)
+  only where MUSIC's bearing means something (2026-12-23): hidden on
+  noise-source frames - calibrated, every channel is at 0 deg, which fits no
+  bearing of a UCA, so the peak and with it the marks jumped about - and
+  when the channels' mean coherence is under 0.2 (no signal; ~-6 dB SNR)
 - **The lag graphs' zoom** (2026-12-22, was a fixed +-32 around the peak at
   10 / s; heimdall's page runs at 20 / s): the window eases to lag 0 .. peak
   (out 0.12 s, in 0.3 s), and between two data frames the trace glides from
