@@ -2404,6 +2404,7 @@ canvas.edu-lg {display:block;width:100%;height:140px}
 .edu-tab tr.off td {color:var(--t6)}
 .edu-cap {font-size:13px;line-height:20px;color:var(--t3);margin:12px 0 5px;padding:3px 8px;text-align:center;background:var(--l1);border-radius:4px}
 .edu-cap b {font-size:16px;font-weight:600;color:var(--t0)}
+.edu-cap .tip b {font-size:inherit}
 .edu-rx-b > .edu-cap:first-child {margin-top:5px}
 .doa-display .ti {background:var(--l2);padding:4px 8px;border-radius:3px;margin:5px 0;text-align:center;font-size:12px;color:var(--ac-t)}
 
@@ -5034,7 +5035,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <canvas class="edu-al" id="edu-al"></canvas>
               <div class="edu-cap" id="edu-xc-cap" title="Each channel correlated with CH0 against the lag in samples; the peak's lag is the channel's sample offset"><b>Cross-correlation with CH0</b></div>
               <div class="edu-lagg" id="edu-lagg"></div>
-              <div class="edu-cap" id="edu-ph-cap" title="Arrow: the phase now; shorter = less coherent. Ring and end mark: the phase a signal from MUSIC's bearing would give (a gap: calibration error, multipath); not shown for the noise source"><b>Phase vs CH0</b></div>
+              <div class="edu-cap"><span id="edu-ph-cap"><b>Phase vs CH0</b></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Line and dot</b>: the channel's phase now; longer = more coherent with CH0. <b>Grey circles</b>: 50% and 100% coherence. <b>Small ring</b> and right-end mark: the phase expected from MUSIC's bearing; a gap means a calibration error or multipath.</span></span></div>
               <div class="edu-phr"><canvas class="edu-pz" id="edu-pz-rx" title="Each channel's phase now"></canvas><canvas class="edu-phh" id="edu-phh-rx" title="Each channel's phase, last 30 s"></canvas></div>
               <div class="edu-chl" id="edu-chl-rx"></div>
               <div class="edu-cap" id="edu-st-cap" title="Each channel's I (bars) and Q (line) bytes, with a Gaussian of the same mean and spread"><b>Histograms</b></div>
