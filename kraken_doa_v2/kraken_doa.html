@@ -5166,6 +5166,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <div class="bh-tr" id="bh-tr" role="toolbar" aria-label="Clock">
               <button class="btn sm" type="button" id="bh-prevh" onclick="bhNavGo(-1)" aria-label="Previous heard" title="Previous transmission heard (Shift + Left)" hidden><svg class="ic" aria-hidden="true"><use href="#i-heard-l"/></svg></button>
               <button class="btn sm" type="button" id="bh-play" onclick="bhPlayToggle()" aria-label="Play" title="Play from the playhead (Space)"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg></button>
+              <button class="btn sm" type="button" id="bh-toend" onclick="lrToEnd()" aria-label="To the end" title="To the end of the file (End)" hidden><svg class="ic" aria-hidden="true"><use href="#i-last"/></svg></button>
               <button class="btn sm" type="button" id="bh-nexth" onclick="bhNavGo(1)" aria-label="Next heard" title="Next transmission heard (Shift + Right)" hidden><svg class="ic" aria-hidden="true"><use href="#i-heard-r"/></svg></button>
               <select id="bh-speed" onchange="bhSpeedSet(this.value)" aria-label="Speed" title="Play speed; recorded audio plays at 1x only"><option value="1">1x</option><option value="2">2x</option><option value="4">4x</option><option value="8">8x</option></select>
               <!-- the recorded audio with the clock (a receiver with brg_hist.audio - 🔊 BEARING AUDIO, baClkRender): Audio, Skip silence, Mark (select by ear) -->
@@ -47688,6 +47689,7 @@ function bhTrRender() {
   if (tr.hidden !== !show) { tr.hidden = !show; bhSizeDirty(); }
   if (!show) return;
   tr.classList.toggle('file', file);
+  if ($id('bh-toend').hidden === file) $id('bh-toend').hidden = !file;   // (>|: a file's - lrToEnd)
   bhTrFitSoon();
   bhSpeedOpts(file);
   if (typeof baClkRender === 'function') baClkRender();   // (a file: the recording's audio controls hidden)

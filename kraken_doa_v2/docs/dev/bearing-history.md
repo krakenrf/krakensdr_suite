@@ -6197,7 +6197,8 @@ on the window or the map, or opened by the map's Layers -> Replay (with nothing 
 VFO of the log): the graph shows the selected one's row, the signal select in the file's line picks another (the
 receiver's lanes and the lane menu are not shown - they are the recording's). The file's line is the replay strip over
 the timeline (`.lr-strip.inl`, `order:-1`): "File: <name>", the signal, fit, Close, More (the map's layers); its own
-transport, speed, time, "to the end" and timeline give way to the window's transport (`bhTrRender` -> `bhTrFile`):
+transport, speed, time, "to the end" and timeline give way to the window's transport (`bhTrRender` -> `bhTrFile`); its own >| right after play,
+`#bh-toend` -> `lrToEnd`, shown for a file only, 2026-12-23):
 Play / Pause play the file (`lrPlay`), the speed is the file's (`bhSpeedSet` -> `lrSet('speed')`), the time is the
 file's ("File · 14:02:11"), and LIVE reads **Back to live**: it closes the file (`bhGoLive` -> `lrClose`, the lists
 closed) and the recording's clock goes LIVE. The bearing audio of a file stays in its line (`baStripHtml`'s buttons are
