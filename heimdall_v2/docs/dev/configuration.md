@@ -17,7 +17,8 @@ All runtime configuration is in `config.h` at the project root:
   KrakenSDR auto-detects 5 and a KerberosSDR 4). Change
   at runtime via the web UI "Array Elements" selector / `NUM_ELEMENTS:<n>` WS
   command / `set_num_elements` control command (devices reopen + full recal;
-  see `src/sdr/pipeline_control.cpp`). Unopened dongles stay free on USB for
+  see `src/sdr/pipeline_control.cpp`; refused with "heimdall is still starting"
+  until the first pipeline start is through). Unopened dongles stay free on USB for
   other programs
 - `REF_CHANNEL`: Reference channel index (default 0)
 - `CENTER_FREQ`: RF center frequency in Hz (default 100 MHz)

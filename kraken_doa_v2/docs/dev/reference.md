@@ -93,11 +93,11 @@ the three loop shapes timed)
 
 ### 4. FM Demodulation
 
-**Hardware atan2f:** Uses ARM NEON internally, faster than any approximation
-```cpp
-float phase = std::atan2(q, i);  // float overload; hardware accelerated on ARM
-```
-Use the `std::` overloads, not the C names: libstdc++ before GCC 14 (Debian
+**Discriminator:** `fm::discriminate` (`include/signal_processing/fm_discriminator.hpp`),
+a polynomial atan2 in a plain loop the compiler vectorizes, within 3e-7 rad
+of `std::atan2` (a libm call per sample: ARM has no atan2 instruction). No
+AGC in front of it: a positive gain doesn't change an angle.
+Elsewhere use the `std::` overloads, not the C names: libstdc++ before GCC 14 (Debian
 12's GCC 12) has no `std::log10f` / `std::atan2f` / `std::sqrtf` ... (C89
 functions' `f` forms) - only the C99 ones (`std::log2f`, `std::lrintf`,
 `std::fmaf`).
@@ -105,7 +105,7 @@ functions' `f` forms) - only the C99 ones (`std::log2f`, `std::lrintf`,
 **Liquid-DSP Resampling:** Multi-stage decimation for 48kHz audio output
 
 **AM loops are set in seconds** (`recreateFilters`, re-run on every rate or
-mode change): RF AGC tau 50 ms, envelope AGC tau 0.5 s, DC blocker 30 Hz.
+mode change): RF AGC tau 50 ms (AM only), envelope AGC tau 0.5 s, DC blocker 30 Hz.
 Fixed per-sample constants put their corners at kHz at wide VFOs and stripped
 the AM audio's lows.
 
@@ -116,6 +116,38 @@ no decoder): nothing is decimated - until 2026-10-22 that empty list took
 the several-VFO branch of the pass (`reserve(size - 1)`: length_error) and
 kraken_doa terminated (found while profiling; the build from before
 arbitrary widths did the same).
+
+**DIGITAL VFOs** aren't FM-demodulated for audio: `clock_samples()` only counts
+how many audio samples a block is worth; the audio is the decoded voice.
+
+### Sample blocks and the covariance (2026-12-24)
+
+- `include/utils/sample_pool.hpp`: a packet's 128 KB per-antenna blocks are
+  recycled, last returned first (still in cache). Allocated afresh, each was
+  zero-filled on cold memory. `get(n)` holds OLD samples: overwrite all n.
+- The spectrum's FFT owns the packet's block (moved, not copied; a copy only
+  while the bearing spectrum is on). The 16 MB persistent buffer is gone.
+- `include/signal_processing/covariance.hpp`: lower triangle from one float
+  stream per antenna, summed over 256 samples in float, then in double.
+  MUSIC reads its snapshots in place from a ring per channel.
+
+Measured, before -> after:
+
+| Case | Before | After |
+|---|---|---|
+| Pi 4 + KrakenSDR, 2.4 MHz VFO, CPU (100 % = one core) | 187-190 % | 87-88 % |
+| - its busiest thread | 86 % | 24 % |
+| - its memory | 148 MB | 35-44 MB |
+| - heimdall beside it (same binary) | 106 % | 66 % |
+| Pi 4 + KrakenSDR, narrow FM VFO, CPU | 49 % | 43 % |
+| Pi 5, fake heimdall, 2.4 MHz VFO, Mcycles/s | 1860 | 1313 |
+| - wide VFO in DIGITAL | 1640 | 970 |
+| - narrow FM / wideband FM / three VFOs | 690 / 844 / 1145 | 602 / 711 / 955 |
+
+heimdall gains because both apps share the Pi 4's memory bandwidth. Output:
+FM within -120 dB of the old one, AM / SSB / CW bit-identical, MUSIC within
+5.2e-7 (6420 frames, 48 setups). Left: ~28 % of a wide VFO's cycles are
+copies (packet -> decimator result -> MUSIC ring).
 
 ### 5. MUSIC Algorithm
 
@@ -316,9 +348,7 @@ sudo perf top
 ## Key Files Reference
 
 **Entry Point:**
-- `src/main.cpp:75` - main() function, thread initialization
-- `src/main.cpp:70` - initialize_persistent_buffer()
-- `src/main.cpp:78` - mallopt() for multi-threaded malloc performance
+- `src/main.cpp` - main(): mallopt() for multi-threaded malloc performance, thread initialization
 
 **Configuration:**
 - `include/config.hpp` - All compile-time constants
@@ -494,8 +524,7 @@ make deps  # Ubuntu/Debian
    - 6-7x thread oversubscription is intentional (I/O bound)
 
 4. **Hardware math functions on ARM**
-   - `atan2f` uses NEON internally
-   - Faster than approximations
+   - `std::atan2` is a libm call, not an instruction: per sample use `fm::atan2_fast`
    - `sincos()` faster than separate `sin()`/`cos()`
 
 5. **Power-of-2 buffer sizes**

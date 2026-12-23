@@ -72,7 +72,9 @@ WebSocket Server (port 8080, HTTPS)
 ### Threading Model
 
 **Worker Threads:**
-- `data_receiver_thread`: TCP client → IQ conversion → raw buffer
+- `data_receiver_thread`: TCP client → IQ conversion → raw buffer. Connects only once
+  the web server's loop runs: a first start makes the HTTPS key (~2 s on a Pi 4), and
+  connected but not reading it cost heimdall 264-423 dropped packets
 - `decimation_processor_thread`: Decimation processing for all channels
 - `fft_processor_thread_per_channel` × 8: One FFT worker per channel (true parallelism)
 - `fm_processor_thread`: FM demodulation and audio streaming
@@ -110,7 +112,7 @@ directly.
 
 **Signal Processing** (`src/signal_processing/`):
 - `fft_processor.cpp`: Spectrum calculation (pffft via plugins/sdk/kraken_fft.hpp)
-- `fm_demodulator.cpp`: Phase-based FM demod with hardware atan2f
+- `fm_demodulator.cpp`: Phase-based FM demod (`fm_discriminator.hpp`), AM, SSB / CW
 - `music_processor.cpp`: Eigenvalue-based direction finding
 - `shared_decimator.cpp`: Thread-local decimators with coefficient caching
 
