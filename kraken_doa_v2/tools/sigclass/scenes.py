@@ -90,7 +90,7 @@ from bank import default_work, load_classes  # noqa: E402
 FS = 2400000.0
 MARGIN_S = 0.025      # each side: the segments' circular-FFT edges fall in it (cut off)
 # constant-envelope FM / FSK classes whose deviation a transmitter holds only to ~+-10 %
-DEV_TOL = {'dmr', 'p25p1', 'nxdn', 'ysf', 'dstar', 'pocsag', 'flex', 'mpt1327', 'aprs', 'v23', 'radiosonde', 'nfm_voice'}
+DEV_TOL = {'dmr', 'p25p1', 'nxdn', 'ysf', 'dstar', 'm17', 'pocsag', 'flex', 'mpt1327', 'aprs', 'v23', 'radiosonde', 'nfm_voice'}
 
 # ------------------------------------------------------------------ the bank
 
