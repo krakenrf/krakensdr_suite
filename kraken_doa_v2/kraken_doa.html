@@ -1620,6 +1620,14 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .map-past .mp-w {color:var(--t2)}
 .map-past .mp-r.hm .mp-w {color:var(--t3)}
 .map-past .mp-r.ph {background:var(--s3);border-color:var(--l4);color:var(--t1)}
+/* the heat map being worked out (bhHmBar): along its line's foot; .ind: how far not known yet */
+.map-past .mp-r.ph, .map-past .mp-r.hm {position:relative;padding-bottom:5px}
+.mp-bar {position:absolute;left:0;right:0;bottom:0;height:4px;background:var(--l3);overflow:hidden;border-radius:0 0 3px 3px}
+.mp-bar[hidden] {display:none}
+.mp-bar i {display:block;height:100%;width:0;background:var(--ac-l);transition:width .12s linear}
+.mp-bar.ind i {width:30%;transition:none;animation:mp-bar 1.1s ease-in-out infinite alternate}
+@keyframes mp-bar {from {margin-left:0} to {margin-left:70%}}
+@media (prefers-reduced-motion:reduce) {.mp-bar.ind i {animation:none;width:100%;opacity:.5}}
 .map-past .mp-r.ph .mp-w {color:var(--t3)}
 .map-past button, .doa-past button {flex:none;height:22px;font-size:11px;padding:0 7px;border-radius:3px;cursor:pointer;background:var(--ac);border:1px solid var(--ac-h);color:#fff;font-weight:bold}
 .map-past button.x {background:var(--s4);border-color:var(--l4);color:var(--t1);font-weight:normal}
@@ -37891,10 +37899,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       // and beside any that turn out to be, until none is left. Those cells' sums are add()'s to the last bit; the
       // others hold none (RDF_L_NONE; their marginal: the sample's, under the span) until a record comes or goes
       // (whole). A generator: the caller gives way between its steps
-      *many(recs) {
+      // (on(f): how far, 0 - 1: the samples 0.4, each round of tiles half of what is left)
+      *many(recs, on) {
         const n = this.n, K = this.K, Z = RDF_MANY_Z, B = RDF_MANY_B, m = n / Z, T = n / B, V = B / Z, cells = n * n, N = recs.length;
         if (this.fp || !(RDF_OFF_STEP > 0) || !Number.isInteger(m) || !Number.isInteger(T) || N < 2) {
-          for (let q = 0; q < N; q++) { this.add(recs[q]); if (q % 16 === 15) yield; }
+          for (let q = 0; q < N; q++) { this.add(recs[q]); if (q % 16 === 15) { if (on) on(q / N); yield; } }
           return;
         }
         const near2 = Math.max(rdfOpt.near_m, 1.5 * this.cell) ** 2, H = new Float64Array(3 * N);
@@ -37903,14 +37912,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           H[3 * q] = er; H[3 * q + 1] = nr; H[3 * q + 2] = (rdfBrg(r.lat, r.lon, la2, lo2) - rdfOpt.offsets[K - 1]) / RBD;
         });
         // the records' sums at the listed cells: [L (K x w), marginal]
+        let f0 = 0, f1 = 0.4;
         const at = function*(g, C) {
           const w = C.length, E = new Float32Array(w), F = new Float32Array(w), L = new Int32Array(K * w), M = new Float32Array(w);
           for (let u = 0; u < w; u++) { E[u] = g.e[C[u]]; F[u] = g.nn[C[u]]; }
           for (let q = 0; q < N; q++) {
             rdfRowTab(rdfEll(recs[q]));
             for (let u = 0; u < w; u += 256) rdfRowAdd(E, F, L, u, Math.min(256, w - u), w, K, H[3 * q], H[3 * q + 1], near2, H[3 * q + 2], 1);
-            if (q % 16 === 15) yield;
+            if (q % 16 === 15) { if (on) on(f0 + (f1 - f0) * q / N); yield; }
           }
+          f0 = f1; f1 = (1 + f1) / 2;
           for (let u = 0; u < w; u += 256) g.margRow(L, u, Math.min(256, w - u), w, M);
           return [L, M];
         };
@@ -38577,24 +38588,25 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           if (e) { const c = this.recs; this.coarse = g; this.pull = [e.lat, e.lon]; this.recs = []; this.followCoarse(l, 0, false); this.recs = c; this.pull = null; }
           return e ? this.coarse : g;
         };
-        const put = function*(S, g) { S.coarse = g; yield* g.many(S.recs); return g.estimate(!S.partial); };
-        let e = yield* put(this, at(null));
+        this.prog = 0;   // (0 - 1: a rough share of the work, for the page's bar)
+        const put = function*(S, g, a, b) { S.coarse = g; yield* g.many(S.recs, f => { S.prog = a + (b - a) * f; }); return g.estimate(!S.partial); };
+        let e = yield* put(this, at(null), 0, 0.5);
         if (!sure(e)) {
           // (none within the window: the way there says whether one is kept past it - a quarter of the cells, a part of
           // the records, each with its estimate)
           const sc = new RdfSolver(this.halfKm, this.n / 4, {noFine: true}), st = Math.max(1, rs.length / 160);
-          for (let q = 0; Math.floor(q * st) < rs.length; q++) { sc.add(rs[Math.floor(q * st)]); if (q % 8 === 7) yield; }
+          for (let q = 0; Math.floor(q * st) < rs.length; q++) { sc.add(rs[Math.floor(q * st)]); if (q % 8 === 7) { this.prog = 0.5 + 0.15 * q * st / rs.length; yield; } }
           if (sc.pull) e = {lat: sc.pull[0], lon: sc.pull[1], valid: true, mass: 1, edge: false};
         }
         if (sure(e)) {
           const g0 = this.coarse, g = at(e);
-          if (g.cx !== g0.cx || g.cy !== g0.cy) e = yield* put(this, g); else this.coarse = g0;
+          if (g.cx !== g0.cx || g.cy !== g0.cy) e = yield* put(this, g, 0.65, 0.8); else this.coarse = g0;
         }
         const c = this.coarse.estimate(!this.partial);
         this.fine = null;
         if (!this.noFine && sure(c) && c.records >= 5 && c.r95 < half / 3) {
           const f = this.fineGrid(c, Math.max(RDF_FINE_MIN_M, Math.min(half / 3, 4 * c.r95)));
-          yield* f.many(this.recs);
+          yield* f.many(this.recs, x => { this.prog = 0.8 + 0.2 * x; });
           this.fine = f;
         }
         this.refresh();
@@ -39882,6 +39894,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         snaps.push(Object.assign(sn, {at, r0: solver.recs.length ? solver.recs[0].t : 0}));
         fK = k; fSec = -Infinity;
       };
+      // (how far: of the rows up to the last image asked for - many: the solver's own share; never back)
+      let pct = 0, kEnd = idx.length;
+      if (fx && +m.fxEnd > 0) { let lo = 0; while (lo < kEnd) { const md = (lo + kEnd) >> 1; if (o.t[idx[md]] < +m.fxEnd) lo = md + 1; else kEnd = md; } }
       const step = () => {
         if (job !== my) return;
         const t0 = performance.now(), plc = [];
@@ -39967,7 +39982,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         if (fill && done) { k++; fK = -Infinity; fillAt(Infinity); k--; }
         const tr = [];
         for (const s of snaps) for (const g of [s.coarse, s.fine]) if (g) tr.push(g.data.buffer);
-        postMessage({op: 'heat', job: my, pct: Math.round(100 * k / idx.length), done, snaps, ests, why, recs, places: plc, fxT: fx ? fxT : undefined,
+        postMessage({op: 'heat', job: my, pct: pct = done ? 100 : Math.max(pct, Math.min(99, Math.round(100 * (pre ? solver.prog || 0 : k / Math.max(1, kEnd))))), done, snaps, ests, why, recs, places: plc, fxT: fx ? fxT : undefined,
                      evs: fill ? evs : undefined, upto: fill ? (done ? Infinity : Math.floor(o.t[idx[k]] / 1000) - 1) : undefined}, tr);
         if (!done) setTimeout(step, 0);
       };
@@ -40463,6 +40478,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const flat = [];
     for (const x of S) flat.push(x.t0, x.t1);
     lrWorkerGet().postMessage({op: 'heat', job: lr.heat.job, sig: lr.sel, rangeKm: lrUi.range, sel: flat, last: lrRng()});
+    bhHmBar();
   }
   function lrOnHeat(m) {
     const H = lr.heat;
@@ -52046,17 +52062,18 @@ function bhMapBadge() {
   // (the heat map up to the playhead - PAST only: what it is of, to when; Remove)
   const ph = bhPhLine();
   if (ph) R.push({k: 'q', t: ph, h: t2 => `<div class="mp-r ph" title="The heat map up to the playhead">${icon('map')}<span class="mp-t">${t2}</span>` +
-                                            `<button type="button" class="x" onclick="bhPhRemove()" title="Hide this heat map">Remove</button></div>`});
+                                            `<button type="button" class="x" onclick="bhPhRemove()" title="Hide this heat map">Remove</button>${BH_HM_BAR}</div>`});
   // (a range's heat map on the map - in LIVE or PAST: what it is of, Remove; blue like its band on the timeline - the
   // playhead's bearing is amber)
   if (lrReady && lrOpen && lrRng()) {
     R.push({k: 'h', t: escapeHtml(lr.src.label ? 'Heat map · ' + lr.src.label : lr.name),
             h: t2 => `<div class="mp-r hm" title="${lr.src.idh ? 'The picked ID\'s heat map, in blue; the amber dashed line is the playhead' : 'Heat map of the selected range, in blue; the playhead\'s bearing is the amber dashed line'}">` +
                `${icon('map')}<span class="mp-t">${t2}</span>` +
-               `<button type="button" class="x" onclick="lrClose()" title="Remove the heat map (the ranges stay)">Remove</button></div>`});
-  }
+               `<button type="button" class="x" onclick="lrClose()" title="Remove the heat map (the ranges stay)">Remove</button>${BH_HM_BAR}</div>`});
+  } else if (bhHm.row) R.push({k: 'l', t: `${escapeHtml('Heat map · ' + bhHm.row)} · <span class="mp-w">loading…</span>`,   // (a range's first: nothing of it yet)
+    h: t2 => `<div class="mp-r hm" title="The selected range's heat map is on its way">${icon('map')}<span class="mp-t">${t2}</span>${BH_HM_BAR}</div>`});
   const h = R.map(r => r.k + '\u0001' + r.t).join('\u0002');
-  if (bhMapSt.html === h) return;
+  if (bhMapSt.html === h) { bhHmBar(); return; }
   bhMapSt.html = h;
   // (the same rows: their words only - a button is never replaced under the pointer, a press on LIVE while the
   // clock plays is never lost between its down and its up)
@@ -52069,6 +52086,51 @@ function bhMapBadge() {
   }
   el.hidden = !R.length;
   mapOffPlace();
+  bhHmBar();
+}
+// The loading bar on the heat map's line (the user, 2026-12-23): a heat map asked for - a click back, a filter, an ID, a
+// range, loaded data's playhead - that is not on the map yet: fetched (.ind), then worked out (its job's share). From
+// BH_HM_AFTER ms on (a quick one shows none). Not for what is worked out ahead of a playing playhead, nor LIVE's asking
+// again every BH_PH_LIVE_MS: the map shown is the one asked for
+const BH_HM_AFTER = 200, BH_HM_BAR = '<span class="mp-bar" role="progressbar" aria-label="Heat map progress" aria-valuemin="0" aria-valuemax="100" hidden><i></i></span>';
+let bhHm = {at: 0, tm: null, key: '', p: -1, row: ''};
+// what is on its way: {key: the job, p: 0 - 1 (-1: not known), row: a first range's words}, or null
+function bhHmBusy() {
+  if (!bhReady || !bhMapSeen()) return null;
+  // (a range's: fetched and read, then worked out)
+  const F = bhRpFetch && bhRpFetch.rng ? bhRpFetch.rng : lrLoadMsg && lrLoadMsg.busy && lrLoadSrc && lrLoadSrc.kind === 'hist' ? lrLoadSrc.rng : null;
+  if (F) return {key: 'f' + lrLoadSeq, p: -1, row: F.label || 'selected range'};
+  if (lrRng() && lrReady && lrOpen && lr.heat && !lr.heat.done) return {key: 'r' + lr.heat.job, p: lr.heat.pct / 100, row: ''};
+  if (!bhPhOn() || bhPh.off) return null;
+  // (loaded data: the images along its timeline, not at the playhead yet - by the rows up to it)
+  const A = bhPhA;
+  if (bhPh.wait && A && !A.done && lr) {
+    const T = lr.o.t, at = t => { let lo = 0, hi = lr.n; while (lo < hi) { const md = (lo + hi) >> 1; if (T[md] < t) lo = md + 1; else hi = md; } return lo; };
+    return {key: 'a' + A.id + '|' + Math.floor(lr.t / 1000), p: A.until > 0 ? at((A.until + 1) * 1000) / Math.max(1, at(lr.t + 1000)) : 0, row: ''};
+  }
+  const J = bhPh.job, sh = bhPh.shown, P = sh && sh.job;
+  if (!J || J.done || P === J || !(J.ask || !P || sh.st === 'err' || P.sk !== J.sk || P.rk !== J.rk || P.win !== J.win)) return null;
+  return {key: 'p' + J.seq, p: J.hq ? (J.pct || 0) / 100 : -1, row: ''};
+}
+function bhHmBar() {
+  const B = bhHmBusy(), now = performance.now();
+  if (B && !bhHm.at) bhHm.at = now;
+  if (!B) bhHm.at = 0;
+  if (B && !bhHm.tm) bhHm.tm = setInterval(bhHmBar, 100);
+  else if (!B && bhHm.tm) { clearInterval(bhHm.tm); bhHm.tm = null; }
+  const on = !!B && now - bhHm.at >= BH_HM_AFTER, row = on ? B.row : '';
+  if (B) { bhHm.p = B.key === bhHm.key ? Math.max(bhHm.p, B.p) : B.p; bhHm.key = B.key; }
+  if (row !== bhHm.row) { bhHm.row = row; bhMapBadge(); return; }   // (its line comes / goes: then the bar on it)
+  const el = $id('map-past');
+  if (!el) return;
+  for (const b of el.querySelectorAll('.mp-bar')) {
+    if (b.hidden === on) b.hidden = !on;
+    if (!on) continue;
+    const ind = bhHm.p < 0, v = Math.round(100 * Math.min(1, Math.max(0, bhHm.p)));
+    b.classList.toggle('ind', ind);
+    b.firstElementChild.style.width = ind ? '' : v + '%';
+    if (ind) b.removeAttribute('aria-valuenow'); else b.setAttribute('aria-valuenow', v);
+  }
 }
 // the offline notice just under the past / loaded column while it is shown (its rows, their wrapping, the pane's size:
 // watched); otherwise the CSS place - drive mode hides the column: its own --dv-ot
@@ -52558,7 +52620,7 @@ function bhPhAsk(S) {
   // (paused: the playhead's second alone - playing on asks from there)
   const play = S.file ? !!(lr && lr.playing) : bhClk.play;
   const b = S.sel || !play ? S.t1 : Math.max(S.t1, Math.min(S.t1 + BH_PH_AHEAD * sp, end));
-  const J = {seq: ++bhPh.seq, S, sk: S.sk, s0: S.t1, dt: BH_PH_STEP * sp, b, snaps: [], until: S.t1 - 1, done: false, cut: false,
+  const J = {seq: ++bhPh.seq, S, sk: S.sk, ask: bhPh.jump, s0: S.t1, dt: BH_PH_STEP * sp, b, snaps: [], until: S.t1 - 1, done: false, cut: false,
              why: {}, ctl: new AbortController(), t: performance.now(), rk: bhPhRange(), win: bhPhWin()};
   bhPh.job = J; bhPh.at = J.t; bhPh.jump = false; bhPh.asks++;
   bhPhChanged();
@@ -52601,7 +52663,7 @@ function bhPhOnWorker(ev) {
   if (m.op === 'heat' && m.job === J.seq) {
     // (an image at boundary at: every row before it - the second at / 1000 - 1 and those before)
     for (const s of m.snaps) if (s.at !== undefined || J.S.sel) J.snaps.push(Object.assign(s, {sec: s.at !== undefined ? Math.round(s.at / 1000) - 1 : J.b}));
-    J.why = m.why || {}; J.recs = m.recs;
+    J.why = m.why || {}; J.recs = m.recs; J.pct = m.pct;
     if (m.done) { J.done = true; J.until = J.b; bhPhLast(J); }
     else if (Number.isFinite(m.fxT)) J.until = Math.max(J.until, Math.round(m.fxT / 1000) - 2);
     bhPhPump();
@@ -52612,6 +52674,7 @@ function bhPhOnWorker(ev) {
 // data's selected ranges: their rows (and places) at once
 function bhPhHeatAsk(J) {
   const S = J.S, flat = [];
+  J.hq = true;   // (being worked out: bhHmBusy)
   if (S.sel) { for (const x of S.sel) flat.push(x.t0, x.t1); bhPh.w.postMessage({op: 'heat', job: J.seq, sig: S.sig, rangeKm: J.rk, sel: flat, last: true, live: true, winMs: 0}); return; }
   bhPh.w.postMessage({op: 'heat', job: J.seq, sig: S.file ? S.sig : -1, rangeKm: J.rk, sel: [], fxT: (J.s0 + 1) * 1000, fxDt: J.dt * 1000, fxEnd: (J.b + 1) * 1000,
                       live: true, winMs: J.win * 1000});
@@ -52787,6 +52850,7 @@ async function bhReplay(rng) {
   const me = {ctl: new AbortController(), seq, rng: rng || null};
   bhRpFetch = me;
   bhRpBusy = true;
+  bhHmBar();
   const stale = () => seq !== lrLoadSeq || bhRpFetch !== me;
   try {
     // (a Live selection on a protocol 3 receiver: only these spans' rows - merged, rounded out to whole seconds)

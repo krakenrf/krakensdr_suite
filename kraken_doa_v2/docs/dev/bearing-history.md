@@ -12703,3 +12703,12 @@ Room for it: `BH_BL` 38, `BH_MARG` 30, `BH_AX` 18, a lane's row at least 14 px, 
 
 Checked: every label drawn, at 1600, 1366, 1024 and 390 px wide, live, 1 min - 6 days in the past, Hide silence and a
 loaded file: none smaller than 12 px, over another, off the edge or squeezed under 80 %.
+
+**The heat map's loading bar (2026-12-23, `bhHmBar`).** The user: "We should add a loading bar when the heatmap is being
+generated". A 4 px bar along the foot of the heat map's line on the map (`#map-past`), from 0.2 s on: moving while the
+bearings are fetched and read, then 0 - 100 % as the map is worked out. For what was asked and is not on the map yet: a
+click back, a filter, an ID, a range (its line comes with the bar, "loading…"), loaded data's playhead. Not for images
+worked out ahead of a playing playhead, nor LIVE's asking again every 5 s with a filter.
+- How far (`bhHmBusy`): the worker's `pct` - of the rows up to the last image asked for; `addMany`'s own share
+  (`solver.prog`, rough: the first grid half of it, the close-up the last fifth). Loaded data: the rows up to the playhead.
+- Never back within a job. A timer (100 ms) runs only while something is on its way.
