@@ -601,12 +601,14 @@ void render() {
     // ===== network =====
     {
         size_t dc = tcp_data_server ? tcp_data_server->client_count() : 0;
+        size_t sc = tcp_data_server ? tcp_data_server->shm_client_count() : 0;   // of them, through shared memory
         size_t cc = tcp_control_server ? tcp_control_server->client_count() : 0;
         bool rtl = rtl_tcp_server && rtl_tcp_server->has_client();
         int rtl_ch = rtl_tcp_server ? rtl_tcp_server->get_source_channel() : 0;
         ostringstream o;
         o << label("NETWORK")
           << col::DIM << "data:" << TCP_DATA_PORT << " " << col::RST << dc << col::DIM << " cli"
+          << (sc ? " (" + std::to_string(sc) + " shm)" : std::string())
           << "   ctrl:" << TCP_CONTROL_PORT << " " << col::RST << cc << col::DIM << " cli"
           << "   rtl:" << RTL_TCP_PORT << " " << col::RST << dot(rtl) << col::DIM << " ch" << rtl_ch
           << "   web:" << WEB_PORT << col::RST;

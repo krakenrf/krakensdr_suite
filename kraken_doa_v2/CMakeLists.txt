@@ -195,6 +195,10 @@ target_link_libraries(${PROJECT_NAME}
     z
     sqlite3
 )
+# shm_open (src/utils/iq_shm.cpp) is in librt before glibc 2.34
+if(UNIX AND NOT APPLE)
+    target_link_libraries(${PROJECT_NAME} rt)
+endif()
 
 # Install target
 install(TARGETS ${PROJECT_NAME}

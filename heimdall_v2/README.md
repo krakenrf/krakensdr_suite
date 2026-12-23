@@ -312,6 +312,10 @@ echo '{"command":"set_frequency","frequency":433000000}' | nc localhost 8092
 
 ### TCP data (port 8091, binary)
 
+kraken_doa on the same computer takes the samples through shared memory (set
+`KRAKEN_IQ_SHM=0` to keep it on TCP). Every other client, GNU Radio included, gets
+the TCP stream described here and needs to do nothing.
+
 Each broadcast packet is a header followed by interleaved IQ (channel 0's samples,
 then channel 1's, …), one `uint8` per I and Q (128 = zero):
 

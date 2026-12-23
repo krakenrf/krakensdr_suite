@@ -143,7 +143,12 @@ Hardware and replies
   Commands match by substring on the compacted command (`compact_json`:
   whitespace outside strings removed, so `"mode": "coherent"` works), except `set_station_identity` (parsed as
   JSON first: its callsign is free text) - dispatch any new free-text
-  command the same way. 8091 / 1234 keep Nagle.
+  command the same way. 8091 / 1234 keep Nagle,
+  except a shared-memory client's 8091 connection.
+- A kraken_doa on this machine reads the samples from its ring
+  (`core/iq_shm`, shared copy); every other 8091 client gets whole TCP packets.
+  Never write a slot the client isn't done with (`docs/dev/architecture.md`
+  *Shared memory to kraken_doa*)
 - Downconverter HID reports are exactly 17 bytes with a leading 0
   report-id (a malformed frame wedges the moRFeus until a power cycle).
   High-side injection is undone by negating Q in the conversion loop.

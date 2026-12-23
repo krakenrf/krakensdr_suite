@@ -6,6 +6,9 @@
 // sets errno, which the back-pressure checks (EAGAIN) depend on.
 #include "../core/net_compat.hpp"
 #include "../core/types.hpp"   // Complex
+#include "../core/iq_shm.hpp"
+#include <chrono>
+#include <memory>
 #include <errno.h>
 #include <algorithm>
 #include <vector>
@@ -30,6 +33,14 @@ struct TcpClient {
                                // it - before that nothing is missing for it: its
                                // first packet tells 0 (a hole from before it
                                // connected is no gap in ITS stream)
+
+    // data server: the samples through shared memory (core/iq_shm.hpp). The
+    // accept thread runs the handshake; all of it under clients_mutex
+    bool shm_talking = false;      // its messages are still read (until the handshake is over)
+    bool shm_offer_due = false;    // the offer goes out before its next packet
+    bool shm_active = false;       // it has the ring mapped: its packets go there
+    std::unique_ptr<iqshm::Ring> ring;
+    std::chrono::steady_clock::time_point shm_since{};   // offered; no answer in time = no ring
 
     TcpClient(int s);
     ~TcpClient();

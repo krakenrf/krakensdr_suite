@@ -68,6 +68,10 @@ ifeq ($(MACOS),1)
     # platform.cpp's keep_system_awake (an IOKit power assertion)
     LIBS += -framework IOKit -framework CoreFoundation
 endif
+# shm_open (src/utils/iq_shm.cpp) is in librt before glibc 2.34
+ifeq ($(WINDOWS)$(MACOS),)
+    LIBS += -lrt
+endif
 
 # Detect ARM architecture for NEON optimizations
 ARCH := $(shell uname -m)
@@ -202,6 +206,7 @@ UTILS_SRCS = \
 	$(SRCDIR)/utils/log_retention.cpp \
 	$(SRCDIR)/utils/platform.cpp \
 	$(SRCDIR)/utils/fs_compat.cpp \
+	$(SRCDIR)/utils/iq_shm.cpp \
 	$(SRCDIR)/utils/tls_compat.cpp \
 	$(SRCDIR)/utils/version_info.cpp
 # child processes (include/utils/process.hpp): one backend per platform
