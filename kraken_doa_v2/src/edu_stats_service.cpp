@@ -110,7 +110,8 @@ struct Window {
     double lo = -1000.0, hi = 1000.0;
     int known = 0;       // the last clear lag on the noise source
     bool ns = false;     // there was one: the antennas (narrow signals correlate at many lags) don't move it
-    bool far() const { return lo < -XCORR_LAGS || hi > XCORR_LAGS; }
+    // (not "far": windows.h defines far and near as empty macros)
+    bool is_far() const { return lo < -XCORR_LAGS || hi > XCORR_LAGS; }
     void feed(double p) {
         const double m = std::max(24.0, 0.35 * std::fabs(p)), a = std::min(p, 0.0) - m, b = std::max(p, 0.0) + m;
         lo = a < lo ? a : lo + (a - lo) * 0.08;
@@ -225,18 +226,18 @@ bool correlate(const uint8_t* const* ptr, int channels, int n, bool full, bool w
         // (the antennas' peak can mislead: only the noise source moves a centre)
         if (noise && clear_peak(x, w)) center[c] = static_cast<int>(std::lround(x.peak_lag));
         if (std::abs(center[c]) <= XCORR_LAGS - 2 * XC_HALF) { center[c] = 0; continue; }
-        const int far = center[c], shared = n - std::abs(far), m = full ? shared : std::min(shared, FAST_SAMPLES);
+        const int far_lag = center[c], shared = n - std::abs(far_lag), m = full ? shared : std::min(shared, FAST_SAMPLES);
         static thread_local edu_stats::Result pair;
-        const uint8_t* two[2] = {ptr[0] + 2 * static_cast<size_t>(std::max(0, -far)),
-                                 ptr[c] + 2 * static_cast<size_t>(std::max(0, far))};
+        const uint8_t* two[2] = {ptr[0] + 2 * static_cast<size_t>(std::max(0, -far_lag)),
+                                 ptr[c] + 2 * static_cast<size_t>(std::max(0, far_lag))};
         if (m < 1024 || !edu_stats::compute(two, 2, m, p, ws2, pair, nullptr) || (noise && !clear_peak(pair.ch[1], m))) {
             center[c] = 0;
             lost = true;   // (moved on: the next block searches the whole range)
             continue;
         }
         const auto& y = pair.ch[1];
-        x.peak_lag = y.peak_lag + static_cast<float>(far);
-        x.peak_lag_parabolic = y.peak_lag_parabolic + static_cast<float>(far);
+        x.peak_lag = y.peak_lag + static_cast<float>(far_lag);
+        x.peak_lag_parabolic = y.peak_lag_parabolic + static_cast<float>(far_lag);
         x.peak_mag = y.peak_mag;
         x.peak_phase_deg = y.peak_phase_deg;
         if (whole) wide[static_cast<size_t>(c)] = x.xcorr_mag;
@@ -289,7 +290,7 @@ void worker() {
         if (!noise)   // (a block across the switching-off may have lost them)
             for (int c = 1; c < channels; c++) if (win[c].ns) center[c] = win[c].known;
         bool whole = (full && noise) || (lost && noise);
-        for (int c = 1; c < channels; c++) whole = whole || win[c].far() || center[c] != 0;
+        for (int c = 1; c < channels; c++) whole = whole || win[c].is_far() || center[c] != 0;
         const bool ok = correlate(ptr, channels, n, full, whole, noise, center, whole ? wsf : ws, ws2, res, wide, lost);
         if (ok && shown) {
             for (int c = 1; c < channels; c++) {
