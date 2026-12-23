@@ -553,9 +553,7 @@ std::string real_gain_json() {
     const std::vector<int> t = sweep_tuners(sweep_state.get_plan().tuner_mask);
     if (t.empty()) return "";
     for (int i : t) {
-        if (i >= static_cast<int>(devices.size()) || !devices[i] || !devices[i]->dev) return "";
-        const rtlsdr_tuner ty = rtlsdr_get_tuner_type(devices[i]->dev);
-        if (ty != RTLSDR_TUNER_R820T && ty != RTLSDR_TUNER_R828D) return "";
+        if (i >= static_cast<int>(devices.size()) || !devices[i] || !devices[i]->r82xx.load()) return "";
     }
     std::ostringstream o;
     o.setf(std::ios::fixed);

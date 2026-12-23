@@ -16,6 +16,10 @@ struct SDRDevice {
     static constexpr size_t MAX_BUFFER_SIZE = BUFFER_SIZE;
     std::thread async_thread;
     std::atomic<bool> running{true}, init_success{false};
+    // An R820T / R828D, noted at the open: the status (web and control threads)
+    // reads it without device_io_mutex, so it must not touch the handle - an
+    // element-count change or the shutdown may be closing it
+    std::atomic<bool> r82xx{false};
     // This handle streams into usbfs zero-copy buffers (rtlsdr_prealloc_async
     // mapped them in init_rtlsdr_device); the dashboard's "zerocopy"
     std::atomic<bool> zero_copy{false};

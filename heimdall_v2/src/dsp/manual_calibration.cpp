@@ -329,7 +329,12 @@ void enter_manual_locked() {
     force_recalibration.store(false, std::memory_order_release);   // FORCE_RECAL would be a full step now
     scanner_cal_deferred.store(false, std::memory_order_release);
     manual_cal_stale.store(false, std::memory_order_release);
-    if (operating_mode.load() != OperatingMode::COHERENT || !phase_compensation) return;
+    if (operating_mode.load() != OperatingMode::COHERENT || !phase_compensation) {
+        // (a recalibration cut short by leaving coherent mode: nothing resumes
+        // it now, see return_to_coherent_locked)
+        recovery_in_progress.store(false, std::memory_order_release);
+        return;
+    }
     bool settled;
     {
         std::lock_guard<std::mutex> sl(phase_compensation->state_mutex);
