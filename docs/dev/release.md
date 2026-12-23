@@ -47,7 +47,8 @@ new SSH host keys and the machine id at the first start.
 - **`krakensdr.txt`** on the FAT partition is applied at every start by
   `krakensdr-config` (WiFi profiles into `/run`, country, SSH, password), read
   as text and never executed. A bad hotspot name or password falls back to the
-  defaults, so a typo can't lock anyone out.
+  defaults, so a typo can't lock anyone out. The page's WiFi country setting changes
+  `WIFI_COUNTRY` there (`kraken_doa_v2/docs/dev/wifi-country.md`).
 - **`krakensdr-wifi`** decides between a known network and the hotspot;
   `krakensdr-start` waits for it (the certificate then names the right
   address) and passes `HARDWARE` to run.sh.
@@ -58,7 +59,7 @@ new SSH host keys and the machine id at the first start.
   applications) + `00-desktop/` (Chromium, on-screen keyboard, VNC, a KrakenSDR
   icon). Everything else is the same. Estimate 2026-12-23 from the package
   lists: 0.56 GB of packages for Lite, 1.2 GB with the desktop.
-- **SSH and VNC are off** until `krakensdr.txt` says `on`: the login is the same
+- **SSH and VNC are off** (SSH: the user's decision, 2026-12-23) until `krakensdr.txt` says `on`: the login is the same
   on every card and public. wayvnc enables itself when installed, so the stage
   disables it, and `01-run.sh` fails the build if either is on.
 

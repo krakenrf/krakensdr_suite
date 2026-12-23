@@ -15,6 +15,8 @@ boot. Flash it, put the card in, open the web page. Each works on both Pis:
 2. Optional: open the card's `bootfs` drive on any computer and edit
    `krakensdr.txt` - WiFi, hotspot, country, hardware variant, SSH.
 3. Start the Pi. The first start takes a minute longer (it fills the card).
+4. Outside the US: set your country in the page's Setup Settings -> System ->
+   WiFi country (or `WIFI_COUNTRY=` in `krakensdr.txt`).
 
 WiFi, at every start:
 
@@ -27,8 +29,8 @@ While its own network has no visitors, the Pi pauses it every 5 minutes for up
 to 25 s to look for a known one, so a phone hotspot switched on later is found.
 
 Login: `krakenrf` / `krakensdr`, on a screen and keyboard. SSH, and VNC on the
-desktop image, are off until `SSH=on` / `VNC=on`; set `PASSWORD=` with them. Updates: the page's Setup Settings ->
-Update, as on any install.
+desktop image, are off until `SSH=on` / `VNC=on`; set `PASSWORD=` with them.
+Updates: the page's Setup Settings -> Update, as on any install.
 
 The names and passwords above are the same on every card and public: change them
 in `krakensdr.txt` before using the receiver where others are in range.

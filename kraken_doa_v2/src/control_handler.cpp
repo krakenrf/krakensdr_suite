@@ -42,6 +42,7 @@
 #include "digital/dig_plugin.hpp"
 #include "utils/parse_num.hpp"
 #include "power.hpp"
+#include "wifi_country.hpp"
 #include "updater.hpp"
 #include "antenna_bias.hpp"
 #include "submit.hpp"
@@ -633,6 +634,8 @@ vector<string> ControlHandler::get_connect_sync_messages() {
     out.push_back(sweep::state_json());
     // ⏻ / ↻ the power actions this installation offers (and one in progress)
     out.push_back(power::state_message());
+    // a Raspberry Pi's WiFi country ("" on any other computer)
+    if (std::string wc = wificc::state_message(); !wc.empty()) out.push_back(std::move(wc));
     // ⬇ the checkout, its upstream and the last check for updates
     out.push_back(updater::state_message());
     // the antenna bias tees as heimdall reports them (also in every system_status)
@@ -3408,6 +3411,10 @@ string ControlHandler::apply_command(string_view message) {
         // the settings schema), not echoed, never replayed
         if (power::is_command(message))
             return power::handle_command(message, from_page && !g_replaying_settings.load());
+        // A Raspberry Pi's WiFi country (wifi_country.cpp): the same - the operating
+        // system keeps it, not the settings file
+        if (wificc::is_command(message))
+            return wificc::handle_command(message, from_page && !g_replaying_settings.load());
         // ⬇ Update (updater.cpp): the same - a page's own socket only, not
         // persisted, not echoed (every page draws the update state)
         if (updater::is_command(message))

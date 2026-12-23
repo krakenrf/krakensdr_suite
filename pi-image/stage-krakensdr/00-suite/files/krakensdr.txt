@@ -17,6 +17,7 @@ HOTSPOT_SSID=KrakenSDR
 HOTSPOT_PASSWORD=krakensdr
 
 # Your country's two-letter code (WiFi channels and power differ): US, NZ, DE ...
+# The web page can set it too: Setup Settings, System.
 WIFI_COUNTRY=@WIFI_COUNTRY@
 
 # Empty for a KrakenSDR. Otherwise one of:

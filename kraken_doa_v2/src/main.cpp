@@ -41,6 +41,7 @@
 #include "recorder.hpp"
 #include "sweep.hpp"
 #include "power.hpp"
+#include "wifi_country.hpp"
 #include "updater.hpp"
 #include "submit.hpp"
 #include "offline_maps.hpp"
@@ -346,6 +347,8 @@ int main(int argc, char* argv[]) {
     // ⏻ / ↻ the page's Shut down / Restart: which this installation offers
     // (the reboot / shutdown check runs on a worker thread)
     power::init();
+    // a Raspberry Pi's WiFi country (Setup Settings → System; a worker thread)
+    wificc::init();
     // ⬇ Setup Settings → Update: the checkout and its upstream (a worker thread)
     updater::init();
 

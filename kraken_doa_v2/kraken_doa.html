@@ -2327,6 +2327,11 @@ body.mode-independent #band-strip-main {display:none}
 .set-dlg .pw-sys .kv > span:last-child {display:inline-flex;align-items:center;justify-content:flex-end}
 .set-dlg .pw-sys ~ .how pre {white-space:pre-wrap;overflow-wrap:anywhere}
 #set-sys .dig-codec .u {white-space:nowrap}
+/* System: a Raspberry Pi's WiFi country (setDlgWifi) */
+.set-dlg .wc-row {display:flex;gap:6px;align-items:center;margin:6px 0 2px 18px}
+.set-dlg .wc-row select {flex:1 1 auto;min-width:0}
+.set-dlg .wc-msg {margin:4px 0 0 18px;font-size:12px;color:var(--ok-t)}
+.set-dlg .wc-msg.bad {color:var(--bad-t)}
 /* Update: software updates from the page (updRender) - the versions, the buttons, what holds
    an update back, the new commits (hash, date, subject; the list scrolls) */
 .set-dlg .upd-kv {margin:4px 0 0 18px}
@@ -5467,8 +5472,10 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <div id="cert-body"></div>
     </div>
     <!-- System: Restart / Shut down from the page - what the receiver offers, and
-         for what it doesn't, why and the command (setDlgSys, the ⏻ POWER section) -->
+         for what it doesn't, why and the command (setDlgSys, the ⏻ POWER section);
+         a Raspberry Pi's WiFi country (setDlgWifi) -->
     <div class="set-pane" data-t="sys" role="tabpanel">
+      <div id="set-wifi"></div>
       <div id="set-sys"></div>
     </div>
     <!-- Update: the version running, Check for updates, the new commits, Update (download)
@@ -14056,6 +14063,7 @@ function connect() {
           else if(msg.operating_mode) { opOnMessage(msg.operating_mode); }
           else if(msg.sweep && typeof msg.sweep === 'object') { swpOnState(msg.sweep); }   // sweep mode (SWEEP MODE)
           else if(msg.power) { pwOnState(msg.power); }
+          else if(msg.wifi_country && typeof msg.wifi_country === 'object') { wcOnState(msg.wifi_country); }   // wifi-country.md
           else if(msg.update && typeof msg.update === 'object') { updOnState(msg.update); }   // ⬇ UPDATE
           else if(msg.antenna_bias) { biasOnState(msg.antenna_bias); }
           else if(msg.decoder_secrets || msg.decoder_secrets_notice) { digSecretsOnState(msg); }   // decoder-secrets.md
@@ -25679,13 +25687,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // Text (v2tRenderBox, in the "🗣 VOICE TO TEXT" section), the assistant's
   // setup state (setDlgAi), the web UI's HTTPS certificate (certSectionUpdate,
   // the HTTPS CERTIFICATE section),
-  // System: restart / shut down from the page (setDlgSys, ⏻ POWER) and
+  // System: restart / shut down from the page (setDlgSys, ⏻ POWER), a Raspberry
+  // Pi's WiFi country (setDlgWifi) and
   // Update: software updates from the page (updRender, ⬇ UPDATE) --
   // The dialog edits a copy of mapProvCfg - with the key of every provider,
   // so going through the list loses none - and Save stores it in
   // localStorage kraken_map_prov: per browser, like the map's view
   let setDlgCfg = null, setDlgTestN = 0;
   let setDlgTabId = 'map';   // the section shown; kept while the page is open
+  let wcState = null, wcPick = '', wcAsked = false, wcMsg = null;   // WiFi country (setDlgWifi): the receiver's state, the choice not sent yet
+  const wcNames = typeof Intl === 'object' && Intl.DisplayNames ? new Intl.DisplayNames(['en'], {type: 'region'}) : null;
   function setDlgTab(t) {
     if (!document.querySelector('.set-pane[data-t="' + t + '"]')) t = 'map';
     setDlgTabId = t;
@@ -25696,7 +25707,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     if (t === 'ai') setDlgAi();
     if (t === 'cert') certSectionUpdate();
-    if (t === 'sys') setDlgSys();
+    if (t === 'sys') { setDlgSys(); setDlgWifi(); }
     if (t === 'upd') updRender();
   }
   // the sections' keys: a list down the left (Up / Down) on the desktop, the strip across
@@ -25797,6 +25808,51 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         '<b>Restart and shut down from the page</b><span class="u">' + state + '</span></div>' + lines.join('') + '</div>';   // constants only
     }
     if (el.dataset.html !== h) { el.dataset.html = h; el.innerHTML = h; }
+  }
+  // System, on a Raspberry Pi: its WiFi country (wifi_country.cpp). The receiver says
+  // what is set and what there is to choose from; any other computer sends nothing and
+  // the card stays away. The choice goes out on Set, not on every step through the list
+  function setDlgWifi() {
+    const el = $id('set-wifi');
+    if (!el || !wcState) return;
+    const c = wcState, codes = String(c.codes || '').match(/[A-Z]{2}/g) || [];
+    const name = k => { try { return wcNames.of(k) || k; } catch (e) { return k; } };
+    const pick = codes.includes(wcPick) ? wcPick : c.country;
+    let h = '<div class="dig-codec ' + (c.country ? 'ok' : 'warn') + '"><div class="h"><span class="i">' + icon(c.country ? 'ok' : 'warn') + '</span>' +
+      '<b>WiFi country</b>' + helpTip('Sets which WiFi channels and power this Raspberry Pi may use. Pick the country you are in. WiFi may drop for a moment.') +
+      '<span class="u">' + (c.country ? escapeHtml(name(c.country)) : 'Not set') + '</span></div>';
+    if (c.allowed) {
+      const list = codes.map(k => [name(k), k]).sort((a, b) => a[0].localeCompare(b[0]));
+      h += '<div class="wc-row"><select id="wc-sel" aria-label="WiFi country" onchange="wcPick = this.value; wcMsg = null; setDlgWifi()"' + (c.busy ? ' disabled' : '') + '>' +
+        (codes.includes(pick) ? '' : '<option value="" selected>Pick a country</option>') +
+        list.map(([n, k]) => '<option value="' + k + '"' + (k === pick ? ' selected' : '') + '>' + escapeHtml(n) + ' (' + k + ')</option>').join('') + '</select>' +
+        '<button type="button" class="btn" id="wc-set" onclick="wcSet()"' + (c.busy || !pick || pick === c.country ? ' disabled' : '') + '>' + (c.busy ? 'Setting…' : 'Set') + '</button></div>';
+    } else {
+      h += '<div class="how">To change it from here, run once on the receiver, in the krakensdr_suite folder:<pre>' +
+        pwCmdHtml('./install-pi-service.sh --wifi-only') + '</pre>Then restart the software.</div>';
+    }
+    if (wcMsg) h += '<div class="wc-msg' + (wcMsg.bad ? ' bad' : '') + '" role="status">' + escapeHtml(wcMsg.t) + '</div>';
+    h += '</div>';
+    if (el.dataset.html === h) return;
+    const f = document.activeElement && el.contains(document.activeElement) ? document.activeElement.id : '';
+    el.dataset.html = h;
+    el.innerHTML = h;
+    if (f && $id(f)) $id(f).focus();
+  }
+  function wcSet() {
+    if (!wcState || !wcPick || wcPick === wcState.country) return;
+    wcMsg = null;
+    wcAsked = true;
+    send('WIFI_COUNTRY:' + wcPick);
+  }
+  function wcOnState(c) {
+    wcState = c;
+    if (wcAsked && !c.busy) {   // (this page's own request has ended)
+      wcAsked = false;
+      wcMsg = c.error ? {bad: true, t: 'Not set: ' + c.error} : {bad: false, t: 'Saved'};
+      if (!c.error) wcPick = '';
+    }
+    setDlgWifi();
   }
   // tab: 'map' | 'dec' | 'declog' | 'v2t' | 'ai' | 'cert' | 'sys' | 'upd'; none = the section shown last
   function setDlgOpen(tab) {

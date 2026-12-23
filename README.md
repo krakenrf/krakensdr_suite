@@ -155,6 +155,11 @@ permission, without the boot service (e.g. a desktop PC started with
 password once; `--power-only --uninstall` takes it away again), then
 restart the software. `KRAKEN_NO_POWER=1 ./run.sh` hides the buttons.
 
+**WiFi country (Raspberry Pi).** Setup Settings → **System** → WiFi country:
+pick the country you are in and press **Set** (it decides which WiFi channels
+and power the Pi may use). On a Pi set up before this existed, the page shows
+the command to run once: `./install-pi-service.sh --wifi-only`.
+
 **Update from the web page.** Setup Settings (the ⚙ at the top right of
 the DOA page) → **Update** shows the version running. **Check for
 updates** asks GitHub (the branch your clone follows, normally

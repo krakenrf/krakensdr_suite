@@ -108,6 +108,10 @@ network access checks, git secret guards.
   is for the user that runs the apps); an unknown option is refused before
   anything runs (it used to be ignored). The page shows the command when the
   receiver reports `not_permitted`.
+- The page's WiFi country (`kraken_doa_v2/docs/dev/wifi-country.md`,
+  2026-12-23): where `raspi-config` exists, `install-pi-service.sh` also
+  installs `scripts/krakensdr-wifi-country` to `/usr/local/sbin` (root's copy)
+  and a sudo rule for it; `--wifi-only [--uninstall]` does only that.
 
 - Restart software from the page builds a changed tree first (2026-11-28,
   `kraken_doa_v2/docs/dev/update.md`, for Setup Settings → Update): with

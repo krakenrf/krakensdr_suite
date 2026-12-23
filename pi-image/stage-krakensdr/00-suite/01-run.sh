@@ -60,6 +60,10 @@ if [ "$boot" = desktop ] && ! grep -qs kraken-term "$R$H/.config/labwc/autostart
 	echo "ERROR: the desktop does not open the KrakenSDR terminal"
 	exit 1
 fi
+if [ ! -x "$R/usr/local/sbin/krakensdr-wifi-country" ] || [ ! -e "$R/etc/sudoers.d/krakensdr-wifi-country" ]; then
+	echo "ERROR: the web page could not set the WiFi country (install-pi-service.sh)"
+	exit 1
+fi
 if find "$R/etc/systemd/system" \( -name ssh.service -o -name wayvnc.service \) -print | grep .; then
 	echo "ERROR: SSH or VNC is on in the image, with a login everyone knows"
 	exit 1

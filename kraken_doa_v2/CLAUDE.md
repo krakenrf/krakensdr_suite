@@ -162,6 +162,7 @@ Sandboxes and secrets
   (`ControlHandler::handle_page_message`) - never from the replay, the
   assistant, test transmissions or scanners - and never persisted:
   - `POWER:` restart / reboot / shutdown (`docs/dev/power.md`)
+  - `WIFI_COUNTRY:` a Raspberry Pi's WiFi country; the OS keeps it (`docs/dev/wifi-country.md`)
   - `ANT_BIAS:` antenna bias tees; refused during playback (`docs/dev/bias-tees.md`)
   - `UPDATE:` git fetch + fast-forward, never losing local work (`docs/dev/update.md`)
   - `SUBMIT_*` Send IQ to KrakenRF; refused during playback (`docs/dev/send-iq.md`)
@@ -238,5 +239,5 @@ committed):
 | Decoder data log; Voice to Text | `decoder-log.md`, `voice-to-text.md` |
 | AI assistant; web mapper | `ai-assistant.md`, `web-mapper.md` |
 | HTTPS certificate | `https-certificate.md` |
-| Restart / Shut down; Update; antenna bias tees | `power.md`, `update.md`, `bias-tees.md` |
+| Restart / Shut down; a Pi's WiFi country; Update; antenna bias tees | `power.md`, `wifi-country.md`, `update.md`, `bias-tees.md` |
 | Hot paths, DC correction, MUSIC gates (`DOA_DEBUG:`), common issues | `reference.md` |
