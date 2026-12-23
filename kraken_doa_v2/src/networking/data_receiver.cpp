@@ -188,6 +188,9 @@ static void note_calibration_state(uint32_t phase_state, uint32_t noise_source) 
             ",\"noise_source\":" + (noise_source ? "true" : "false") + "}}");
 }
 
+static std::atomic<bool> via_shm{false};
+bool DataReceiver::samples_via_shm() { return via_shm.load(std::memory_order_relaxed); }
+
 void DataReceiver::data_receiver_thread() {
     // OPTIMIZATION: Register thread and get index for lock-free stats access
     size_t thread_idx = global_stats.register_thread("DataReceiver");
@@ -257,6 +260,7 @@ void DataReceiver::data_receiver_thread() {
         // transmission instead, heimdall's stream is disconnected meanwhile
         const bool pb = playback::active();
         iq_ring.reset();   // the last connection's
+        via_shm.store(false, std::memory_order_relaxed);
         slot_held = shm_asked = false;
         if (pb) {
             if (data_client.is_connected()) data_client.disconnect();
@@ -361,6 +365,7 @@ void DataReceiver::data_receiver_thread() {
                         string err;
                         iq_ring = iqshm::Ring::open(offer, err);
                         shm_asked = false;
+                        via_shm.store(iq_ring != nullptr, std::memory_order_relaxed);
                         uint8_t answer[iqshm::CLIENT_MSG_BYTES];
                         iqshm::write_client_msg(answer, iq_ring ? iqshm::MSG_ACCEPT : iqshm::MSG_DECLINE);
                         data_client.send_data(answer, sizeof answer);

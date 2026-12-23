@@ -25,6 +25,8 @@ public:
     
     // NEW: Raw data buffer management
     static RawDataBuffer::Stats get_raw_buffer_stats();
+    // heimdall's samples come through shared memory (utils/iq_shm.hpp), not TCP (any thread)
+    static bool samples_via_shm();
     static void print_raw_buffer_status();
     static void flush_data_pipeline();  // Clear all buffered IQ data (for frequency changes)
 };

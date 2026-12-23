@@ -371,8 +371,9 @@ machines, older clients - stays on plain TCP. Wire contract:
 - The handshake runs on the accept thread; reserving the ring (16 MB,
   `posix_fallocate`: a full `/dev/shm` must fail there, not as a SIGBUS) is
   done without `clients_mutex`. The ring goes with its client.
-- `KRAKEN_IQ_SHM=0` (either app) turns it off. The dashboard's NETWORK line
-  shows `(1 shm)`; both apps log the change once.
+- `KRAKEN_IQ_SHM=0` (either app) turns it off. Both terminal
+  dashboards say on their NETWORK line `shared memory` or `TCP` after the data
+  port; both apps log the change once.
 - Tested on the fake-dongle rig: a shared-memory and a TCP client side by
   side get bit-identical packets; a reader paused 2 s is told exactly what it
   missed; frozen and killed clients, clients killed during the handshake, a

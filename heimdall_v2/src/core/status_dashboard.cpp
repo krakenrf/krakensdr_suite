@@ -608,7 +608,10 @@ void render() {
         ostringstream o;
         o << label("NETWORK")
           << col::DIM << "data:" << TCP_DATA_PORT << " " << col::RST << dc << col::DIM << " cli"
-          << (sc ? " (" + std::to_string(sc) + " shm)" : std::string())
+          // how they get the samples
+          << (dc == 0 ? std::string() : sc == 0 ? std::string(" TCP")
+              : sc >= dc ? std::string(" ") + col::RST + col::GRN + "shared memory" + col::RST + col::DIM
+              : " (" + std::to_string(sc) + " shared memory, " + std::to_string(dc - sc) + " TCP)")
           << "   ctrl:" << TCP_CONTROL_PORT << " " << col::RST << cc << col::DIM << " cli"
           << "   rtl:" << RTL_TCP_PORT << " " << col::RST << dot(rtl) << col::DIM << " ch" << rtl_ch
           << "   web:" << WEB_PORT << col::RST;
