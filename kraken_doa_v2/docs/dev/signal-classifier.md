@@ -252,6 +252,23 @@ no other dependency; the same code runs in kraken_doa and in
   in AIS's range is fine - a range is not exclusive -, wildlife at 151 /
   160 / 166, LoRa at 446 / 868 / 915 / 921, the radar at 1300, DAB at
   227.36 inside both DAB's and DTV's band III)
+- **Model file** format 5 (2026-12-23; backward-compatible with formats
+  1–4): adds per-network OOD input z-score clamping (`f32 z_clip`; when > 0,
+  clamps standardized inputs to `[-z_clip, +z_clip]` before layer 0),
+  per-layer `u32 flags`, and `act = 2` (`SiLU`: `x / (1 + exp(-clamp(x, -40, 40)))`):
+  - `FLAG_INT8 (1<<0)`: per-row symmetric `int8` weights (`f32[out] wscale`
+    + `i8[out * in] wq`; inner loop accumulates `float(wq[i]) * x[i]` then
+    scales once per row by `wscale[o]`, shrinking weights ~3.8× and speeding
+    up x86 inference ~1.5× via L1/L2 cache locality with zero external deps)
+  - `FLAG_FP16 (1<<1)`: IEEE-754 half-precision weights unpacked to `f32` on load
+  - `FLAG_PRE_LN (1<<2)` / `FLAG_PRE_SILU (1<<3)` / `FLAG_POST_LN (1<<4)`:
+    LayerNorm (`eps = 1e-5`) and optional SiLU before or after the linear projection
+  - `FLAG_RESIDUAL (1<<5)`: `u32 res_back` (`1 <= res_back <= saved.size()`),
+    adding `saved[saved.size() - res_back]` to the layer output so C++ natively
+    runs distilled Pre-LN SiLU `ResNet-MLP` architectures (including ensembles).
+  Parity numpy vs C++ (`model_io.forward` vs `sigclass_tool forward`) across
+  all Format 5 flags, ensembles, and extreme OOD inputs (`±1e4`): max |dp|
+  `<= 8.5e-7`, round-trip `0.00`.
 - **Model file** format 4 (2026-11-22): an ensemble per view - a view may have
   up to `MEMBERS_MAX` 16 entries (fits of the same data), every one with the
   same classes (ids and names, in order; a member with other classes is
@@ -4962,7 +4979,162 @@ grid (R10 "whatever the grid") came from the first of these runs.
   elsewhere - and merged without a conflict; the tree 484d8cc0, clean
   rebuilds, the rig): the rules test 125 PASS; the first-user session
   (the OFDM one "LTE" 0.81 - 0.82 over 454.203 - 461.82); `t_sweep`
-  58 / 58 and 52 / 52 (phone), `t_box` 55 / 55, `t_coh` 6 / 6, `t_real`
-  78 / 78, `t_session` 13 / 13; a 6 min soak (held 12.08 %, the thread
+  58 / 58 and 52 / 52 (phone), `t_box` 55 / 55, `t_coh` 6 / 6, `t_session`
+  13 / 13, `t_real` 78 / 78; a 6 min soak (held 12.08 %, the thread
   2.35 %, never parked) and a minute in each other mode. No hardware: the
   KrakenSDR was in use.
+
+## 2026-12-22: 2.5× bank expansion, 54 classes, GPU multi-teacher distillation and Wilson thresholds
+
+**Goal:** Improve on the 2026-11-20 shipped `sigclass.model` (3.7 MB, 49
+classes, single `192,96` MLP trained on `X1-X3`) while respecting the
+2026-11-24 architectural decision to keep the fast pure-ReLU MLP runtime in
+`src/sigclass/model.cpp` with **zero C++ runtime changes**.
+
+### Diagnosis of the old MLP's generalization gap
+
+Diagnostics on `Z1n-Z4n` (386k detections) explained why LightGBM beat the
+Nov 22 MLP and why every Nov 22 MLP missed `dtv-dvbt-paths`:
+
+1. **Clip memorization**: `192,96` with `wd=1e-4` and no input noise/dropout
+   hit `98.9%` train vs `78.3%` val macro recall on View 3 (`+20.6%` gap)
+   and `95.5%` vs `84.0%` on View 0 (`+11.5%` gap) because each class only
+   had 10–48 bank clips sliced into hundreds of 0.5 s windows.
+2. **Feature-group energy imbalance & OOD z-score explosion**: 128-bin
+   spectral arrays (`psd`, `env_spec`, `if_spec`) drowned out 8–16-dim
+   scalar groups (`meta`, `env_mom`, `if_mom`, `lagprod`, `tf`, `sym`), and
+   7–11% of real detections hit `|z| > 10` (up to `55.6` on View 0), causing
+   unbounded ReLU extrapolation. Folding `std_floor = 0.05` and subgroup
+   scaling `((group_len / 24)^0.30)` directly into `vm["std"]` fixed both
+   with zero runtime cost.
+3. **Class-weighting distortion & per-batch normalization**: In `Z1n-Z4n`,
+   View 3 `none` crossed 100 samples (`n=101`) and got `w=12.31` vs `dvbt`
+   (`n=2630`, inflated by merging `dvbt2` + `isdbt`) at `w=0.43` (`29×`
+   ratio), while `atsc3` got `2.35×` more weight than `dvbt`. Furthermore,
+   `ws = w / w.sum()` normalized loss weights per mini-batch instead of
+   globally.
+4. **Wideband public false-track bug in `thresholds.py`**: Wideband
+   `2.4–2.5 MS/s` public trunked recordings with `< 5` expected rows (e.g.
+   `p25p1/gophertrunk__mmr-s9-1`, `mixed/er-imagery__gt764_2500ksps`) were
+   tagged `site="single"` by `eval_real.py`, causing `thresholds.py` to
+   treat unlabelled real P25 channels (`p=1.00`) as false tracks and lock
+   `p25p1`/`p25p2` to `min_p = 1.01`. Also, the 1-outlier veto
+   (`max(wrong_p) + 0.01`) allowed a single noisy Half-A recording to lock
+   out high-precision classes like `ism_ook`.
+
+### Changes made (tools & data only; zero C++ changes)
+
+- **Class table (`tools/sigclass/classes.json`)**: Appended 8 new entries
+  after `none` (preserving indices `0..50` so `Z1n-Z4n` remain 100%
+  compatible): `m17`, `inmarsat_c`, `inmarsat_aero`, `beacon121`, and `gnss`
+  (with `gnss_gps_l1`, `gnss_beidou_b1i`, `gnss_glonass_l1of` merged into
+  `gnss`), updated ITU `rf_hz` / exclusive `bands` (`beacon121` in
+  117.975–137 MHz; `gnss` in 960–1215 MHz and 1559–1610 MHz), and wired
+  `cw` (`plugin: "morse"`, `demod: "CW"`) and `ssb` (`demod: "USB"`).
+  Updated `DEV_TOL` in `scenes.py`, `NO_CARRIER`/`DEV` in `eval_real.py`,
+  and `--exclude-view-classes` in `train.py`.
+- **2.5× synthetic clip bank expansion (`tools/sigclass/bank.py`,
+  `synth.py`)**: Preserved all original clips `000..N-1` and generated
+  2,943 new clips (0 failures) into
+  `/home/carl/krakensdr_iq_library/_synthetic_training/bank/` (**4,821 clips**
+  across 58 classes, 107 GB). Added plugin recipes for `m17_gen.py`,
+  `inmc_gen.py`, `aero_gen.py`, `beacon121_gen.py`, `gnss_gen.cpp`, and
+  `morse_gen.py` (`cw`), plus `synth.py` variants `sonde_dfm` (DFM09/17),
+  `sonde_m10` (M10 / RS41 drift), and sparse short-burst `ism_ook3` /
+  `ism_fsk3`.
+- **Generation-W datasets (`ds/W1.npz .. W3.npz`, test `WT.npz`)**: Composed
+  66,000 fresh 0.5 s scenes from the 4,821-clip bank (`W1` 24k, `W2` 24k,
+  `W3` 12k focused on new + wideband + high-confusion classes, `WT` 6k test)
+  yielding 378,084 new detections + 37,849 `WT` test detections. Combined
+  with `Z1n,Z2n,Z3,Z4n` (clip-disjoint via `split_of()`), training used
+  **764,145 detections**.
+- **Improved pure-numpy trainer (`tools/sigclass/train.py`)**: Added
+  `--group-balance`, `--std-floor`, global mean weight normalization,
+  `--max-weight`, `--cap-small-none`, `--warmup`, `--grad-clip`,
+  `--in-noise`, `--in-drop`, `--group-drop`, `--mixup` (auto-disabled on
+  View 3 to preserve 1-bin OFDM cyclic-prefix peaks), `--swa-frac`,
+  composite val checkpointing, post-hoc `--fit-bias` folded into `b[-1]`,
+  `float32` dtype preservation in forward/backward/Adam (`gradcheck` passes:
+  `conv 2.22e-08`, `MLP 3.60e-08`), and optional `--kd-views` sklearn OOF
+  HGB distillation.
+- **GPU multi-teacher OOF distillation (`tools/sigclass/distill.py`)**:
+  Trained three clip-grouped 3-fold OOF teachers per view strictly on the
+  synthetic training split (`sp == 0`):
+  - **Teacher A**: LightGBM (`LGBMClassifier`) on the 1,086 DSP features
+  - **Teacher B**: GPU Deep Residual MLP (`LayerNorm + SiLU + 3 ResBlocks`)
+    on the 1,086 DSP features
+  - **Teacher C**: GPU Hybrid `Conv1D(Q) + ResNet(X)` fusing the 2,048-dim
+    quantized sequence `Q` with `X` (beat Teacher B on 3 of 4 views)
+  Blended their temperature-calibrated OOF distributions on synthetic val
+  NLL (`WT` teacher blend: `v0 0.933`, `v1 0.946`, `v2 0.938`, `v3 0.906`)
+  and distilled the blend (`alpha = 0.65`, `0.70` on View 3, `T = 2.0`)
+  into exact C++-compatible pure-ReLU Format 3/4 students.
+- **Threshold fitting (`tools/sigclass/thresholds.py`)**: Fixed wideband
+  public multi-channel `false_tracks` (`mixed/` or `rate >= 2e6` skipped
+  under `--real-group confirmed`) and added `--real-mode wilson` (one-sided
+  90% Wilson LCB `>= 0.84`, empirical precision `>= 0.93`, `n >= 10` on
+  Half A, keeping 0-wrong behaviour for small counts).
+
+### Results (2026-12-22)
+
+All candidate models were evaluated strictly with zero real recordings in
+training; Half B of public confirmed (`n=173`) and all own native captures
+(`n=160` known) remained untouched test data. Staged in
+`/home/carl/krakensdr_iq_library/_synthetic_training/models/candidates_2026-12-22_distilled/`.
+
+| Metric | Old shipped (2026-11-20, 49c, 3.7 MB, Fmt 3) | Non-distilled `WZ_ens3_384` (54c, 24.2 MB, Fmt 4) | **New shipped `WZ_distill_single_384_wilson`** (54c, **8.07 MB**, Fmt 3) | `WZ_distill_ens3_192_wilson` (54c, 11.4 MB, Fmt 4) | `WZ_distill_ens3_384_wilson` (54c, 24.2 MB, Fmt 4) |
+|---|---:|---:|---:|---:|---:|
+| Disjoint synth test `WT` (54 cls) | *(0.866 on `ZTn`)* | `0.9063` | **`0.9100`** | `0.9063` | `0.9087` |
+| 500-cap synth regression (`1536` sigs) | `0.6693` / `153` FL | `0.6797` / `144` FL | `0.6699` / **`134` FL** | `0.6686` / `138` FL | `0.6725` / `139` FL |
+| Debug playback (28 entries, strict) | `28 / 28` | `28 / 28` (`dvbt` 0.89) | **`28 / 28`** (`dvbt` **0.93**) | `28 / 28` (`dvbt` 0.84) | `28 / 28` (`dvbt` 0.75) |
+| Own native old-144 top-1 | `126 (87.5%)` | `123 (85.4%)` | **`126 (87.5%)`** | `123 (85.4%)` | `126 (87.5%)` |
+| Own native all (`160`) sure (`GNSS 4/4`, `inmc 5/5`) | `118 / 1 (0.99)` *(old 49c)* | `127 / 3 (0.98)` | `133 / 5 (0.96)` | `129 / 4 (0.97)` | `133 / 5 (0.96)` |
+| Public confirmed (`340`) top-1 | `199/336 (59.2%)` | `267 (78.5%)` | **`279 (82.1%)`** | `279 (82.1%)` | `281 (82.6%)` |
+| — Confirmed sure right / wrong | `72 / 0 (1.00)` | `108 / 1 (0.99)` | **`158 / 4 (0.98)`** | `171 / 6 (0.97)` | `171 / 3 (0.98)` |
+| — Non-ISM (`100`) / `ism_fsk` (`94`) / `ism_ook` (`146`) | `72 / 33 / 94` | `78 / 78 / 111` | **`80 / 79 / 120`** | `80 / 80 / 119` | `80 / 80 / 121` |
+| Held-out Half B (`173`) top-1 | `97/171 (56.7%)` | `136 (78.6%)` | **`145 (83.8%)`** | `144 (83.2%)` | `147 (85.0%)` |
+| — Half B sure (prec, share) | `35 / 0 (1.00, 20%)` | `54 / 1 (0.98, 32%)` | **`80 / 2 (0.98, 47%)`** | `87 / 4 (0.96, 53%)` | `86 / 2 (0.98, 51%)` |
+| `--selfcheck` & C++ `forward` parity | `10 / 10` | `10 / 10`, `2.25e-7` | **`10 / 10`, `2.24e-7`** | `10 / 10`, `1.82e-7` | `10 / 10`, `1.41e-7` |
+| Unloaded `bench` (32-sig capture) | `71.1 ms` (`0.034 ms/sig`) | `76.2 ms (+7.1%)` | **`72.1 ms (+1.4%)`** | `72.9 ms (+2.6%)` | `76.2 ms (+7.1%)` |
+
+**Shipped decision (2026-12-22):** `WZ_distill_single_384_wilson.model`
+(8.07 MB, Format 3, single `384,192` pure-ReLU MLP per view) replaced
+`kraken_doa_v2/sigclass.model` — achieving the highest disjoint synthetic
+accuracy (`0.9100`), highest `dtv-dvbt-paths` playback confidence (`0.93`,
+`28/28`), lowest 500-cap synthetic false labels (`134`), matching the old
+model's 49-class own-native top-1 (`126/144`) while adding 5 new classes
+(`GNSS 4/4`, `inmarsat_c 5/5` resolved / `3/3` confirmed) and lifting
+public confirmed accuracy from `59.2%` to `82.1%` (`Half B` sure `35/0 ->
+80/2`, `0.98` precision, `47%` share) at only `+1.4%` total look latency.
+
+## 2026-12-23: Format 5 C++ runtime (`z_clip`, `fp16`/`int8`, Pre-LN SiLU Residual MLP)
+
+Upgraded `src/sigclass/model.cpp` and `tools/sigclass/model_io.py` to
+**Format 5** (100% backward-compatible with Formats 1–4, pure C++20 stdlib),
+adding input z-score clamping (`z_clip`), `fp16` and per-row symmetric
+`int8` weight quantization, LayerNorm, SiLU, and residual skip connections.
+Reusing the cached 4-view multi-teacher OOF blends (`distill.py --student
+resnet256 --quant int8 --z-clip 10`), distilled Pre-LN SiLU `ResNet-MLP`
+students (`depth=2`, `z_clip=10`) and benchmarked them against the Format 3
+baseline and quantized Format 5 MLPs (all Wilson-calibrated on Half A of
+public confirmed):
+
+| Model | Fmt / Quant | Size | 32-sig NN (`mod_ms`) | Disjoint `WT` | 500-cap Syn Reg (`top1` / `drawn`) | 28-entry Playback | Own Native (169) | Public Confirmed (340) | Held-out Half B (173) | Probe / Open |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Format 3 `single_384` (2026-12-22) | 3 / `fp32` | 7.69 MB | 2.33 ms | 0.9167 | 0.6699 / 0.6530 (134 FL) | 28/28 (`dvbt=0.93`) | 139/169 (82.2%) | 279/340 (82.1%), `158/4 (0.98)` | 145/173 (83.8%), `80/2 (0.98, 47%)` | 17/38 / 37/50 |
+| `s384_int8_zc10` | 5 / `int8` + `zc10` | 2.02 MB | 1.65 ms | 0.9159 | 0.6699 / 0.6530 (137 FL) | 28/28 (`dvbt=0.92`) | 139/169 (82.2%) | 279/340 (82.1%), `157/5 (0.97)` | 145/173 (83.8%), `80/2 (0.98, 47%)` | 17/38 / 37/50 |
+| `e384_int8_zc10` (3× plain MLP) | 5 / `int8` + `zc10` | 6.04 MB | 4.54 ms | 0.9156 | 0.6725 / 0.6536 (139 FL) | 28/28 (`dvbt=0.75`) | 139/169 (82.2%) | 281/340 (82.6%), `171/3 (0.98)` | **147/173 (85.0%)**, `86/2 (0.98, 51%)` | **20/38** / **37/50** |
+| **`fmt5_res256_d2_int8_wilson` (shipped)** | **5 / `int8` ResNet** | **2.27 MB** | **1.88 ms** | 0.9178 | 0.6777 / **0.6706** (139 FL) | **28/28 (`dvbt=0.97`)** | **139/169 (82.2%)** | **283/340 (83.2%)**, **`184/3 (0.98)`** | 145/173 (83.8%), **`92/2 (0.98, 54%)`** | 19/38 (`nr 2/2`) / 35/50 |
+| `fmt5_res256_d2_ens3_int8_wilson` (3× ResNet) | 5 / `int8` 3× ResNet | 6.79 MB | 5.84 ms | **0.9194** | **0.6823** / 0.6686 (141 FL) | 28/28 (`dvbt=0.84`) | 139/169 (82.2%) | 275/340 (80.9%), `183/7 (0.96)` | 144/173 (83.2%), `91/5 (0.95, 55%)` | 19/38 / 35/50 |
+
+**Shipped decision (2026-12-23):** Deployed `fmt5_res256_d2_int8_wilson.model`
+(**2.27 MB**, Format 5, single `width=256, depth=2` Pre-LN SiLU ResNet-MLP
+with per-row `int8` weights and `z_clip=10`) as `kraken_doa_v2/sigclass.model`.
+Compared with the 2026-12-22 Format 3 model (`7.69 MB`), it is **3.4× smaller**
+and **1.24× faster** (`1.88 ms` vs `2.33 ms` NN time on the 32-signal capture)
+while improving public confirmed (`279 -> 283 / 340`, `sure 158/4 -> 184/3`),
+held-out Half B sure yield (`80/2, 47% -> 92/2, 54%` at `0.98` precision),
+500-cap synthetic `drawn_ok` (`0.6530 -> 0.6706`), and `28/28` playback
+(`dvbt 0.93 -> 0.97`). Per-row `int8` quantization showed `0.0000` disjoint
+`WT` loss on both `ResNet-256` and `ResNet-384` while cutting model size 3.8×
+and speeding up C++ inference ~1.5×.

@@ -55,9 +55,17 @@ namespace sigclass {
 namespace {
 
 constexpr char MAGIC[8] = {'K', 'S', 'I', 'G', 'C', 'L', 'S', '\0'};
-constexpr uint32_t FORMAT_VERSION = 4, FORMAT_MIN = 1;
-constexpr uint32_t MEMBERS_MAX = 16;   // ensemble members a view (format 4)
+constexpr uint32_t FORMAT_VERSION = 5, FORMAT_MIN = 1;
+constexpr uint32_t MEMBERS_MAX = 16;   // ensemble members a view (formats 4 - 5)
 constexpr uint32_t RF_CLASSES_MAX = 4096, RF_RANGES_MAX = 64, RF_BANDS_MAX = 256, RF_ONLY_MAX = 256, RF_ID_MAX = 256;
+// format 5 per-layer flags
+constexpr uint32_t LAYER_FLAG_INT8 = 1u << 0;      // per-row symmetric int8 weights (f32[out] scale + i8[out x in])
+constexpr uint32_t LAYER_FLAG_FP16 = 1u << 1;      // IEEE-754 binary16 weights (u16[out x in], unpacked to f32 on load)
+constexpr uint32_t LAYER_FLAG_PRE_LN = 1u << 2;    // Pre-LayerNorm on input (f32[in] gamma, beta)
+constexpr uint32_t LAYER_FLAG_PRE_SILU = 1u << 3;  // apply SiLU to input after Pre-LayerNorm (before linear matmul)
+constexpr uint32_t LAYER_FLAG_POST_LN = 1u << 4;   // Post-LayerNorm on output (f32[out] gamma, beta, before activation)
+constexpr uint32_t LAYER_FLAG_RESIDUAL = 1u << 5;  // residual skip: u32 res_back (adds output from res_back layers earlier)
+constexpr uint32_t LAYER_FLAG_MASK = (1u << 6) - 1u;
 // the front end's bounds (a hostile file must not make it allocate or loop
 // without limit): taps, filters, channels, sequence length
 constexpr uint32_t CONV_K_MAX = 256, CONV_L_MAX = 256, CONV_C_MAX = 8, CONV_S_MAX = 1u << 16;
@@ -67,8 +75,14 @@ constexpr uint32_t CONV_K_MAX = 256, CONV_L_MAX = 256, CONV_C_MAX = 8, CONV_S_MA
 constexpr float TEMP_MIN = 1e-3f, TEMP_MAX = 1e3f, LOGIT_MAX = 1e4f;
 
 struct Layer {
-    int in = 0, out = 0, act = 0;
+    int in = 0, out = 0, act = 0;   // act: 0 = none, 1 = ReLU, 2 = SiLU
+    uint32_t flags = 0;
+    int res_back = 0;
     std::vector<float> w, b;
+    std::vector<int8_t> wq;         // LAYER_FLAG_INT8: row-major int8 weights
+    std::vector<float> wscale;      // LAYER_FLAG_INT8: per-row float32 scale
+    std::vector<float> pre_g, pre_b;
+    std::vector<float> post_g, post_b;
 };
 
 struct Conv {
@@ -87,10 +101,11 @@ struct RfBand {
     double lo = 0, hi = 0;
 };
 
-// one network of a view (format 4: one of its ensemble members)
+// one network of a view (formats 4 - 5: one of its ensemble members)
 struct Net {
     Conv conv;
     float temperature = 1.0f;
+    float z_clip = 0.0f;   // format 5: clamp standardised input to [-z_clip, +z_clip] (0 = off)
     std::vector<float> mean, inv_std;
     std::vector<Layer> layers;
 };
@@ -147,6 +162,42 @@ struct Reader {
         if (!ok || (n - i) / 4 < k) { ok = false; return false; }
         v.resize(k);
         for (size_t q = 0; q < k; q++) v[q] = f32();
+        return ok;
+    }
+    bool i8s(std::vector<int8_t>& v, size_t k) {
+        if (!ok || n - i < k) { ok = false; return false; }
+        v.resize(k);
+        std::memcpy(v.data(), p + i, k);
+        i += k;
+        return true;
+    }
+    static float f16_to_f32(uint16_t h) {
+        const uint32_t s = uint32_t(h & 0x8000u) << 16;
+        uint32_t e = (h >> 10) & 0x1Fu;
+        uint32_t m = h & 0x03FFu;
+        uint32_t u;
+        if (e == 0) {
+            if (m == 0) {
+                u = s;
+            } else {
+                e = 1;
+                while ((m & 0x0400u) == 0) { m <<= 1; e--; }
+                m &= 0x03FFu;
+                u = s | ((e + 127u - 15u) << 23) | (m << 13);
+            }
+        } else if (e == 31) {
+            u = s | 0x7F800000u | (m << 13);
+        } else {
+            u = s | ((e + 127u - 15u) << 23) | (m << 13);
+        }
+        float f;
+        std::memcpy(&f, &u, 4);
+        return f;
+    }
+    bool f16s(std::vector<float>& v, size_t k) {
+        if (!ok || (n - i) / 2 < k) { ok = false; return false; }
+        v.resize(k);
+        for (size_t q = 0; q < k; q++) v[q] = f16_to_f32(u16());
         return ok;
     }
     std::string str(size_t k) {
@@ -328,23 +379,58 @@ bool Model::load_from_memory(const void* data, size_t size, std::string* err) {
                 prev = D - int(C * S) + int(pools * K);
             }
         }
+        if (fv >= 5) {
+            net.z_clip = r.f32();
+            if (!r.ok || !finite32(net.z_clip) || net.z_clip < 0.0f) return fail("bad z_clip in view " + std::to_string(v));
+        }
         const uint32_t nl = r.u32();
         if (!r.ok || nl < 1 || nl > 64) return fail("bad layer count");
+        std::vector<int> saved_dims;
+        saved_dims.push_back(prev);
         for (uint32_t l = 0; l < nl; l++) {
             Layer L;
             L.in = int(r.u32());
             L.out = int(r.u32());
             L.act = int(r.u32());
-            if (!r.ok || L.in != prev || L.out < 1 || L.out > 1 << 20 || (L.act != 0 && L.act != 1))
+            L.flags = (fv >= 5) ? r.u32() : 0u;
+            const int max_act = (fv >= 5) ? 2 : 1;
+            if (!r.ok || L.in != prev || L.out < 1 || L.out > 1 << 20 || L.act < 0 || L.act > max_act ||
+                (L.flags & ~LAYER_FLAG_MASK) != 0 || ((L.flags & LAYER_FLAG_INT8) && (L.flags & LAYER_FLAG_FP16)))
                 return fail("bad layer shape in view " + std::to_string(v));
+            if (L.flags & LAYER_FLAG_PRE_LN) {
+                if (!r.floats(L.pre_g, size_t(L.in)) || !r.floats(L.pre_b, size_t(L.in))) return fail("truncated pre-LN");
+                for (float x : L.pre_g) if (!finite32(x)) return fail("non-finite pre-LN gamma");
+                for (float x : L.pre_b) if (!finite32(x)) return fail("non-finite pre-LN beta");
+            }
             // in x out up to 2^40: in 64 bits, against the bytes left before
             // it becomes a size_t (32-bit builds - armv7l - would wrap)
             const uint64_t nw = uint64_t(uint32_t(L.in)) * uint64_t(uint32_t(L.out));
-            if (nw > uint64_t(r.n - r.i) / 4 || !r.floats(L.w, size_t(nw)) || !r.floats(L.b, size_t(L.out)))
-                return fail("truncated weights");
-            for (float x : L.w) if (!finite32(x)) return fail("non-finite weight");
+            if (L.flags & LAYER_FLAG_INT8) {
+                if (!r.floats(L.wscale, size_t(L.out)) || nw > uint64_t(r.n - r.i) || !r.i8s(L.wq, size_t(nw)))
+                    return fail("truncated int8 weights");
+                for (float x : L.wscale) if (!finite32(x)) return fail("non-finite weight scale");
+            } else if (L.flags & LAYER_FLAG_FP16) {
+                if (nw > uint64_t(r.n - r.i) / 2 || !r.f16s(L.w, size_t(nw))) return fail("truncated fp16 weights");
+                for (float x : L.w) if (!finite32(x)) return fail("non-finite fp16 weight");
+            } else {
+                if (nw > uint64_t(r.n - r.i) / 4 || !r.floats(L.w, size_t(nw))) return fail("truncated weights");
+                for (float x : L.w) if (!finite32(x)) return fail("non-finite weight");
+            }
+            if (!r.floats(L.b, size_t(L.out))) return fail("truncated bias");
             for (float x : L.b) if (!finite32(x)) return fail("non-finite bias");
+            if (L.flags & LAYER_FLAG_POST_LN) {
+                if (!r.floats(L.post_g, size_t(L.out)) || !r.floats(L.post_b, size_t(L.out))) return fail("truncated post-LN");
+                for (float x : L.post_g) if (!finite32(x)) return fail("non-finite post-LN gamma");
+                for (float x : L.post_b) if (!finite32(x)) return fail("non-finite post-LN beta");
+            }
+            if (L.flags & LAYER_FLAG_RESIDUAL) {
+                const uint32_t rb = r.u32();
+                if (!r.ok || rb < 1 || rb > saved_dims.size() || saved_dims[saved_dims.size() - size_t(rb)] != L.out)
+                    return fail("bad residual skip in view " + std::to_string(v));
+                L.res_back = int(rb);
+            }
             prev = L.out;
+            saved_dims.push_back(prev);
             net.layers.push_back(std::move(L));
         }
         if (prev != int(C) || net.layers.back().act != 0) return fail("last layer must be linear with one output per class");
@@ -466,10 +552,30 @@ const std::string& Model::meta_json() const {
 
 namespace {
 
+inline float apply_act(float s, int act) {
+    if (act == 1) return s > 0.0f ? s : 0.0f;
+    if (act == 2) return s / (1.0f + std::exp(-std::clamp(s, -40.0f, 40.0f)));
+    return s;
+}
+
+void apply_ln(const float* in, float* out, int n, const std::vector<float>& g, const std::vector<float>& b) {
+    double mean = 0.0;
+    for (int i = 0; i < n; i++) mean += double(in[i]);
+    mean /= double(n);
+    double var = 0.0;
+    for (int i = 0; i < n; i++) {
+        const double d = double(in[i]) - mean;
+        var += d * d;
+    }
+    const float inv = float(1.0 / std::sqrt(var / double(n) + 1e-5));
+    const float mf = float(mean);
+    for (int i = 0; i < n; i++) out[i] = (in[i] - mf) * inv * g[size_t(i)] + b[size_t(i)];
+}
+
 // one network's probabilities (softmax of its last layer / its temperature)
 void net_forward(const Net& nt, const float* x, std::vector<float>& probs) {
     const int D = feature_dim();
-    std::vector<float> a, b;
+    std::vector<float> a, b, pre;
     const Conv& cv = nt.conv;
     const bool slice = cv.on || cv.skip;
     const int s0 = slice ? cv.off : D, s1 = slice ? cv.off + cv.C * cv.S : D;
@@ -515,16 +621,59 @@ void net_forward(const Net& nt, const float* x, std::vector<float>& probs) {
         // the max of every filter, then (pools 2) the means
         for (int q = 0; q < cv.pools * cv.K; q++) a.push_back((pooled[size_t(q)] - cv.pmean[size_t(q)]) * cv.pinv[size_t(q)]);
     }
+    if (nt.z_clip > 0.0f) {
+        const float zc = nt.z_clip;
+        for (float& v : a) v = std::clamp(v, -zc, zc);
+    }
+    bool has_res = false;
+    for (const Layer& L : nt.layers) has_res = has_res || ((L.flags & LAYER_FLAG_RESIDUAL) != 0);
+    std::vector<std::vector<float>> saved;
+    if (has_res) {
+        saved.reserve(nt.layers.size() + 1);
+        saved.push_back(a);
+    }
     for (const Layer& L : nt.layers) {
-        b.assign(size_t(L.out), 0.0f);
-        for (int o = 0; o < L.out; o++) {
-            const float* w = L.w.data() + size_t(o) * size_t(L.in);
-            float s = 0.0f;
-            for (int i = 0; i < L.in; i++) s += w[i] * a[size_t(i)];
-            s += L.b[size_t(o)];
-            b[size_t(o)] = (L.act == 1 && !(s > 0.0f)) ? 0.0f : s;
+        const float* x_in = a.data();
+        if (L.flags & (LAYER_FLAG_PRE_LN | LAYER_FLAG_PRE_SILU)) {
+            pre.resize(size_t(L.in));
+            if (L.flags & LAYER_FLAG_PRE_LN) {
+                apply_ln(a.data(), pre.data(), L.in, L.pre_g, L.pre_b);
+            } else {
+                std::memcpy(pre.data(), a.data(), size_t(L.in) * sizeof(float));
+            }
+            if (L.flags & LAYER_FLAG_PRE_SILU) {
+                for (int i = 0; i < L.in; i++) pre[size_t(i)] = apply_act(pre[size_t(i)], 2);
+            }
+            x_in = pre.data();
+        }
+        b.resize(size_t(L.out));
+        if (L.flags & LAYER_FLAG_INT8) {
+            for (int o = 0; o < L.out; o++) {
+                const int8_t* wq = L.wq.data() + size_t(o) * size_t(L.in);
+                float s = 0.0f;
+                for (int i = 0; i < L.in; i++) s += float(wq[i]) * x_in[size_t(i)];
+                b[size_t(o)] = s * L.wscale[size_t(o)] + L.b[size_t(o)];
+            }
+        } else {
+            for (int o = 0; o < L.out; o++) {
+                const float* w = L.w.data() + size_t(o) * size_t(L.in);
+                float s = 0.0f;
+                for (int i = 0; i < L.in; i++) s += w[i] * x_in[size_t(i)];
+                b[size_t(o)] = s + L.b[size_t(o)];
+            }
+        }
+        if (L.flags & LAYER_FLAG_POST_LN) {
+            apply_ln(b.data(), b.data(), L.out, L.post_g, L.post_b);
+        }
+        if (L.act != 0) {
+            for (int o = 0; o < L.out; o++) b[size_t(o)] = apply_act(b[size_t(o)], L.act);
+        }
+        if (L.flags & LAYER_FLAG_RESIDUAL) {
+            const std::vector<float>& sk = saved[saved.size() - size_t(L.res_back)];
+            for (int o = 0; o < L.out; o++) b[size_t(o)] += sk[size_t(o)];
         }
         a.swap(b);
+        if (has_res) saved.push_back(a);
     }
     float mx = -3.0e38f;
     for (float& v : a) {

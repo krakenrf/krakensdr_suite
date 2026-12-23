@@ -980,10 +980,230 @@ def gen_vor(rng, seconds):
     return rate, env.astype(complex), {'m30': round(m30, 3), 'msub': round(msub, 3), 'ident': ident}
 
 
+def gen_sonde_dfm(rng, seconds):
+    """Graw DFM09 / DFM17 radiosonde: continuous 2500 bit/s Manchester-coded 2-FSK
+    (5000 half-bits/s), +-2.2..3.6 kHz deviation, BT 0.5..1.0 or rectangular,
+    periodic 16-bit sync word every 264 bits, slow oscillator drift."""
+    rate = 48000
+    n = int(seconds * rate)
+    br = float(rng.uniform(2480.0, 2520.0))
+    dev = float(rng.uniform(2200.0, 3600.0))
+    bt = float(rng.uniform(0.5, 1.0)) if rng.random() < 0.7 else 0.0
+    sync = np.array([0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 1, 1, 1], dtype=int)
+    nframes = int(np.ceil(seconds * br / 264.0)) + 2
+    bits = []
+    for _ in range(nframes):
+        bits.append(sync)
+        bits.append(rng.integers(0, 2, 248))
+    bits = np.concatenate(bits)
+    # Manchester encoding (each bit -> two opposite half-bits)
+    chips = np.column_stack([bits, 1 - bits]).ravel()
+    spb = rate / (2.0 * br)
+    idx = np.minimum((np.arange(n) / spb).astype(int), len(chips) - 1)
+    lev = 2.0 * chips[idx].astype(float) - 1.0
+    if bt > 0:
+        sg = max(np.sqrt(np.log(2)) / (2 * np.pi * bt) * spb, 0.5)
+        k = int(6 * sg) | 1
+        g = np.exp(-0.5 * ((np.arange(k) - k // 2) / sg) ** 2)
+        lev = np.convolve(lev, g / g.sum(), mode='same')
+    t = np.arange(n) / rate
+    drift = float(rng.uniform(-40.0, 40.0)) * t + float(rng.uniform(-300.0, 300.0))
+    ph = 2 * np.pi * np.cumsum(dev * lev + drift) / rate
+    return rate, np.exp(1j * ph), {'type': 'dfm', 'dev_hz': round(dev, 1), 'bt': round(bt, 2), 'synth': 'sonde_dfm'}
+
+
+def gen_sonde_m10(rng, seconds):
+    """Meteomodem M10 / RS41-drifting radiosonde variants: either M10 (9600 chips/s
+    biphase-mark FSK, +-4.5..7.5 kHz, 1 Hz frames with idle/preamble) or RS41-like
+    4800 bit/s GFSK with realistic wider deviation (+-1.8..3.5 kHz) and drift."""
+    rate = 48000
+    n = int(seconds * rate)
+    sub = 'm10' if rng.random() < 0.6 else 'rs41_var'
+    if sub == 'm10':
+        chip_rate = float(rng.uniform(9550.0, 9650.0))
+        dev = float(rng.uniform(4500.0, 7500.0))
+        bt = float(rng.uniform(0.6, 1.2))
+        nchips = int(seconds * chip_rate) + 16
+        # biphase-mark 4800 bit/s -> 9600 chips/s with periodic 1 Hz frame sync
+        chips = np.zeros(nchips, dtype=float)
+        st = 1.0
+        pos = 0
+        sync_c = np.array([1, -1, 1, -1, 1, -1, 1, -1, -1, 1, 1, -1, 1, -1, -1, 1], dtype=float)
+        frame_c = int(chip_rate)
+        for i in range(nchips):
+            if i % frame_c < len(sync_c):
+                chips[i] = sync_c[i % frame_c]
+            else:
+                if i % 2 == 0:
+                    st = -st
+                elif rng.random() < 0.5:
+                    st = -st
+                chips[i] = st
+        spb = rate / chip_rate
+        idx = np.minimum((np.arange(n) / spb).astype(int), nchips - 1)
+        lev = chips[idx]
+    else:
+        br = float(rng.uniform(4780.0, 4820.0))
+        dev = float(rng.uniform(1800.0, 3500.0))
+        bt = float(rng.uniform(0.4, 0.8))
+        nb = int(seconds * br) + 16
+        bits = rng.integers(0, 2, nb)
+        # 64-bit RS41-like header once per second
+        hdr = np.array([int(c) for c in '0000100001101101010100111000100001000100011010010100100000011111'])
+        step = int(round(br))
+        for k0 in range(0, nb - len(hdr), step):
+            bits[k0:k0 + len(hdr)] = hdr
+        spb = rate / br
+        idx = np.minimum((np.arange(n) / spb).astype(int), nb - 1)
+        lev = 2.0 * bits[idx].astype(float) - 1.0
+    sg = max(np.sqrt(np.log(2)) / (2 * np.pi * bt) * spb, 0.5)
+    k = int(6 * sg) | 1
+    g = np.exp(-0.5 * ((np.arange(k) - k // 2) / sg) ** 2)
+    lev = np.convolve(lev, g / g.sum(), mode='same')
+    t = np.arange(n) / rate
+    drift = float(rng.uniform(-60.0, 60.0)) * t + float(rng.uniform(-400.0, 400.0))
+    ph = 2 * np.pi * np.cumsum(dev * lev + drift) / rate
+    return rate, np.exp(1j * ph), {'type': sub, 'dev_hz': round(dev, 1), 'bt': round(bt, 2), 'synth': 'sonde_m10'}
+
+
+def gen_ism_ook3(rng, seconds):
+    """Sparse/bursty real-world OOK/ASK ISM sensors: short single or 2-4 frame bursts
+    separated by longer silent gaps (0.35 - 2.2 s), covering PWM/PPM/Manchester/NRZ,
+    te 30 us - 1.5 ms, SAW key-up frequency pull, and varying modulation depth."""
+    te = float(np.exp(rng.uniform(np.log(30e-6), np.log(1500e-6))))
+    coding = str(rng.choice(['pwm', 'ppm', 'manchester', 'nrz'], p=[0.35, 0.3, 0.2, 0.15]))
+    nbits = int(rng.integers(16, 88))
+    reps = int(rng.choice([1, 2, 3, 4, 6], p=[0.25, 0.25, 0.25, 0.15, 0.10]))
+    shallow = rng.random() < 0.2
+    depth = float(rng.uniform(8, 22)) if shallow else 80.0
+    low = 10 ** (-depth / 20)
+    rise = float(np.exp(rng.uniform(np.log(0.2e-6), np.log(20e-6))))
+    rate = pick_rate(4.0 / te + 60e3)
+    n = int(seconds * rate)
+    env = np.zeros(n)
+    k = max(1, int(rise * rate))
+    up = 0.5 - 0.5 * np.cos(np.pi * np.arange(k) / k)
+
+    def key(a, b, lvl=1.0):
+        i, j2 = int(a * rate), min(n, int(b * rate))
+        if j2 - i < 1:
+            return
+        e = np.full(j2 - i, lvl)
+        m = min(k, len(e))
+        e[:m] *= up[:m]
+        e[len(e) - m:] = np.minimum(e[len(e) - m:], lvl * up[:m][::-1])
+        env[i:j2] = np.maximum(env[i:j2], e)
+
+    t = rng.uniform(0.05, 0.45)
+    iv = []
+    while t < seconds - 0.08:
+        bits = rng.integers(0, 2, nbits)
+        t0 = t
+        for _ in range(reps):
+            a = t
+            # short preamble or sync pulse
+            for _p in range(int(rng.integers(1, 5))):
+                key(t, t + te)
+                t += te * rng.uniform(2, 6)
+            t += te * rng.uniform(4, 24)
+            for b in bits:
+                if coding == 'pwm':
+                    key(t, t + te * (3 if b else 1))
+                    t += 4 * te
+                elif coding == 'ppm':
+                    key(t, t + te)
+                    t += te * (4 if b else 2)
+                elif coding == 'manchester':
+                    h = te / 2
+                    key(t + (0 if b else h), t + (h if b else te))
+                    t += te
+                else:
+                    if b:
+                        key(t, t + te)
+                    t += te
+            t += te * rng.uniform(4, 25)
+            if shallow:
+                i, j2 = int(a * rate), min(n, int(t * rate))
+                env[i:j2] = np.maximum(env[i:j2], low)
+            if t > seconds - 0.04:
+                break
+        iv.append([t0, t])
+        t += rng.uniform(0.35, 2.2)
+    fr = np.zeros(n)
+    for a, b in iv:
+        i, j2 = int(a * rate), min(n, int(b * rate))
+        fr[i:j2] = keyup_drift(rng, j2 - i, rate)
+    ph = 2 * np.pi * np.cumsum(fr) / rate
+    return rate, env * np.exp(1j * ph), {'coding': coding, 'te_us': round(te * 1e6, 1), 'reps': reps,
+                                          'depth_db': round(depth, 1), 'synth': 'ism_ook3'}
+
+
+def gen_ism_fsk3(rng, seconds):
+    """Sparse/short-burst ISM 2-FSK packets (1 - 60 ms bursts with 0.3 - 2.0 s gaps,
+    1 - 120 kbit/s, 3 - 120 kHz tone spacing, NRZ / Manchester / NRZI / GFSK)."""
+    for _ in range(1000):
+        tb = float(np.exp(rng.uniform(np.log(8e-6), np.log(1e-3))))
+        sp = float(np.exp(rng.uniform(np.log(6e3), np.log(180e3))))
+        if 0.5 <= sp * tb <= 50.0:
+            break
+    coding = str(rng.choice(['nrz', 'manchester', 'nrzi'], p=[0.45, 0.35, 0.2]))
+    gauss = rng.random() < 0.6
+    bt = float(rng.uniform(0.3, 1.0))
+    plen = float(np.exp(rng.uniform(np.log(1.5e-3), np.log(60e-3))))
+    reps = int(rng.choice([1, 2, 3, 4], p=[0.35, 0.3, 0.2, 0.15]))
+    occ = sp + 3.0 / tb + 50e3
+    rate = pick_rate(occ)
+    n = int(seconds * rate)
+    x = np.zeros(n, complex)
+    spb = tb * rate
+    nbits_pkt = max(24, int(plen / tb))
+    t = rng.uniform(0.05, 0.45)
+    while t < seconds - 0.06:
+        pre = int(rng.integers(8, 48))
+        sync = rng.integers(0, 2, int(rng.choice([16, 24, 32])))
+        nb = max(16, nbits_pkt - pre - len(sync))
+        bits = np.concatenate([np.tile([1, 0], pre // 2), sync, rng.integers(0, 2, nb)]).astype(int)
+        if coding == 'manchester':
+            ch = np.column_stack([bits, 1 - bits]).ravel()
+            per = spb / 2
+        elif coding == 'nrzi':
+            ch = np.cumsum(bits) % 2
+            per = spb
+        else:
+            ch, per = bits, spb
+        L = int(len(ch) * per)
+        idx = np.minimum((np.arange(L) / per).astype(int), len(ch) - 1)
+        lev = 2.0 * np.asarray(ch, float)[idx] - 1.0
+        if gauss and per >= 1.5:
+            sg = max(np.sqrt(np.log(2)) / (2 * np.pi * bt) * per, 0.5)
+            k = int(6 * sg) | 1
+            g = np.exp(-0.5 * ((np.arange(k) - k // 2) / sg) ** 2)
+            lev = np.convolve(lev, g / g.sum(), mode='same')
+        off = rng.uniform(-6e3, 6e3)
+        for _r in range(reps):
+            i0 = int(t * rate)
+            if i0 + L >= n:
+                t = seconds
+                break
+            f = 0.5 * sp * lev + off + keyup_drift(rng, L, rate)
+            ph = 2 * np.pi * np.cumsum(f) / rate
+            e = np.ones(L)
+            r = max(2, int(rng.uniform(2e-6, 25e-6) * rate))
+            if 2 * r < L:
+                e[:r] = np.linspace(0, 1, r)
+                e[-r:] = np.linspace(1, 0, r)
+            x[i0:i0 + L] = e * np.exp(1j * ph)
+            t += L / rate + rng.uniform(2e-3, 40e-3)
+        t += rng.uniform(0.3, 2.0)
+    return rate, x, {'bit_us': round(tb * 1e6, 1), 'spacing_khz': round(sp / 1e3, 1), 'coding': coding,
+                     'gauss': bool(gauss), 'packet_ms': round(plen * 1e3, 1), 'reps': reps, 'synth': 'ism_fsk3'}
+
+
 KINDS = {'wfm': gen_wfm, 'ism_ook': gen_ism_ook, 'ism_fsk': gen_ism_fsk, 'am': gen_am, 'ssb': gen_ssb, 'cw': gen_cw, 'carrier': gen_carrier, 'unk_fsk': gen_unk_fsk,
          'unk_psk': gen_unk_psk, 'unk_ofdm': gen_unk_ofdm, 'unk_pulse': gen_unk_pulse, 'unk_noise': gen_unk_noise,
          'p25cc': gen_p25cc, 'p25lsm': gen_p25lsm, 'nxdn48': gen_nxdn48, 'vor': gen_vor, 'dmr_ms': gen_dmr_ms,
-         'ism_fsk2': gen_ism_fsk2, 'ism_ook2': gen_ism_ook2, 'wfm_loud': gen_wfm_loud}
+         'ism_fsk2': gen_ism_fsk2, 'ism_ook2': gen_ism_ook2, 'ism_fsk3': gen_ism_fsk3, 'ism_ook3': gen_ism_ook3,
+         'sonde_dfm': gen_sonde_dfm, 'sonde_m10': gen_sonde_m10, 'wfm_loud': gen_wfm_loud}
 
 
 def main():
