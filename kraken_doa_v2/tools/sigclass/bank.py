@@ -309,6 +309,19 @@ def rc_aprs(rng, k, quick):
     return j([a], 'x.cf32', {})
 
 
+def rc_aprs_wide(rng, k, quick):
+    """Wider-deviation terrestrial + Doppler-drifting satellite APRS (View 1 coverage)."""
+    S = 6 if quick else 16
+    dev = int(rng.integers(3200, 5400))
+    a = [G('aprs', 'aprs_gen.py'), 'x.cf32', '--dev', str(dev), '--txdelay', '%.2f' % rng.uniform(0.08, 0.45)]
+    for at, _ in times(rng, S, (0.6, 1.2), (0.25, 2.5)) or [(0.3, 1.0)]:
+        src = r_call(rng) + ('-%d' % rng.integers(1, 16) if rng.random() < 0.5 else '')
+        path = str(rng.choice(['WIDE1-1', 'WIDE1-1,WIDE2-1', 'ARISS', 'RS0ISS']))
+        a += ['--at', str(at), '%s>APRS,%s:%s' % (src, path, aprs_info(rng))]
+    return j([a], 'x.cf32', {'dev': dev, 'wide': True},
+             drift=(float(rng.uniform(20, 400)), float(rng.uniform(0.5, 4.0)), int(rng.integers(1, 1 << 30))))
+
+
 def rc_v23(rng, k, quick):
     S = 6 if quick else 16
     a = [G('v23_telemetry', 'v23_gen.py'), 'x.cf32', '--dev', str(int(rng.integers(2500, 4500))), '--lead', '%.2f' % rng.uniform(0.1, 0.8),
@@ -404,6 +417,25 @@ def rc_vdl2(rng, k, quick):
             spec = 'xid:%s:%s:%.3f:%.3f' % (gs, ''.join(rng.choice(list(AL), 4)), rng.uniform(-60, 60), rng.uniform(-179, 179))
         a += ['--at', str(at), spec]
     return j([a], 'x.cf32', {})
+
+
+def rc_vdl2_sparse(rng, k, quick):
+    """Sparse real-world VDL2 channels (short D8PSK bursts with longer silent intervals)."""
+    S = 6 if quick else 16
+    a = [G('vdl2', 'vdl2_gen.py'), 'x.cf32', '--clock-ppm', '%.1f' % rng.uniform(-30, 30)]
+    ac = 'A' + r_hex(rng, 6)
+    gs = 'G' + r_hex(rng, 6)
+    for at, _ in times(rng, S, (0.05, 0.25), (0.5, 3.2)) or [(0.4, 0.2)]:
+        r = rng.random()
+        if r < 0.5:
+            spec = 'aoa:%s>%s:%s' % (ac, gs, acars_msg(rng, False))
+        elif r < 0.8:
+            spec = 'data:%s>%s:%d' % (ac, gs, rng.integers(15, 300))
+        else:
+            spec = 'rr:%s>%s' % (ac, gs)
+        a += ['--at', str(at), spec]
+    return j([a], 'x.cf32', {'sparse': True},
+             drift=(float(rng.uniform(5, 120)), float(rng.uniform(0.3, 2.0)), int(rng.integers(1, 1 << 30))))
 
 
 def rc_radiosonde(rng, k, quick):
@@ -530,6 +562,33 @@ def rc_lora(rng, k, quick):
                     'mtype': str(rng.choice(['unconf_up', 'conf_up'])), 'bytes': [int(b) for b in rng.integers(0, 256, nbytes)]})
     sc = dict(WIDE, rf_hz=rf, seconds=S, seed=int(rng.integers(1, 1 << 30)), sources=[src])
     return scene_job(G('lora', 'lora_gen.py'), sc, {'sf': sf, 'bw': bw, 'proto': proto}, rate=rate)
+
+
+def rc_lora_wide(rng, k, quick):
+    """Wideband 250 / 500 kHz sparse LoRa bursts for View 2/3 separation vs chirp radar."""
+    S = 6 if quick else 18
+    bw = float([250000, 500000][k % 2])
+    sf = int(rng.integers(7, 13))
+    rate = 480000 if bw <= 250000 else 800000
+    rf = 900e6
+    proto = str(rng.choice(['lora', 'meshtastic', 'lorawan'], p=[0.3, 0.3, 0.4]))
+    nbytes = int(rng.integers(5, 50))
+    tsym = 2 ** sf / bw
+    air = (8 + 4.25 + 8 + np.ceil(max(8 * nbytes - 4 * sf + 28, 0) / (4 * sf)) * 5) * tsym
+    period = max(air + 0.15, float(rng.uniform(0.6, 5.0)))
+    src = {'proto': proto, 'name': 'x', 'bearing': 0, 'sf': sf, 'bw': bw, 'cr': int(rng.integers(1, 5)), 'freq_mhz': rf / 1e6,
+           'level_db': 60, 'period_s': float(period), 't0': float(rng.uniform(0.05, 0.8))}
+    if proto == 'lora':
+        src['bytes'] = [int(b) for b in rng.integers(0, 256, nbytes)]
+        src['sync_word'] = int(rng.choice([0x12, 0x34, 0x2B]))
+    elif proto == 'meshtastic':
+        src.update({'from': int(rng.integers(1, 1 << 32)), 'to': 4294967295, 'id': int(rng.integers(1, 1 << 31)),
+                    'port': 'text', 'text': r_text(rng, 3, 40), 'channel': 'LongFast'})
+    else:
+        src.update({'devaddr': '0x' + r_hex(rng, 8), 'fcnt': int(rng.integers(0, 65535)), 'fport': int(rng.integers(1, 224)),
+                    'mtype': str(rng.choice(['unconf_up', 'conf_up'])), 'bytes': [int(b) for b in rng.integers(0, 256, nbytes)]})
+    sc = dict(WIDE, rf_hz=rf, seconds=S, seed=int(rng.integers(1, 1 << 30)), sources=[src])
+    return scene_job(G('lora', 'lora_gen.py'), sc, {'sf': sf, 'bw': bw, 'proto': proto, 'wide_sparse': True}, rate=rate)
 
 
 def rc_ism(fsk):
@@ -790,6 +849,25 @@ def rc_cells(tech):
     return f
 
 
+def rc_lte_offcenter(rng, k, quick):
+    """Off-center 10/20 MHz LTE (PSS/SSS outside the 2.4 MHz window) + extra 1.4 MHz (6 RB)."""
+    S = 0.5 if quick else 2.0
+    a = [G('cells', 'cell_gen.cpp'), '--secs', str(S), '--snr', '70', '--seed', str(int(rng.integers(1, 1 << 30))), '--out', 'x.cf32',
+         '--load', '%.2f' % (rng.uniform(0.03, 0.25) if rng.random() < 0.45 else rng.uniform(0.25, 1.0))]
+    t = 'ltetdd' if rng.random() < 0.25 else 'lte'
+    nrb = int(rng.choice([6, 50, 100], p=[0.25, 0.40, 0.35]))
+    if nrb == 6:
+        off = float(rng.uniform(-450e3, 450e3))
+    else:
+        max_off = 3.6e6 if nrb == 50 else 7.5e6
+        # Force off-center (>1.3 MHz away from DC) 75% of the time so classifier learns CRS + 15kHz CP without PSS/SSS
+        off = float(rng.choice([-1, 1]) * rng.uniform(1.3e6, max_off)) if rng.random() < 0.75 else float(rng.uniform(-900e3, 900e3))
+    a += ['--nrb', str(nrb), '--lte_off', '%.0f' % off]
+    cell = '%s,%d,0,0,%.1f,%.1f,%d' % (t, rng.integers(0, 504), rng.uniform(0, 5000), rng.uniform(-300, 300), rng.integers(1, 3))
+    a += ['--cell', cell]
+    return j([a], 'x.cf32', {'duplex': 'tdd' if t == 'ltetdd' else 'fdd', 'nrb': nrb, 'off_khz': round(off / 1e3)}, recentre=False)
+
+
 def rc_analogtv(rng, k, quick):
     S = 0.5 if quick else 2.0
     std = 'pal' if k % 2 == 0 else 'ntsc'
@@ -902,6 +980,28 @@ def rc_inmarsat_aero(rng, k, quick):
     return j([a], 'x.cf32', {'kind': 'burst', 'rate': br})
 
 
+def rc_inmarsat_aero_focus(rng, k, quick):
+    """Focused Classic Aero coverage on real-world modes: c8400, p10500, p600, p1200 with drift."""
+    S = 4 if quick else 12
+    aes = r_hex(rng, 6)
+    reg = r_reg(rng).replace('-', '')
+    seed = str(int(rng.integers(1, 1 << 30)))
+    pn = '%.2f' % rng.uniform(0.0, 2.5)
+    pick = k % 10
+    if pick < 4:
+        a = [G('inmarsat_aero', 'aero_gen.py'), 'x.cf32', 'c', '--seconds', str(S), '--aes', aes,
+             '--out-rate', '48000', '--start', '0.0', '--seed', seed, '--phase-noise', pn]
+        v = {'kind': 'c', 'rate': 8400, 'focus': True}
+    else:
+        br = [10500, 10500, 600, 600, 1200, 2400][pick - 4]
+        a = [G('inmarsat_aero', 'aero_gen.py'), 'x.cf32', 'p', '--rate', str(br), '--seconds', str(S),
+             '--out-rate', '48000', '--start', '0.0', '--seed', seed, '--phase-noise', pn,
+             '--script', 'acars:%s:%s:H1:A:%s' % (aes, reg, r_text(rng, 6, 40)), 'logon:' + aes, 'fill']
+        v = {'kind': 'p', 'rate': br, 'focus': True}
+    return j([a], 'x.cf32', v,
+             drift=(float(rng.uniform(2, 45)), float(rng.uniform(0.3, 3.0)), int(rng.integers(1, 1 << 30))))
+
+
 def rc_beacon121(rng, k, quick):
     S = 5 if quick else 14
     lo = int(rng.integers(300, 750))
@@ -990,36 +1090,44 @@ RECIPES = {
     'ysf': (rc_ysf, 60),
     'dstar': (rc_dstar, 64), 'tetra': (rc_tetra, 90), 'mpt1327': (rc_mpt1327, 60),
     'pocsag': (rc_pocsag, 64), 'flex': (rc_flex, 64),
-    'aprs': (rc_aprs, 90), 'v23': (rc_v23, 72), 'nfm_voice': (rc_nfm, 75),
-    'ais': (rc_ais, 90), 'acars': (rc_acars, 90), 'vdl2': (rc_vdl2, 90),
+    'aprs': (rc_split((90, rc_aprs), (40, rc_aprs_wide)), 130),
+    'v23': (rc_v23, 72), 'nfm_voice': (rc_nfm, 75),
+    'ais': (rc_ais, 90), 'acars': (rc_acars, 90),
+    'vdl2': (rc_split((90, rc_vdl2), (40, rc_vdl2_sparse)), 130),
     'radiosonde': (rc_split((16, rc_radiosonde), (24, rc_radiosonde), (24, rc_synth('sonde_dfm', 14, 4)),
-                            (16, rc_synth('sonde_m10', 14, 4))), 80),
+                            (16, rc_synth('sonde_m10', 14, 4)),
+                            (24, rc_synth('sonde_dfm', 14, 4)), (24, rc_synth('sonde_imet4', 14, 4)),
+                            (24, rc_synth('sonde_imet54', 14, 4)), (16, rc_radiosonde)), 168),
     'beacon406': (rc_beacon406, 72), 'wildlife': (rc_wildlife, 72),
-    'am_voice': (rc_synth('am', 20, 6), 75), 'ssb': (rc_synth('ssb', 20, 6), 64),
+    'am_voice': (rc_split((75, rc_synth('am', 20, 6)), (40, rc_synth('am_air', 20, 6))), 115),
+    'ssb': (rc_split((64, rc_synth('ssb', 20, 6)), (40, rc_synth('ssb_real', 20, 6))), 104),
     'cw': (rc_then(rc_synth('cw', 20, 6), 20, rc_morse), 64),
     'carrier': (rc_synth('carrier', 12, 4), 56),
     'vor': (rc_split((12, rc_vor), (12, rc_synth('vor', 16, 4)), (20, rc_vor), (20, rc_synth('vor', 16, 4))), 64),
     'ils_loc': (rc_ils_loc, 48),
-    # ISM: + sparse/short-burst variants (ism_ook3 / ism_fsk3) alongside plugin & wide-range synth
-    'lora': (rc_lora, 110),
+    # ISM: + sparse/short-burst & wideband variants alongside plugin & wide-range synth
+    'lora': (rc_split((110, rc_lora), (60, rc_lora_wide)), 170),
     'ism_ook': (rc_split((64, rc_ism(False)), (40, rc_synth('ism_ook', 6, 3)), (100, rc_synth('ism_ook2', 6, 3)),
-                         (46, rc_ism(False)), (50, rc_synth('ism_ook2', 6, 3)), (100, rc_synth('ism_ook3', 8, 3))), 400),
+                         (46, rc_ism(False)), (50, rc_synth('ism_ook2', 6, 3)), (100, rc_synth('ism_ook3', 8, 3)),
+                         (100, rc_synth('ism_ook4', 8, 3))), 500),
     'ism_fsk': (rc_split((50, rc_ism(True)), (30, rc_synth('ism_fsk', 6, 3)), (160, rc_synth('ism_fsk2', 6, 3)),
-                         (40, rc_ism(True)), (80, rc_synth('ism_fsk2', 6, 3)), (100, rc_synth('ism_fsk3', 8, 3))), 460),
+                         (40, rc_ism(True)), (80, rc_synth('ism_fsk2', 6, 3)), (100, rc_synth('ism_fsk3', 8, 3)),
+                         (100, rc_synth('ism_fsk4', 8, 3))), 560),
     'flarm': (rc_flarm, 75),
     'wfm': (rc_split((24, rc_wfm), (24, rc_synth('wfm', 8, 3)), (16, rc_synth('wfm_loud', 8, 3)),
                      (30, rc_wfm), (26, rc_synth('wfm', 8, 3)), (30, rc_synth('wfm_loud', 8, 3))), 150),
     'adsb': (rc_adsb, 40), 'uat': (rc_uat, 40), 'dme': (rc_dme, 32), 'ssr1030': (rc_ssr, 32), 'radar': (rc_radar, 60),
     'dab': (rc_dab, 44), 'dvbt': (rc_dtv('dvbt'), 80), 'dvbt2': (rc_dtv('dvbt2'), 72), 'isdbt': (rc_dtv('isdbt'), 60),
     'dtmb': (rc_dtv('dtmb'), 48), 'atsc': (rc_dtv('atsc'), 44), 'atsc3': (rc_dtv('atsc3'), 72),
-    'lte': (rc_cells('lte'), 96), 'nr': (rc_cells('nr'), 80), 'analogtv': (rc_analogtv, 32),
+    'lte': (rc_split((96, rc_cells('lte')), (64, rc_lte_offcenter)), 160),
+    'nr': (rc_cells('nr'), 80), 'analogtv': (rc_analogtv, 32),
     'unk_fsk': (rc_synth('unk_fsk', 10, 4), 140), 'unk_psk': (rc_synth('unk_psk', 8, 3), 140),
     'unk_ofdm': (rc_synth('unk_ofdm', 6, 3), 120), 'unk_pulse': (rc_synth('unk_pulse', 10, 4), 100),
     'unk_noise': (rc_synth('unk_noise', 6, 3), 100),
     # New classes (2026-12-22)
     'm17': (rc_m17, 64),
     'inmarsat_c': (rc_inmarsat_c, 64),
-    'inmarsat_aero': (rc_inmarsat_aero, 80),
+    'inmarsat_aero': (rc_split((80, rc_inmarsat_aero), (60, rc_inmarsat_aero_focus)), 140),
     'beacon121': (rc_beacon121, 56),
     'gnss': (rc_gnss('mix'), 24),
     'gnss_gps_l1': (rc_gnss('L1'), 28),
