@@ -195,7 +195,13 @@ loss under high CPU load.
 - **Per-Channel Compensation Threads**: One per non-reference channel, runs state machines
 - **Coherence Watchdog Thread**: Runs `recover_coherence()` (full recalibration) after a detected desync
 - **TCP Status Broadcaster Thread**: Broadcasts status at 2 Hz
-- **TCP Server Threads**: One each for data server, control server, and RTL-TCP server
+- **TCP Server Threads**: One each for data server, control server, and RTL-TCP server.
+  The RTL-TCP thread serves its single client itself (no worker thread since
+  2026-12-22): it owns the client socket (non-blocking, sends with a 10 s
+  no-progress deadline) and closes it once; `stop()` only `shutdown()`s it
+  under `client_mu` and closes the listener after the join (the accept is a
+  200 ms poll). Before, `stop()` closed both sockets under the threads using
+  them and a blocking `send()` after `select()` could outlast the deadline.
 
 **Synchronization:**
 - L1 / L2 / L2-raw queues: lock-free `moodycamel` queues, each paired with an atomic size counter
@@ -233,6 +239,23 @@ double-precision reference within 3.5e-7 of full scale; passes on x86, a Pi
 4 and a Pi 5). Default (automatic): CPUs - 1 threads, at most 3 - on a Pi, 3.
 `HEIMDALL_CONVERT_THREADS` / `HEIMDALL_CONVERT_BLOCK` override at startup
 (`configuration.md`).
+
+**Packing the samples to uint8** (`pack_iq_u8`, `net/tcp_common.hpp`; 8091 and
+RTL-TCP, 2026-12-22): rounded in integers, because GCC doesn't vectorize a
+float select in that loop. The std::trunc + compare form before it vectorized
+only with clang; with GCC 11 on x86 it ran scalar, 294 us per 16384-sample
+channel against 8.6 us now. With an 8091 client on the fake-dongle rig (5
+channels, i7-11800H) the `convert` thread went from 26.6 to 6.0 % of a core.
+The same byte as clamp(roundf(v), 0, 255) for every float up to 1e6, at both
+scales. Pi 4 (GCC 14, 1.8 GHz, the loop alone, a 5-channel packet): roundf +
+push_back (before 2026-10-24) 980 us, trunc + compare 2420 us, now 315 us =
+14.4 / 35.5 / 4.6 % of a core; the same bytes there too. Pi 5 not timed (GCC
+14 vectorizes it for the Cortex-A76, the trunc form not). After a change here
+check `-fopt-info-vec-optimized`.
+
+A packet's unsent tail stays put while it goes out (`TcpClient::tx_sent`);
+erasing the sent bytes moved up to 164 KB, 3 us (Pi 4: 15 us) a packet, for
+a client that is behind.
 
 **Measured** on a Pi 4 (Cortex-A72, 1.8 GHz, 1 GB) and a Pi 5 (Cortex-A76,
 2.4 GHz), each with a KrakenSDR, 100 MHz, gain 49.6, cpufreq governor at

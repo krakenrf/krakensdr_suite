@@ -1583,13 +1583,9 @@ private:
 KRAKEN_PLUGIN(MorseDecoder, {.id = "morse",
                              .name = "Morse code / ARDF foxes (CW, MCW)",
                              .category = "Amateur radio",
-                             .description = "Morse code from every keyed carrier (A1A) or keyed AF tone (A2A / MCW on AM "
-                                            "or FM) in the VFO, 3 - 50 WPM, the speed found by itself. ARDF transmitters "
-                                            "are named by their IARU codes - MOE, MOI, MOS, MOH, MO5 (foxes 1 - 5), MO (finish "
-                                            "beacon), S (spectator) - with their on-air times, cycle (classic 5 x 60 s, "
-                                            "sprint 5 x 12 s) and when each is due next; other transmitters by the callsign "
-                                            "they send. A DoA per transmitter from its own marks, an FM transmitter's (one "
-                                            "carrier, also under a strong CTCSS sub-tone) from its whole carrier",
+                             .description = "Morse from every keyed carrier or tone in the VFO (3-50 WPM), each "
+                                            "transmitter with its DoA. ARDF foxes are named (MOE ... MO5) with "
+                                            "their on-air times",
                              .version = "1.0",
                              .sample_rate = FS,
                              .min_vfo_rate = 1000,

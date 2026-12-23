@@ -1,0 +1,36 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Runs inside the image, as its user (01-run.sh): clone, build, boot service.
+set -Eeuo pipefail
+cd ~
+export DEBIAN_FRONTEND=noninteractive
+rm -rf krakensdr_suite
+# a normal clone of the public repository, so Setup Settings -> Update works
+git clone -q --no-checkout /var/tmp/suite.bundle krakensdr_suite
+cd krakensdr_suite
+git remote set-url origin "$SUITE_URL"
+git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+git update-ref refs/remotes/origin/main "$SUITE_COMMIT"
+git checkout -q -B main "$SUITE_COMMIT"
+git branch -q --set-upstream-to=origin/main main
+
+# for every Pi the image runs on, not for the machine that builds it
+echo "$SUITE_CPU" > .kraken_cpu
+JOBS="$JOBS" ./install.sh
+
+# the build is complete and nothing is left to compile at the first start
+bash scripts/check-plugins-built.sh
+scripts/autobuild.sh check
+for f in heimdall_v2/build/.flags kraken_doa_v2/obj/.flags kraken_doa_v2/plugins/lib/build/.flags; do
+    if ! grep -q -e "-mcpu=$SUITE_CPU" "$f" || grep -q native "$f"; then
+        echo "ERROR: $f is not a build for $SUITE_CPU: $(cat "$f")" >&2
+        exit 1
+    fi
+done
+
+BOOT_MODE="$SUITE_BOOT" VNC=0 ./install-pi-service.sh
+
+# install.sh made this receiver's HTTPS certificate and its authority's key:
+# run.sh makes new ones on each Pi. The same key on every card would let anyone
+# with the image pose as any KrakenSDR a phone trusts
+( cd kraken_doa_v2 && rm -rf krakensdr-ca.* server.key server.crt cert_options .make-cert.* )

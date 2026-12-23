@@ -830,31 +830,201 @@ def rc_split(*parts):
     return f
 
 
-# class -> (recipe, clips, quick clips)
+def rc_m17(rng, k, quick):
+    S = 6 if quick else 16
+    a = [G('m17', 'm17_gen.py'), 'x.cf32', '--seed', str(int(rng.integers(1, 1 << 30)))]
+    modes = []
+    calls = times(rng, S, (1.0, 4.5), (0.3, 2.5)) or [(0.4, 2.0)]
+    for at, d in calls:
+        mode = str(rng.choice(['voice', 'voice1600', 'data', 'packet', 'bert'], p=[0.45, 0.2, 0.15, 0.12, 0.08]))
+        modes.append(mode)
+        a += ['--at', str(at), '--src', r_call(rng), '--dst', 'ALL' if rng.random() < 0.4 else r_call(rng),
+              '--mode', mode, '--can', str(int(rng.integers(0, 16)))]
+        if mode == 'packet':
+            a += ['--sms', r_text(rng, 8, 60)]
+        else:
+            a += ['--dur', str(d)]
+            if mode in ('voice1600', 'data'):
+                a += ['--data', r_text(rng, 8, 24)]
+        if rng.random() < 0.25 and mode in ('voice', 'voice1600'):
+            a += ['--enc', str(rng.choice(['scr8', 'scr16', 'aes128', 'aes256']))]
+        if rng.random() < 0.3 and mode in ('voice', 'voice1600'):
+            a += ['--text', r_text(rng, 4, 26)]
+        if rng.random() < 0.2 and mode in ('voice', 'voice1600'):
+            a += ['--late', str(int(rng.integers(2, 12)))]
+        if rng.random() < 0.2 and mode != 'voice1600':
+            a += ['--v3', '1']
+    return j([a], 'x.cf32', {'modes': sorted(set(modes))})
+
+
+def rc_inmarsat_c(rng, k, quick):
+    nfr = 1 if quick else 2
+    orig = int(rng.choice([144, 145, 244, 344, 44, 101, 102, 104, 112, 201, 301]))
+    a = [G('inmarsat_c', 'inmc_gen.py'), 'x.cf32', '--rate', '48000', '--frames', str(nfr),
+         '--start-symbol', str(int(rng.integers(0, 6000))),
+         '--drift', '%.2f' % rng.uniform(-0.5, 0.5),
+         '--seed', str(int(rng.integers(1, 1 << 30))),
+         '--origin', str(orig), '--frame0', str(int(rng.integers(0, 9999))),
+         '--lead', '0', '--tail', '0',
+         '--egc', '31:%02X:%d:%d:%s' % (int(rng.integers(1, 22)), int(rng.choice([101, 102, 114, 212])),
+                                        int(rng.integers(1, 9999)), r_text(rng, 20, 120))]
+    if rng.random() < 0.5:
+        a += ['--invert']
+    return j([a], 'x.cf32', {'origin': orig, 'frames': nfr})
+
+
+def rc_inmarsat_aero(rng, k, quick):
+    S = 4 if quick else 12
+    # Cover all Classic Aero modes: P-channel (600/1200/2400/4800/10500), C-channel (8400), and R/T bursts
+    mode_pick = k % 10
+    aes = r_hex(rng, 6)
+    reg = r_reg(rng).replace('-', '')
+    seed = str(int(rng.integers(1, 1 << 30)))
+    pn = '%.2f' % rng.uniform(0.0, 2.0)
+    if mode_pick < 6:
+        br = [600, 1200, 2400, 4800, 10500, 10500][mode_pick]
+        a = [G('inmarsat_aero', 'aero_gen.py'), 'x.cf32', 'p', '--rate', str(br), '--seconds', str(S),
+             '--out-rate', '48000', '--start', '0.0', '--seed', seed, '--phase-noise', pn,
+             '--script', 'acars:%s:%s:H1:A:%s' % (aes, reg, r_text(rng, 6, 40)), 'logon:' + aes, 'fill']
+        return j([a], 'x.cf32', {'kind': 'p', 'rate': br})
+    if mode_pick < 8:
+        a = [G('inmarsat_aero', 'aero_gen.py'), 'x.cf32', 'c', '--seconds', str(S), '--aes', aes,
+             '--out-rate', '48000', '--start', '0.0', '--seed', seed, '--phase-noise', pn]
+        return j([a], 'x.cf32', {'kind': 'c', 'rate': 8400})
+    br = int(rng.choice([600, 1200, 10500]))
+    a = [G('inmarsat_aero', 'aero_gen.py'), 'x.cf32', 'burst', '--rate', str(br), '--seconds', str(S),
+         '--out-rate', '48000', '--seed', seed, '--phase-noise', pn]
+    t = rng.uniform(0.15, 0.6)
+    while t < S - 1.5:
+        item = ('acars:%s:%s:H1:A:M01A%s' % (aes, reg, r_text(rng, 6, 30))) if rng.random() < 0.6 else ('logon:' + aes)
+        a += ['--at', '%.2f' % t, item]
+        t += rng.uniform(0.6, 2.5)
+    return j([a], 'x.cf32', {'kind': 'burst', 'rate': br})
+
+
+def rc_beacon121(rng, k, quick):
+    S = 5 if quick else 14
+    lo = int(rng.integers(300, 750))
+    hi = int(rng.integers(max(lo + 700, 1100), 1700))
+    sr = round(float(rng.uniform(2.0, 4.2)), 2)
+    dr = str(rng.choice(['down', 'down', 'up', 'updown']))
+    sh = str(rng.choice(['linear', 'exp']))
+    wv = str(rng.choice(['square', 'square', 'sine']))
+    duty = round(float(rng.uniform(0.33, 0.62)), 2)
+    depth = round(float(rng.uniform(0.82, 1.0)), 2)
+    a = [G('beacon121', 'beacon121_gen.py'), 'x.cf32', '--rate', '48000', '--seconds', str(S),
+         '--seed', str(int(rng.integers(1, 1 << 30))), '--kind', 'beacon',
+         '--lo', str(lo), '--hi', str(hi), '--sweep-rate', str(sr), '--dir', dr,
+         '--shape', sh, '--wave', wv, '--duty', str(duty), '--depth', str(depth),
+         '--drift', '%.1f' % rng.uniform(-40, 40), '--rate-wobble', '%.1f' % rng.uniform(0, 4)]
+    if rng.random() < 0.25:
+        a += ['--pause-every', '%.1f' % rng.uniform(4.0, 8.0), '--pause-len', '%.2f' % rng.uniform(0.5, 1.5),
+              '--pause-first', '%.2f' % rng.uniform(1.0, 3.0)]
+        if rng.random() < 0.5:
+            a += ['--morse', 'P']
+    elif rng.random() < 0.2:
+        a += ['--keyed', '%.2f,%.2f' % (rng.uniform(0.6, 1.5), rng.uniform(0.6, 1.5))]
+    return j([a], 'x.cf32', {'dir': dr, 'wave': wv, 'sweep_rate': sr}, recentre=False)
+
+
+def rc_morse(rng, k, quick):
+    S = 6 if quick else 16
+    wpm = round(float(rng.uniform(6, 34)), 1)
+    txt = ' '.join(r_call(rng) if rng.random() < 0.5 else r_text(rng, 2, 8, AL + '0123456789')
+                   for _ in range(int(rng.integers(2, 6))))
+    a = [G('morse', 'morse_gen.py'), 'x.cf32', '--rate', '48000', '--seconds', str(S),
+         '--seed', str(int(rng.integers(1, 1 << 30))), '--mode', 'cw',
+         '--text', txt, '--wpm', str(wpm), '--rise', '%.1f' % rng.uniform(2, 10),
+         '--jitter', '%.2f' % (rng.uniform(0.03, 0.15) if rng.random() < 0.5 else 0.0),
+         '--drift', '%.1f' % rng.uniform(-25, 25)]
+    if rng.random() < 0.3 and wpm > 12:
+        a += ['--farnsworth', '%.1f' % rng.uniform(6, wpm - 3)]
+    return j([a], 'x.cf32', {'wpm': wpm, 'gen': 'morse'}, recentre=False)
+
+
+def rc_gnss(band_mode):
+    def f(rng, k, quick):
+        S = 0.6 if quick else 1.2
+        lat = round(float(rng.uniform(-55, 55)), 3)
+        lon = round(float(rng.uniform(-175, 175)), 3)
+        tow = int(rng.integers(1000, 600000))
+        sats = int(rng.integers(6, 13))
+        seed = int(rng.integers(1, 1 << 30))
+        if band_mode == 'L1':
+            band = 'L1'
+            const = str(rng.choice(['GPS', 'GPS,GAL', 'GPS,GAL,BDS', 'GPS,SBAS', 'GPS,GAL,QZSS']))
+        elif band_mode == 'B1I':
+            band, const = 'B1I', 'BDS'
+        elif band_mode == 'G1':
+            band, const = 'G1', 'GLO'
+        else:
+            if k % 2 == 0:
+                band, const = 'L5', 'IRN'
+            else:
+                band = 'L1'
+                const = str(rng.choice(['GPS,GAL,BDS', 'GPS,GAL,SBAS,QZSS']))
+        a = [G('gnss', 'gnss_gen.cpp'), 'x.cf32', '--lat', str(lat), '--lon', str(lon),
+             '--band', band, '--const', const, '--seconds', str(S), '--channels', '1',
+             '--cn0', '105', '--sats', str(sats), '--tow', str(tow), '--seed', str(seed),
+             '--clock-ppm', '%.2f' % rng.uniform(-1.5, 1.5), '--format', 'cf32']
+        v = {'band': band, 'const': const, 'sats': sats}
+        if band == 'G1' and rng.random() < 0.6:
+            ch_shift = int(rng.integers(-3, 4))
+            rf = 1601.71875e6 + ch_shift * 562.5e3
+            a += ['--rf', '%.0f' % rf]
+            v['rf_mhz'] = round(rf / 1e6, 3)
+        return j([a], 'x.cf32', v, recentre=False)
+    return f
+
+
+# class -> (recipe, clips)
+# Existing indices 0 .. N_old-1 keep their exact original recipes so bank.py resumes cleanly.
 RECIPES = {
-    'dmr': (rc_then_synth(rc_dmr, 32, 'dmr_ms', 16, 4), 40),     # + mobile-to-repeater bursts (synth.py)
+    'dmr': (rc_split((32, rc_dmr), (8, rc_synth('dmr_ms', 16, 4)), (40, rc_dmr), (20, rc_synth('dmr_ms', 16, 4))), 100),
     # P25 Phase 1: voice calls in C4FM (p25_gen.py), a C4FM control channel, CQPSK / LSM (synth.py)
-    'p25p1': (rc_split((24, rc_p25p1), (12, rc_synth('p25cc', 16, 4)), (12, rc_synth('p25lsm', 16, 4))), 48),
-    'p25p2': (rc_p25p2, 24),
+    'p25p1': (rc_split((24, rc_p25p1), (12, rc_synth('p25cc', 16, 4)), (12, rc_synth('p25lsm', 16, 4)),
+                       (36, rc_p25p1), (18, rc_synth('p25cc', 16, 4)), (18, rc_synth('p25lsm', 16, 4))), 120),
+    'p25p2': (rc_p25p2, 64),
     # NXDN96 (nxdn_gen.py) and NXDN48 (synth.py)
-    'nxdn': (rc_then_synth(rc_nxdn, 20, 'nxdn48', 16, 4), 32), 'ysf': (rc_ysf, 20),
-    'dstar': (rc_dstar, 24), 'tetra': (rc_tetra, 36), 'mpt1327': (rc_mpt1327, 16), 'pocsag': (rc_pocsag, 24), 'flex': (rc_flex, 24),
-    'aprs': (rc_aprs, 40), 'v23': (rc_v23, 30), 'nfm_voice': (rc_nfm, 30), 'ais': (rc_ais, 40), 'acars': (rc_acars, 40),
-    'vdl2': (rc_vdl2, 40), 'radiosonde': (rc_radiosonde, 16), 'beacon406': (rc_beacon406, 30), 'wildlife': (rc_wildlife, 30),
-    'am_voice': (rc_synth('am', 20, 6), 30), 'ssb': (rc_synth('ssb', 20, 6), 24), 'cw': (rc_synth('cw', 20, 6), 20),
-    'carrier': (rc_synth('carrier', 12, 4), 20), 'vor': (rc_then_synth(rc_vor, 12, 'vor', 16, 4), 24), 'ils_loc': (rc_ils_loc, 12),
-    # ISM (2026-11-22): + generic FSK over the whole bit-time / tone-spacing range (ism_fsk2,
-    # clips 80-239) and OOK with long / very short / shallow keying and ASK (ism_ook2, 104-203)
-    'lora': (rc_lora, 48),
-    'ism_ook': (rc_then(rc_then_synth(rc_ism(False), 64, 'ism_ook', 6, 3), 104, rc_synth('ism_ook2', 6, 3)), 204),
-    'ism_fsk': (rc_then(rc_then_synth(rc_ism(True), 50, 'ism_fsk', 6, 3), 80, rc_synth('ism_fsk2', 6, 3)), 240), 'flarm': (rc_flarm, 30),
-    # + loud, dense stations (wfm_loud, clips 48-63: real ones are detected 100-130 kHz wide)
-    'wfm': (rc_then(rc_then_synth(rc_wfm, 24, 'wfm', 8, 3), 48, rc_synth('wfm_loud', 8, 3)), 64), 'adsb': (rc_adsb, 16), 'uat': (rc_uat, 16), 'dme': (rc_dme, 12), 'ssr1030': (rc_ssr, 12), 'radar': (rc_radar, 24),
-    'dab': (rc_dab, 16), 'dvbt': (rc_dtv('dvbt'), 32), 'dvbt2': (rc_dtv('dvbt2'), 30), 'isdbt': (rc_dtv('isdbt'), 24),
-    'dtmb': (rc_dtv('dtmb'), 18), 'atsc': (rc_dtv('atsc'), 16), 'atsc3': (rc_dtv('atsc3'), 28),
-    'lte': (rc_cells('lte'), 40), 'nr': (rc_cells('nr'), 32), 'analogtv': (rc_analogtv, 12),
-    'unk_fsk': (rc_synth('unk_fsk', 10, 4), 60), 'unk_psk': (rc_synth('unk_psk', 8, 3), 60), 'unk_ofdm': (rc_synth('unk_ofdm', 6, 3), 50),
-    'unk_pulse': (rc_synth('unk_pulse', 10, 4), 40), 'unk_noise': (rc_synth('unk_noise', 6, 3), 40),
+    'nxdn': (rc_split((20, rc_nxdn), (12, rc_synth('nxdn48', 16, 4)), (28, rc_nxdn), (20, rc_synth('nxdn48', 16, 4))), 80),
+    'ysf': (rc_ysf, 60),
+    'dstar': (rc_dstar, 64), 'tetra': (rc_tetra, 90), 'mpt1327': (rc_mpt1327, 60),
+    'pocsag': (rc_pocsag, 64), 'flex': (rc_flex, 64),
+    'aprs': (rc_aprs, 90), 'v23': (rc_v23, 72), 'nfm_voice': (rc_nfm, 75),
+    'ais': (rc_ais, 90), 'acars': (rc_acars, 90), 'vdl2': (rc_vdl2, 90),
+    'radiosonde': (rc_split((16, rc_radiosonde), (24, rc_radiosonde), (24, rc_synth('sonde_dfm', 14, 4)),
+                            (16, rc_synth('sonde_m10', 14, 4))), 80),
+    'beacon406': (rc_beacon406, 72), 'wildlife': (rc_wildlife, 72),
+    'am_voice': (rc_synth('am', 20, 6), 75), 'ssb': (rc_synth('ssb', 20, 6), 64),
+    'cw': (rc_then(rc_synth('cw', 20, 6), 20, rc_morse), 64),
+    'carrier': (rc_synth('carrier', 12, 4), 56),
+    'vor': (rc_split((12, rc_vor), (12, rc_synth('vor', 16, 4)), (20, rc_vor), (20, rc_synth('vor', 16, 4))), 64),
+    'ils_loc': (rc_ils_loc, 48),
+    # ISM: + sparse/short-burst variants (ism_ook3 / ism_fsk3) alongside plugin & wide-range synth
+    'lora': (rc_lora, 110),
+    'ism_ook': (rc_split((64, rc_ism(False)), (40, rc_synth('ism_ook', 6, 3)), (100, rc_synth('ism_ook2', 6, 3)),
+                         (46, rc_ism(False)), (50, rc_synth('ism_ook2', 6, 3)), (100, rc_synth('ism_ook3', 8, 3))), 400),
+    'ism_fsk': (rc_split((50, rc_ism(True)), (30, rc_synth('ism_fsk', 6, 3)), (160, rc_synth('ism_fsk2', 6, 3)),
+                         (40, rc_ism(True)), (80, rc_synth('ism_fsk2', 6, 3)), (100, rc_synth('ism_fsk3', 8, 3))), 460),
+    'flarm': (rc_flarm, 75),
+    'wfm': (rc_split((24, rc_wfm), (24, rc_synth('wfm', 8, 3)), (16, rc_synth('wfm_loud', 8, 3)),
+                     (30, rc_wfm), (26, rc_synth('wfm', 8, 3)), (30, rc_synth('wfm_loud', 8, 3))), 150),
+    'adsb': (rc_adsb, 40), 'uat': (rc_uat, 40), 'dme': (rc_dme, 32), 'ssr1030': (rc_ssr, 32), 'radar': (rc_radar, 60),
+    'dab': (rc_dab, 44), 'dvbt': (rc_dtv('dvbt'), 80), 'dvbt2': (rc_dtv('dvbt2'), 72), 'isdbt': (rc_dtv('isdbt'), 60),
+    'dtmb': (rc_dtv('dtmb'), 48), 'atsc': (rc_dtv('atsc'), 44), 'atsc3': (rc_dtv('atsc3'), 72),
+    'lte': (rc_cells('lte'), 96), 'nr': (rc_cells('nr'), 80), 'analogtv': (rc_analogtv, 32),
+    'unk_fsk': (rc_synth('unk_fsk', 10, 4), 140), 'unk_psk': (rc_synth('unk_psk', 8, 3), 140),
+    'unk_ofdm': (rc_synth('unk_ofdm', 6, 3), 120), 'unk_pulse': (rc_synth('unk_pulse', 10, 4), 100),
+    'unk_noise': (rc_synth('unk_noise', 6, 3), 100),
+    # New classes (2026-12-22)
+    'm17': (rc_m17, 64),
+    'inmarsat_c': (rc_inmarsat_c, 64),
+    'inmarsat_aero': (rc_inmarsat_aero, 80),
+    'beacon121': (rc_beacon121, 56),
+    'gnss': (rc_gnss('mix'), 24),
+    'gnss_gps_l1': (rc_gnss('L1'), 28),
+    'gnss_beidou_b1i': (rc_gnss('B1I'), 20),
+    'gnss_glonass_l1of': (rc_gnss('G1'), 20),
 }
 
 
@@ -1027,7 +1197,7 @@ def precompile(work):
     """the .cpp generators, one at a time (make_testsignal.run compiles into WORK/.bin)"""
     wd = os.path.join(work, 'tmp', '_compile')
     os.makedirs(wd, exist_ok=True)
-    for cpp in (G('dab', 'dab_gen.cpp'), G('dtv', 'sfn_gen.cpp'), G('cells', 'cell_gen.cpp')):
+    for cpp in (G('dab', 'dab_gen.cpp'), G('dtv', 'sfn_gen.cpp'), G('cells', 'cell_gen.cpp'), G('gnss', 'gnss_gen.cpp')):
         with open(os.path.join(wd, 'log.txt'), 'w') as log, contextlib.redirect_stdout(io.StringIO()):
             try:     # compiled, then run with a bad option: exits non-zero, the binary stays
                 mts.run([cpp, '--selftest-none'], wd, work, PLUGINS, log)
@@ -1111,7 +1281,8 @@ def main():
         n = 2 if o.quick else (o.clips or RECIPES[c][1])
         tasks += [(c, k, o.quick, work, o.seed) for k in range(n)]
     # wide generators first (the longest), then the rest
-    slow = ('dab', 'dvbt', 'dvbt2', 'isdbt', 'dtmb', 'atsc', 'atsc3', 'lte', 'nr', 'adsb', 'uat', 'dme', 'ssr1030', 'radar', 'analogtv')
+    slow = ('dab', 'dvbt', 'dvbt2', 'isdbt', 'dtmb', 'atsc', 'atsc3', 'lte', 'nr', 'adsb', 'uat', 'dme', 'ssr1030', 'radar', 'analogtv',
+            'gnss', 'gnss_gps_l1', 'gnss_beidou_b1i', 'gnss_glonass_l1of')
     tasks.sort(key=lambda t: 0 if t[0] in slow else 1)
     t0 = time.time()
     nok = nfail = nskip = 0

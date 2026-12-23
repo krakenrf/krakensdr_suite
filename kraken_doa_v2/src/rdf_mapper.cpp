@@ -299,8 +299,8 @@ void sampler() {
             // every heading source (a GPS with a compass: both, whichever one the station uses)
             bool gps_v = false, cmp_v = false;
             double gps_h = 0, cmp_h = 0;
-            if (sl.source == LocationSource::GPS) {
-                const GpsFix gf = gps_client.get();
+            if (source_moves(sl.source)) {   // GPS, the phone
+                const GpsFix gf = station_gps_fix(sl.source);
                 gps_v = gf.track_valid;
                 gps_h = gf.track;
                 cmp_v = gf.has_compass;
@@ -343,8 +343,8 @@ void sampler() {
         else if (!fixed && !sl.from_compass) cal_state = "no_heading";
         else if (!fixed && sl.speed > 1.0) cal_state = "moving";
         else if (doa_is_calibrating()) cal_state = "calibrating";
-        if (cal_on && sl.source == LocationSource::GPS) {
-            const GpsFix gf = gps_client.get();
+        if (cal_on && source_moves(sl.source)) {
+            const GpsFix gf = station_gps_fix(sl.source);
             if (gf.mode >= 3 && is_finite_value(gf.alt)) st_alt = gf.alt;
         }
         bool cal_noted = false;
@@ -605,8 +605,8 @@ void sampler() {
                 std::vector<tdoa::CalPacket> cps;
                 td->take_cal(&cps);
                 if (cal_on && std::strcmp(cal_state, "ok") == 0) {
-                    // steering angle = heading - array offset - compass bearing
-                    const double off = mp.getArrayOffset(), f_hz = mp.getEffectiveFrequency();
+                    // steering angle = heading - off - compass bearing (off counter-clockwise, the array offset clockwise)
+                    const double off = -mp.getArrayOffset(), f_hz = mp.getEffectiveFrequency();
                     for (const auto& c : cps)
                         array_cal::add(c.R, c.id, c.lat, c.lon, c.alt_m, sl.lat, sl.lon, st_alt, sl.heading, fixed, off, f_hz);
                 }
@@ -1047,6 +1047,15 @@ void request_full() {
     std::lock_guard<std::mutex> lk(SH().mu);
     SH().full = true;
     SH().talkers_full = true;
+}
+
+bool estimate(int vfo, double* lat, double* lon) {
+    std::lock_guard<std::mutex> lk(SH().mu);
+    const auto it = SH().v.find(Key{vfo, ""});
+    if (it == SH().v.end() || !it->second.est.valid) return false;
+    *lat = it->second.est.lat;
+    *lon = it->second.est.lon;
+    return true;
 }
 
 std::string status_message(bool peek, bool withhold_private) {

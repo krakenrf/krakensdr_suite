@@ -51,7 +51,8 @@ make -C plugins PLUGIN=<id>    # one plugin (a failing plugin only warns in the 
 - `tools/`: offline benches and validators (`decim_bench.cpp`,
   `digi_test.cpp`, `replay_validate.mjs`, `pathloss_validate.mjs`,
   `range_validate.mjs`, `rdf_sim.cpp`, `theme_palette.py`,
-  `band_table_check.py`).
+  `band_table_check.py`); `tools/pagetest/` the page-test kit (test
+  receiver on free ports, fake heimdall, headless Chromium on the GPU).
 
 ## Threads and the command path
 
@@ -105,6 +106,9 @@ The page (`kraken_doa.html`)
   (`helpTip()`) or a `title`. A `title` becomes `data-tip` on first use, so
   read help text with `tipText(el)`, never `el.title`. A new sidebar box
   needs its own `data-sb` key (`docs/dev/sidebar.md`).
+- Text is short: a tooltip one sentence (<= 90 characters), a `?` tip at
+  most three (<= 280), a message <= 80, a refusal <= 100; no mechanism or
+  history (`docs/dev/sidebar.md` *Text length*).
 - Pictograms via `icon('name')`, never emoji (`docs/dev/icons.md`).
 - No browser dialogs: `uiConfirm` / `uiAlert` / `uiPrompt` (promises; the
   verb on the button).
@@ -158,10 +162,16 @@ Sandboxes and secrets
   (`ControlHandler::handle_page_message`) - never from the replay, the
   assistant, test transmissions or scanners - and never persisted:
   - `POWER:` restart / reboot / shutdown (`docs/dev/power.md`)
+  - `WIFI_COUNTRY:` a Raspberry Pi's WiFi country; the OS keeps it (`docs/dev/wifi-country.md`)
   - `ANT_BIAS:` antenna bias tees; refused during playback (`docs/dev/bias-tees.md`)
   - `UPDATE:` git fetch + fast-forward, never losing local work (`docs/dev/update.md`)
   - `SUBMIT_*` Send IQ to KrakenRF; refused during playback (`docs/dev/send-iq.md`)
   - `OFFMAP_ADD:` / `_DEL:` / `_RENAME:` saved map areas; allowed during playback (`docs/dev/offline-maps.md`)
+  - `ROADS_DEL:`, `ROADS_CAT:`, `ROADS_ASK:`, `ROADS_GET:` road data for directions (`ROADS_CAT` / `ROADS_ASK` answered to the asking page alone); allowed during playback (`docs/dev/navigation.md`)
+  - `NAV_GO:` / `NAV_STOP:` directions to a place or a VFO's estimate; the destination is never
+    saved or printed; allowed during playback (`docs/dev/nav-router.md`)
+  - `PHONE_FEED:` / `PHONE_FIX:` the location source Phone: a page's own position, taken only from
+    the socket that claimed it, never printed (`docs/dev/nav-phone-position.md`)
   - `DIGITAL_SECRET:` decoder keys in `secrets/decoder_secrets.json`
     (folder 0700, file 0600): values never to a page, the assistant, a log
     or a recording; private output not Kept stays live only
@@ -169,18 +179,21 @@ Sandboxes and secrets
 
 ## Testing a change
 
-No automated suite in the repo; write tests in the job's scratch directory
-(not committed):
-- A TEST build: a copy of the tree with the ports in `include/config.hpp`
-  moved (e.g. 2808x / 2809x) plus `KRAKEN_AI_MCP_PORT`, run from a scratch
-  directory (own `doa_settings.json`), exe renamed (e.g. `kraken_doa_test`):
-  run.sh's and the Windows launcher's stale-process sweeps kill any
-  `kraken_doa`. Never test against the live stack's ports or settings.
-- A fake heimdall in Python streaming synthetic 8091 packets (UCA scene,
-  tones at known bearings, noise flag, retunes) and obeying 8092.
-- UI checks in headless Chromium over DevTools with real mouse / key events
-  (`.click()` doesn't focus); Chromium needs `--no-proxy-server
-  --password-store=basic` or page loads stall on the keyring.
+No automated suite in the repo; the harness is `tools/pagetest/` (read its
+README), the tests themselves go in the job's scratch directory (not
+committed):
+- A TEST receiver: any build, started by `tools/pagetest/stack.py` on a
+  free port block (`KRAKEN_*_PORT`, `include/net_ports.hpp` - no build per
+  port block), from a scratch directory (own `doa_settings.json`, scratch
+  `HOME`), under a job-unique name that isn't `kraken_doa*` (run.sh's and
+  the Windows launcher's stale-process sweeps kill any `kraken_doa`),
+  stopped by pid only. Never test against the live stack's ports or settings.
+- A fake heimdall (`tools/pagetest/fake_heimdall.py`): synthetic 8091
+  packets of a UCA scene (signals at known bearings, noise flag, retunes),
+  obeying 8092.
+- UI checks in headless Chromium over DevTools (`tools/pagetest/cdp.py`)
+  with real mouse / key events (`.click()` doesn't focus), WebGL on the GPU
+  (SwiftShader costs ~7 cores per browser while a map moves).
 - Decoders: `plugins/<id>/build/decoder --file x.cf32 [--channels 5 --uca R]`
   offline, and the debug playback end to end.
 - Pi CPU: compare `perf stat -e cycles:u`, not CPU % (the governor swings it).
@@ -212,6 +225,9 @@ No automated suite in the repo; write tests in the job's scratch directory
 | Plugin video frames | `plugins/SDK.md` *Video frames* |
 | Map pane, decoder map points, the online vector map (Layers → Vector); station on the map; map search | `map.md`, `station-on-map.md`, `map-search.md` |
 | Offline maps (saved map areas, MBTiles files, `/maptiles`, `OFFMAP_*`; vector maps: Download a map, MapLibre GL, `web_vendor/` + `/vendor`) | `offline-maps.md` |
+| Navigation (offline directions: road data from an OSM extract - `--roads-import`, `roads/`, `/roads_upload`, `ROADS_*`; the contract, then one file per part) | `navigation.md`, `nav-road-file.md`, `nav-road-store.md`, `nav-road-download.md`, `nav-router.md`, `nav-page.md`, `nav-view.md` |
+| Road data downloaded by the receiver (the extract server's region list, `ROADS_CAT` / `ROADS_ASK` / `ROADS_GET`, `roads_fetch.cpp`, `https::stream`, `WebSocketServer::send_to_page`; Add file on a slow link) | `nav-road-download.md` |
+| Location source Phone (a page's Geolocation as the station's position, `PHONE_*`, `mobile_pos.cpp`; `source_moves()` / `station_gps_fix()` for every place that follows a moving station; the Home Screen manifest and icons) | `nav-phone-position.md` |
 | Saved frequencies; saved-frequency scan | `saved-frequencies.md`, `saved-frequency-scan.md` |
 | Trunk following (grants -> voice VFOs, control-channel search, `TRUNK_*`) | `trunk-following.md` |
 | OSM masts; viewshed; path loss | `osm-masts.md`, `viewshed.md`, `path-loss.md` |
@@ -224,5 +240,5 @@ No automated suite in the repo; write tests in the job's scratch directory
 | Decoder data log; Voice to Text | `decoder-log.md`, `voice-to-text.md` |
 | AI assistant; web mapper | `ai-assistant.md`, `web-mapper.md` |
 | HTTPS certificate | `https-certificate.md` |
-| Restart / Shut down; Update; antenna bias tees | `power.md`, `update.md`, `bias-tees.md` |
+| Restart / Shut down; a Pi's WiFi country; Update; antenna bias tees | `power.md`, `wifi-country.md`, `update.md`, `bias-tees.md` |
 | Hot paths, DC correction, MUSIC gates (`DOA_DEBUG:`), common issues | `reference.md` |

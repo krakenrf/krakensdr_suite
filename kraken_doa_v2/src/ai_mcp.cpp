@@ -34,6 +34,7 @@
 #include "continuous_scanner.hpp"
 #include "control_handler.hpp"
 #include "power.hpp"
+#include "wifi_country.hpp"
 #include "updater.hpp"
 #include "submit.hpp"
 #include "offline_maps.hpp"
@@ -1198,6 +1199,8 @@ std::string cmd(const std::string& c) {
     if (power::is_command(c))
         return "Refused: restarting, rebooting or shutting down is only for the user (the page's Restart / Shut down "
                "buttons) - the assistant may not do it";
+    if (wificc::is_command(c))
+        return "Refused: the WiFi country is only for the user (Setup Settings -> System) - the assistant may not set it";
     // ⬇ updating the software: the same (updater.cpp refuses it too)
     if (updater::is_command(c))
         return "Refused: checking for and installing software updates is only for the user (Setup Settings -> Update) "

@@ -254,10 +254,10 @@ commit and built by `make` as a static library without FFTW / libfec
 
 | Constant | Default | Notes |
 |----------|---------|-------|
-| `WEB_PORT` | `8080` | Browser UI (HTTPS/WSS) |
-| `DOA_HTTP_PORT` | `8081` | Plain HTTP `DOA_value.html` (Android app) |
-| `TCP_DATA_PORT` | `8091` | Heimdall IQ stream |
-| `TCP_CONTROL_PORT` | `8092` | Heimdall control (JSON) |
+| `WEB_PORT` | `8080` | Browser UI (HTTPS/WSS); `KRAKEN_WEB_PORT` at run time |
+| `DOA_HTTP_PORT` | `8081` | Plain HTTP `DOA_value.html` (Android app); `KRAKEN_DOA_HTTP_PORT` |
+| `TCP_DATA_PORT` | `8091` | Heimdall IQ stream; `KRAKEN_HEIMDALL_DATA_PORT` |
+| `TCP_CONTROL_PORT` | `8092` | Heimdall control (JSON); `KRAKEN_HEIMDALL_CONTROL_PORT` |
 | `SAMPLE_RATE` | `2.4e6` | Must match server |
 | `FFT_SIZE` | `16384` | Default; runtime-selectable in UI |
 | `MAX_CHANNELS` / `DOA_NUM_ELEMENTS` | `5` | Antenna channels |

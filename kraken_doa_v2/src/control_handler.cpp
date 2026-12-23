@@ -42,12 +42,16 @@
 #include "digital/dig_plugin.hpp"
 #include "utils/parse_num.hpp"
 #include "power.hpp"
+#include "wifi_country.hpp"
 #include "updater.hpp"
 #include "antenna_bias.hpp"
 #include "edu_cal.hpp"
 #include "edu_stats_service.hpp"
 #include "submit.hpp"
 #include "offline_maps.hpp"
+#include "mobile_pos.hpp"
+#include "nav_guide.hpp"
+#include "roads_store.hpp"
 #include "cert_status.hpp"
 #include <string>
 #include <utility>
@@ -367,6 +371,9 @@ static bool is_query_command(string_view msg) {
            msg.starts_with("TUNER_") || msg.starts_with("TUNERS:") ||
            // sweep mode: {"sweep":...} broadcasts (the handlers save their settings)
            msg.starts_with("SWEEP_") ||
+           // road data for directions: {"roads":...} broadcasts (ROADS_DEL: page-only, never saved)
+           msg.starts_with("ROADS_") ||
+           msg.starts_with("NAV_") ||          // directions: {"nav":...} broadcasts (page-only, never saved)
            msg.starts_with("FFT_DECIMATION:");    // removed setting, ignored
 }
 
@@ -739,6 +746,8 @@ vector<string> ControlHandler::get_connect_sync_messages() {
     out.push_back(sweep::state_json());
     // ⏻ / ↻ the power actions this installation offers (and one in progress)
     out.push_back(power::state_message());
+    // a Raspberry Pi's WiFi country ("" on any other computer)
+    if (std::string wc = wificc::state_message(); !wc.empty()) out.push_back(std::move(wc));
     // ⬇ the checkout, its upstream and the last check for updates
     out.push_back(updater::state_message());
     // the antenna bias tees as heimdall reports them (also in every system_status)
@@ -754,6 +763,12 @@ vector<string> ControlHandler::get_connect_sync_messages() {
     out.push_back(sigsvc::state_json());
     // Offline maps: the saved sets and areas ("" before the store started)
     if (std::string om = offmap::state_message(); !om.empty()) out.push_back(std::move(om));
+    // the location source Phone: who gives the position, how fresh (mobile_pos.cpp)
+    out.push_back(mobilepos::state_message());
+    // Road data for directions: the regions ("" before the store started)
+    if (std::string rd = roads::state_message(); !rd.empty()) out.push_back(std::move(rd));
+    // Directions: {"nav"}, then {"nav_route"} while there is a route (rule G7)
+    for (auto& m : nav::sync_messages()) out.push_back(std::move(m));
     std::lock_guard<std::mutex> lock(sync_store_mutex);
     for (const auto& [key, cmd] : sync_replay_store) {
         out.push_back(make_sync_cmd_json(cmd));
@@ -2064,7 +2079,7 @@ void ControlHandler::handle_message_impl(string_view message) {
         cout << "MUSIC custom-array output mode set to " << mode_str << " for all processors" << endl;
     }
     else if (message.starts_with("ARRAY_OFFSET:")) {
-        // Array orientation offset added to the reported DoA (degrees).
+        // How far the array is turned on its mount, degrees clockwise.
         float offset = wrap_degrees(parse_float(message, 13));  // MUSIC wraps it the same way
         forEachMusicProcessor([&](auto* mp) { mp->setArrayOffset(offset); });
         set_applied("ARRAY_OFFSET:", offset, 2);
@@ -3546,6 +3561,10 @@ string ControlHandler::apply_command(string_view message) {
         // the settings schema), not echoed, never replayed
         if (power::is_command(message))
             return power::handle_command(message, from_page && !g_replaying_settings.load());
+        // A Raspberry Pi's WiFi country (wifi_country.cpp): the same - the operating
+        // system keeps it, not the settings file
+        if (wificc::is_command(message))
+            return wificc::handle_command(message, from_page && !g_replaying_settings.load());
         // ⬇ Update (updater.cpp): the same - a page's own socket only, not
         // persisted, not echoed (every page draws the update state)
         if (updater::is_command(message))
@@ -3580,6 +3599,25 @@ string ControlHandler::apply_command(string_view message) {
         // tiles are not signal data). GET_OFFMAP: from anyone
         if (offmap::is_command(message))
             return offmap::handle_command(message, from_page && !g_replaying_settings.load());
+        // The location source Phone (mobile_pos.cpp, docs/dev/navigation.md section 12):
+        // PHONE_FEED / PHONE_FIX from a page's own socket only - never the replay, the
+        // assistant, a scanner; not persisted, not echoed, never printed (a fix is a
+        // position); answered by {"phone_pos":...}. GET_PHONE: from anyone
+        if (mobilepos::is_command(message))
+            return mobilepos::handle_command(message, from_page && !g_replaying_settings.load());
+        // Road data for directions (roads_store.cpp, roads_fetch.cpp; docs/dev/navigation.md
+        // rules S13, S22): ROADS_DEL, ROADS_CAT, ROADS_ASK, ROADS_GET from a page's own socket
+        // only - never the replay, the AI assistant, a scanner; not persisted, not echoed
+        // (answered with the {"roads":...} state and its ack; ROADS_CAT / ROADS_ASK to the
+        // asking page alone); allowed during a playback. GET_ROADS: from anyone
+        if (roads::is_command(message))
+            return roads::handle_command(message, from_page && !g_replaying_settings.load());
+        // Directions (nav_guide.cpp, docs/dev/navigation.md rule G1): NAV_GO / NAV_STOP
+        // from a page's own socket only - never the replay, the AI assistant, a scanner;
+        // never persisted, not echoed (answered with {"nav":...} and its ack); allowed
+        // during a playback. GET_NAV: from anyone
+        if (nav::is_command(message))
+            return nav::handle_command(message, from_page && !g_replaying_settings.load());
         // a secret option set as an ordinary one (DIGITAL_OPT:<vfo>:<plugin>.<key>:<value>
         // - a value would be echoed, saved per VFO and copied into recordings):
         // refused, and nothing of the value printed

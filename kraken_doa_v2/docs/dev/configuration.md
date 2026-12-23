@@ -15,6 +15,14 @@ Edit `include/config.hpp`:
 - `DOA_HTTP_PORT`: Plain HTTP DoA value page for Android app (default 8081)
 - `TCP_DATA_PORT`: Heimdall data port (default 8091)
 - `TCP_CONTROL_PORT`: Heimdall control port (default 8092)
+- At run time `KRAKEN_WEB_PORT`, `KRAKEN_DOA_HTTP_PORT`,
+  `KRAKEN_HEIMDALL_DATA_PORT` and `KRAKEN_HEIMDALL_CONTROL_PORT` override
+  these four (`include/net_ports.hpp`; with `KRAKEN_AI_MCP_PORT` and
+  `KRAKEN_GPSD_PORT`): a test receiver runs beside the live stack from the
+  same build (`tools/pagetest/`). A variable that is set but not a port
+  1-65535 (an empty one too) stops the start - never a fallback to 8091 /
+  8092, which would send a test receiver's start-up commands to the live
+  heimdall.
 
 **Signal Processing:**
 - `FFT_SIZE`: FFT size (default 16384)
@@ -118,3 +126,32 @@ The design and the wire contract shared with heimdall are in
   new connection; the colour survives a receiver restart and is in the
   first push; a saved `"bogus"` loads as `none` (replay and push).
 
+## Array offset (2026-12-22: clockwise)
+
+`ARRAY_OFFSET:<deg>` = how far the array is turned on its mount, degrees
+clockwise seen from above, like the heading: compass bearing = heading +
+offset - array-frame angle. The user's decision; until then a positive
+offset was counter-clockwise (every known saved value was 0, so nothing is
+converted: an older nonzero setting or recording now turns the other way).
+The original krakensdr_doa is clockwise too (`gen_scanning_vectors`: thetas
++ offset). The flip is in `MUSICProcessor::setArrayOffset` /
+`getArrayOffset` only: `array_offset_deg_`, `spectrum_offset_deg_` and the
+bearing spectrum's `offset_deg` stay the counter-clockwise value that is
+added to the angle.
+
+The ADS-B array calibration's steering angle is therefore heading + array
+offset - azimuth (`rdf_mapper.cpp`; array-calibration.md still has the old
+minus sign).
+
+## Linear array order (2026-12-22: ANT0 on the left)
+
+Seen from above with forward (0 deg, broadside) up, ANT0 is leftmost and the
+others are to its right: phase = -2 pi k d sin(angle). As the original
+krakensdr_doa (`gen_scanning_vectors`: y = -k d); the user's decision. Until
+then the sign was the other way round, although the comment said "leftmost":
+every ULA bearing was mirrored left / right. In step: MUSIC
+(`buildAzimuthSteeringLocked`; the bearing colours and talker DoA use it),
+`Beamformer::computeElementPositions`, the recorder's
+`spatial:element_geometry` (x forward, y left; it had the row along x, 90 deg
+off), the page's diagram, `fake_heimdall.py`, gr-krakensdr_v2's
+`doa_music`.

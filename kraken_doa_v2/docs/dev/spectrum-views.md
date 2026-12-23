@@ -336,7 +336,7 @@ main waterfall (coherent, wideband scan) and to the tuner panes of independent m
   code before), the colour index differs by at most 1 where it differs. Measured
   on the receiver's frames: about half the pixels at a 45 dB range, never more
   than one step.
-- **Bearing colours** (*bearing-spectrum.md*: the main waterfall's lines take
+- **Colour by DoA** (*bearing-spectrum.md*: the main waterfall's lines take
   the bearing's hue at the level's brightness). `hue` is a second plane, two
   bytes a pixel (0..359 = the row of `binDoaLut`, 0xFFFF = none). It is made with
   the first coloured line and dropped once none is left on screen (`hueAge`). So a

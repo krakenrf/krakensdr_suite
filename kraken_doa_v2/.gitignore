@@ -131,6 +131,8 @@ bearing_history.sqlite-shm
 bearing_archive/
 # Offline maps (offline_maps.cpp, docs/dev/offline-maps.md): saved map areas and MBTiles files
 offline_maps/
+# Navigation (roads_store.cpp, docs/dev/navigation.md): extracts and compiled road files
+roads/
 # this receiver's own noise floors per tuner and gain (noise_floor.cpp)
 noise_floors.json
 noise_floors.json.tmp

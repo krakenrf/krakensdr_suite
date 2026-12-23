@@ -243,6 +243,35 @@ page got the same treatment on 2026-11-16.
   option that is on / off is a button lit while on (its name only -
   `digOnOffText` adds ": state" for anything that isn't On / Off).
 
+### Text length (2026-12-18)
+
+The user: "way too wordy ... short and succinct" (the Bearings window, the
+Recording popover and the Recordings dialog were rewritten to this):
+
+1. **Tooltip**: one sentence, what the control does or what the value is;
+   aim <= 60 characters, never over 90; a key may follow: "Play (Space)".
+2. **`?` tip**: what a user needs to use the thing; at most three short
+   sentences, aim <= 200 characters, never over 280.
+3. **Note, caption, status line**: a few words, the number first; exact
+   numbers and units stay.
+4. **Message after an action**: one short sentence, <= 80 characters.
+5. **Confirm**: the title names the action ("Delete recording?"), the text at
+   most two short lines (what happens, what stays or is lost), the verb on
+   the button. A fact that prevents data loss is shortened, never dropped.
+6. **Refusal / fault** (the receiver's too): what is wrong and what to do,
+   one sentence, <= 100 characters.
+7. **Out**: how it works inside, why, history, internal names, lists of edge
+   cases, asides in brackets, doubled statements - they belong in `docs/dev/`.
+8. **Kept**: the established names (LIVE, Recordings, New recording,
+   decimator / D0, timeline, playhead), the limits needed to type a value
+   ("20 - 100000 MB"), units, keys. One word for one thing; sentence case; no
+   full stop after a one-sentence tooltip or a fragment.
+9. **Text the code reads stays**: a string a regex, `===` or `startsWith`
+   tests keeps its words, in the page and in the receiver's errs (the
+   archive errs' ends `: the rotation waits` that `bhArchWait` reads, the
+   navigation line's `/^The receiver (did not answer|could not give)/`,
+   'End of this recording', 'Back to live', the 'Mark (M): ' prefix).
+
 ### How help is shown (2026-11-18)
 
 The user asked to make help reachable on touch: much of the explanation
@@ -616,7 +645,7 @@ sends):
 | Bearings, File's "Archived days": Delete | confirm (danger) | Delete archived day (trash) | Delete the archived day `<name>` (size, rows) on the receiver? This cannot be undone. | Delete | `BRG_ARCH_DELETE:<name>` |
 | Bearings, the gear's popover: an archive limit out of range | alert | Archive limit / Archive days | 0 (no archives) or 20 - 1000000 MB. / 0 (no day limit) or 1 - 36500 days. | OK | - (the field shows the receiver's value again) |
 | Bearings: Replay while a file's replay is shown; a log file not read (too big, a -wal alone, a read error) - added 2026-11-24, the replay in the Bearings window | no dialog | - | Replay is off (`aria-disabled`), its title says why ("A DoA log's replay is shown - close it ..."); a file not read: the reason in red in the replay's controls under the graph (`lrOpenFail`, which opens the window) - as the map's strip said it before | - | - |
-| Map menu: Set station here (GPS / mobile) | confirm | Use a fixed location (harmless) | The station's position comes from the GPS / the mobile app now. Use a fixed location here instead? | Use fixed location | `LOCATION_SOURCE:static`, then `STATIC_LOCATION:...` |
+| Map menu: Set station here (GPS / mobile) | confirm | Use a fixed location (harmless) | The station's position comes from the GPS / the phone now. Use a fixed location here instead? | Use fixed location | `LOCATION_SOURCE:static`, then `STATIC_LOCATION:...` |
 | DF panel Reset, drive mode's Reset | 2 x confirm | Reset bearings | Forget the bearings collected for `<kind> <radio>` / `D<n>` and its radios / every VFO and radio? | Reset | `RDF_RESET:<vfo>:<tid>` / `:<vfo>` / `:-1` |
 | Map marker: Delete | confirm | Delete marker | `"<name>"?` Its N saved frequencies stay in the list, without a location. | Delete | `SF_LOC_DEL:<id>` |
 | Map marker editor: leaving it changed | confirm (guard) | Discard changes | Discard the changes to the marker `"<name>"`? | Discard / Keep editing | the switch / new marker goes on |
@@ -756,6 +785,15 @@ cover it, and the page stays one file that works offline.
   names (digits only from 7 antennas). Custom: X / Y axes, a dashed ring
   for raised / lowered elements. Patch / 3D: the panel "SEEN FROM BEHIND"
   with square patches, or the top view with forward marked.
+
+- Array offset (2026-12-22): `fwd` stays put and the array is drawn turned
+  by the box's value, the short way round (the box is clockwise,
+  `arrOffsetDeg()` is the counter-clockwise turn to draw), live while typing (`oninput`;
+  sent on `change`), with an arc from the front to the array's own 0 deg
+  (`arrTurn`) and the value. Custom: 0 deg is +X, so forward is to the
+  right. Patch panel (seen from behind): the value only.
+- ULA: CH0 on the left with forward up, as MUSIC steers it
+  (`configuration.md` *Linear array order*).
 
 Tests (scratch `test_arr.py`, headless Chromium, 35 checks): a spy on
 `arrText` / `arrAntenna` for what is drawn and where (1-8 antennas: every
@@ -1422,6 +1460,21 @@ within 1 px of Scale / Zoom / Speed; the tooltips; a mouse click on the
 switch, on the word Auto and on the label toggles Auto (`UI:WF_AUTO`; T1's
 own value, nothing sent), Min / Max disabled and dimmed with Auto on; a
 tap on the phone; no JS errors.
+
+### The `?` tips made short (2026-12-22)
+
+The user: "All the help (?) in this program are all way too wordy ... no one
+wants to read a wall of text in the (?)". Every `?` tip was rewritten to the
+rules above, in kraken_doa.html (static ones, `helpTip()` / `v2tHelp()`
+text, the `?` of the dialogs, `PW_WHY` / `UPD_WHY`, `wbLogRule`, the power
+row's and the trunk search's built tips), heimdall's index.html, and the
+plugins' `description` (the decoder tab's `?`; also the decoder list and
+the assistant's list of decoders). On load the page's `?` text went from
+27,207 to 9,743 characters (longest 1,966 -> 354); plugin descriptions
+from 64 to 27 words on average (longest 156 -> 41). What was cut - how it
+works, measurements, edge cases - is in each feature's topic file. Left as
+they were: the Bearings window's tips (`BH_*`, the bearing waterfall's
+help), rewritten on the Bearings branch already; hover tooltips (`title`).
 
 ## Tests (2026-11-15, headless Chromium, real mouse / touch events)
 

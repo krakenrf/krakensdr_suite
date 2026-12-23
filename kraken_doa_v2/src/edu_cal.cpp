@@ -4,6 +4,7 @@
 
 #include "config.hpp"
 #include "globals.hpp"
+#include "net_ports.hpp"
 #include "playback.hpp"
 #include "networking/tcp_client.hpp"
 #include "networking/websocket_server.hpp"
@@ -271,7 +272,7 @@ void link_main() {
             std::unique_lock<std::mutex> lk(link_mtx);
             if (link_stop) break;
             if (!want || !link_sock.is_connected()) {
-                if (want && !link_sock.connect_to_port(TCP_CONTROL_PORT)) link_cv.wait_for(lk, std::chrono::seconds(1));
+                if (want && !link_sock.connect_to_port(net_ports::heimdall_control())) link_cv.wait_for(lk, std::chrono::seconds(1));
                 else if (!want && !link_sock.is_connected()) link_cv.wait_for(lk, std::chrono::milliseconds(250));
             }
         }
@@ -326,8 +327,8 @@ void run(std::string action, std::string cmd) {
     std::string err, message, raw;
     bool ok = false;
     TCPClient c;
-    if (!c.connect_to_port(TCP_CONTROL_PORT)) {
-        err = "heimdall is not running (no answer on its control port " + std::to_string(TCP_CONTROL_PORT) + ")";
+    if (!c.connect_to_port(net_ports::heimdall_control())) {
+        err = "heimdall is not running (no answer on its control port " + std::to_string(net_ports::heimdall_control()) + ")";
     } else {
         cmd += '\n';
         if (!c.send_data(cmd.data(), cmd.size())) err = "heimdall's control port closed";

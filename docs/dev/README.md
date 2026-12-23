@@ -8,6 +8,7 @@ session automatically; read the one for the area you are changing.
 |---|---|
 | `suite-reference.md` | Long-form overview: architecture, configuration, every client feature in summary, operating modes and hardware variants, key algorithms, dependencies, testing, performance |
 | `run-and-deploy.md` | run.sh / install.sh behaviour, Docker, logging, network access checks, git secret guards |
+| `release.md` | GitHub releases: the Pi 4 / 5 SD card image and the Windows package |
 | `windows.md` | Windows port: launcher, urgent stops, compat layer, build flags, AI assistant limits |
 | `librtlsdr-fork.md` | The krakenrf/librtlsdr fork: WinUSB fixes, fast retunes, USB transfer counts and measurements |
 | `macos.md` | macOS port |

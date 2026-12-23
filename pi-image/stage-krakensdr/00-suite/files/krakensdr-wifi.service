@@ -1,0 +1,12 @@
+[Unit]
+Description=KrakenSDR WiFi: a known network, else its own hotspot
+Requires=NetworkManager.service
+After=NetworkManager.service krakensdr-config.service
+
+[Service]
+ExecStart=/usr/local/sbin/krakensdr-wifi
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

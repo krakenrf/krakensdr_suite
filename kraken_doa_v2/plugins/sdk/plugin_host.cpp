@@ -2246,20 +2246,28 @@ struct McReader {
             size = static_cast<uint64_t>(st.st_size);
         }
         skip = static_cast<uint64_t>(static_cast<long long>(std::max(0.0, start) * rate) * m * static_cast<long long>(bps));
-        if (skip && fseeko(f, static_cast<off_t>(skip), SEEK_SET) != 0) { err = "cannot seek"; return false; }
+        if (skip && regular && fseeko(f, static_cast<off_t>(skip), SEEK_SET) != 0) { err = "cannot seek"; return false; }
+        if (skip && !regular) {   // (a pipe: read over what isn't wanted)
+            char b[1 << 14];
+            for (uint64_t left = skip; left > 0;) {
+                const size_t k = fread(b, 1, static_cast<size_t>(std::min<uint64_t>(sizeof b, left)), f);
+                if (!k) break;
+                left -= k;
+            }
+        }
         return true;
     }
     // the samples (of every antenna) from the start position to the end; regular files only
     size_t samples() const { return size > skip ? static_cast<size_t>((size - skip) / (static_cast<uint64_t>(m) * bps)) : 0; }
     // up to n samples of every antenna -> out[k] (only >= 0: only that
-    // antenna is converted, out[only]); returns the samples read
+    // antenna's, out[only]; the others stay empty); returns the samples read
     size_t read(size_t n, std::vector<std::vector<kp::cf>>& out, int only = -1) {
         raw.resize(n * m * bps);
         const size_t got = fread(raw.data(), m * bps, n, f);
         out.resize(static_cast<size_t>(m));
-        for (int k = 0; k < m; k++) out[static_cast<size_t>(k)].resize(got);
         const int kind = fmt == "cf32" ? 0 : fmt == "cs16" ? 1 : 2;
         for (int k = only >= 0 ? only : 0; k < (only >= 0 ? only + 1 : m); k++) {
+            out[static_cast<size_t>(k)].resize(got);
             kp::cf* o = out[static_cast<size_t>(k)].data();
             for (size_t i = 0; i < got; i++) {
                 const char* d = raw.data() + (i * m + static_cast<size_t>(k)) * bps;
@@ -2836,10 +2844,8 @@ int test_file(int argc, char** argv) {
     }
     // The recording is read as a stream, block by block (memory independent
     // of its length): one antenna through IqFile, one antenna of a
-    // multichannel recording or all of them through McReader. Only a
-    // multichannel recording from a pipe, decoded one antenna, is gathered
-    // in x first (its length must be known before the first block).
-    std::vector<kp::cf> x;
+    // multichannel recording or all of them through McReader. A pipe's
+    // length shows at its end: until then nin is only what was asked for.
     IqFile iq;
     size_t nin = 0;   // samples to decode (one antenna)
     std::string err;
@@ -2870,15 +2876,8 @@ int test_file(int argc, char** argv) {
             return 1;
         }
         if (!mc_all) {   // one antenna, as a single-channel decoder gets it
-            const size_t want = seconds > 0 ? static_cast<size_t>(seconds * rate) : SIZE_MAX;
-            if (mcr.regular) {
-                nin = std::min(want, mcr.samples());
-            } else {   // a pipe: its length only shows at its end
-                std::vector<std::vector<kp::cf>> b;
-                for (size_t got; x.size() < want && (got = mcr.read(std::min<size_t>(1 << 16, want - x.size()), b, pick)) > 0;)
-                    x.insert(x.end(), b[static_cast<size_t>(pick)].begin(), b[static_cast<size_t>(pick)].end());
-                nin = x.size();
-            }
+            nin = seconds > 0 ? static_cast<size_t>(seconds * rate) : SIZE_MAX;
+            if (mcr.regular) nin = std::min(nin, mcr.samples());
         }
     } else if (!iq.open(path, fmt, &rate, start, seconds, err)) {
         fprintf(stderr, "error: %s\n", err.c_str());
@@ -2893,9 +2892,6 @@ int test_file(int argc, char** argv) {
         size_t got = 0;
         if (channels <= 1) {
             got = iq.read(nread, n, dst);
-        } else if (!mcr.regular) {
-            got = std::min(n, x.size() - nread);
-            std::copy(x.begin() + static_cast<std::ptrdiff_t>(nread), x.begin() + static_cast<std::ptrdiff_t>(nread + got), dst);
         } else {
             got = mcr.read(n, mb, pick);
             std::copy(mb[static_cast<size_t>(pick)].begin(), mb[static_cast<size_t>(pick)].end(), dst);
@@ -2933,7 +2929,7 @@ int test_file(int argc, char** argv) {
         printf("%s %s: %d antennas of %s at %.0f Hz (process_multi)\n", info.name, info.version, channels, path.c_str(), rate);
     else if (!quiet) {
         char len[48];   // (a pipe's length shows at its end)
-        if (channels <= 1 && iq.src.stream && seconds <= 0) snprintf(len, sizeof len, "a pipe (to its end)");
+        if ((channels > 1 ? !mcr.regular : iq.src.stream) && seconds <= 0) snprintf(len, sizeof len, "a pipe (to its end)");
         else snprintf(len, sizeof len, "%.2f s", nin / rate);
         printf("%s %s: %s of %s at %.0f Hz -> %.0f Hz%s%s\n", info.name, info.version, len, path.c_str(), rate, prate,
                offset != 0 ? (" (offset " + std::to_string(static_cast<long long>(offset)) + " Hz)").c_str() : "",

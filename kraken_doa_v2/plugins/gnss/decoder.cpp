@@ -3197,17 +3197,9 @@ KRAKEN_PLUGIN(GnssDecoder,
               {.id = "gnss",
                .name = "GNSS (GPS, Galileo, BeiDou, GLONASS, QZSS, SBAS, NavIC + jamming / spoofing monitor)",
                .category = "Telemetry & tracking",
-               .description = "Satellite navigation receiver on one band at a time (the Band option). L1 1575.42 MHz: GPS "
-                              "L1 C/A + L1C (CNAV-2), QZSS L1 C/A, L1C/B, L1S (SLAS) and L1C, SBAS L1 messages (their "
-                              "corrections in the fix on request), Galileo E1 (I/NAV + OSNMA authentication), BeiDou "
-                              "B1C (B-CNAV1), NavIC L1 SPS (NVS-01, searched "
-                              "once there is a fix); BeiDou B1I 1561.098 MHz (D1 / D2); GLONASS L1OF 1601.719 MHz (four "
-                              "FDMA channels per window); NavIC L5 1176.45 MHz. Navigation data, a "
-                              "position / time fix with a receiver clock per system; a DoA per satellite and per jammer "
-                              "with the array; jamming (power, coherence, CW / swept / pulsed / noise; notches, nulling) "
-                              "and spoofing checks (one direction for all satellites, two signals of one PRN, position / "
-                              "time / Doppler / C/N0 consistency, each system's message checks). Needs an active GNSS "
-                              "antenna (bias tee). Picking it tunes the VFO to 1575.42 MHz at 2.4 MHz",
+               .description = "Satellite navigation (GPS, Galileo, BeiDou, GLONASS, QZSS, NavIC, SBAS), one band "
+                              "at a time: a position fix, a DoA per satellite, jamming and spoofing checks. Needs"
+                              " an active GNSS antenna (bias tee). Picking it tunes to 1575.42 MHz at 2.4 MHz",
                .version = "2.0",
                .sample_rate = gnss::FS,
                .min_vfo_rate = 2.0e6,

@@ -603,6 +603,10 @@ map" for the decoder from the start. Nothing reaches the map until the user
 ticks "Plot on map" in the decoder's tab (off by default, saved per VFO);
 the points are kept meanwhile. kraken_doa clears a decoder's points
 when the VFO is retuned or the decoder switched (your `reset()` runs then).
+What you still report about the samples from before the retune is dropped, not
+shown or logged under the new frequency. `reset()` itself may set facts, table
+rows, plots and choices; events, messages, map points, valid frames ... sent
+from inside it are dropped too.
 The offline test prints the final map points; `--station LAT,LON` sets the
 receiver location there. The shared library's decoders (`lib/`, written
 against `dig::Report`) report positions with `Report::map()` and read the

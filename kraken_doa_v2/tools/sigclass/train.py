@@ -271,6 +271,7 @@ class MLP:
         return self.W + self.b
 
     def forward(self, X, drop=0.0, rng=None):
+        dt = X.dtype
         acts, masks = [X], []
         a = X
         for i in range(len(self.W)):
@@ -278,7 +279,8 @@ class MLP:
             if i + 1 < len(self.W):
                 a = np.maximum(z, 0)
                 if drop > 0:
-                    m = (rng.random(a.shape) >= drop).astype(np.float32) / (1 - drop)
+                    scale = np.asarray(1.0 / (1.0 - drop), dtype=dt)
+                    m = (rng.random(a.shape, dtype=np.float32) >= np.float32(drop)).astype(dt) * scale
                     a = a * m
                 else:
                     m = None
@@ -288,15 +290,26 @@ class MLP:
                 a = z
         return a, acts, masks
 
-    def loss_grad(self, X, Y, w, drop=0.0, rng=None):
+    def loss_grad(self, X, Y, w, drop=0.0, rng=None, w_norm=None, kd_Y=None, kd_alpha=0.0, kd_T=2.0):
         """Y: target distributions (n, C); w: sample weights (n,) -> loss, grads"""
+        dt = X.dtype
         logits, acts, masks = self.forward(X, drop, rng)
         z = logits - logits.max(axis=1, keepdims=True)
-        lse = np.log(np.exp(z).sum(axis=1, keepdims=True))
-        logp = z - lse
-        ws = w / w.sum()
+        ez = np.exp(z)
+        se = ez.sum(axis=1, keepdims=True)
+        logp = z - np.log(se)
+        p = ez / se
+        ws = (w / (w_norm if w_norm is not None else w.sum())).astype(dt, copy=False)
         loss = -float(np.sum(ws[:, None] * Y * logp))
-        g = (np.exp(logp) - Y) * ws[:, None]
+        g = (p - Y) * ws[:, None]
+        if kd_Y is not None and kd_alpha > 0.0:
+            inv_T = np.asarray(1.0 / kd_T, dtype=dt)
+            zt = logits * inv_T
+            zt = zt - zt.max(axis=1, keepdims=True)
+            pt = np.exp(zt)
+            pt /= pt.sum(axis=1, keepdims=True)
+            a_kd = np.asarray(kd_alpha, dtype=dt)
+            g = (np.asarray(1.0, dtype=dt) - a_kd) * g + (a_kd * np.asarray(kd_T, dtype=dt)) * (pt - kd_Y) * ws[:, None]
         gW, gb = [None] * len(self.W), [None] * len(self.W)
         for i in range(len(self.W) - 1, -1, -1):
             gW[i] = g.T @ acts[i]
@@ -401,11 +414,17 @@ class Adam:
         self.t += 1
         c1, c2 = 1 - self.b1 ** self.t, 1 - self.b2 ** self.t
         for p, g, m, v, dm in zip(self.p, grads, self.m, self.v, decay_mask):
-            m *= self.b1
-            m += (1 - self.b1) * g
-            v *= self.b2
-            v += (1 - self.b2) * g * g
-            p -= lr * ((m / c1) / (np.sqrt(v / c2) + self.eps) + (self.wd * p if dm else 0))
+            dt = p.dtype
+            b1 = np.asarray(self.b1, dtype=dt)
+            b2 = np.asarray(self.b2, dtype=dt)
+            m *= b1
+            m += (np.asarray(1.0, dtype=dt) - b1) * g
+            v *= b2
+            v += (np.asarray(1.0, dtype=dt) - b2) * (g * g)
+            upd = (m / np.asarray(c1, dtype=dt)) / (np.sqrt(v / np.asarray(c2, dtype=dt)) + np.asarray(self.eps, dtype=dt))
+            if dm:
+                upd = upd + np.asarray(self.wd, dtype=dt) * p
+            p -= np.asarray(lr, dtype=dt) * upd
 
 
 def gradcheck_conv():
@@ -467,7 +486,72 @@ def softmax(z, T=1.0):
     return e / e.sum(axis=1, keepdims=True)
 
 
-def train_view(Xtr, ytr, wtr, Xva, yva, C, o, rng, log, Qtr=None, Qva=None):
+def semantic_subgroups(layout, D):
+    """feature subgroups (a, b) inside X[:, :D], splitting scalar tails out of sq/quad/sym
+    so subgroup energy balancing and subgroup dropout respect feature semantics."""
+    out = []
+    for g in layout['groups']:
+        a, n = int(g['offset']), int(g['length'])
+        if a >= D or g['name'] == 'symseq':
+            continue
+        b = min(a + n, D)
+        nm = g['name']
+        if nm in ('sq', 'quad') and b - a == 40:
+            out += [(a, a + 32), (a + 32, b)]
+        elif nm == 'sym' and b - a == 134:
+            out += [(a, a + 14), (a + 14, a + 78), (a + 78, a + 102), (a + 102, b)]
+        else:
+            out.append((a, b))
+    return out
+
+
+def compute_hgb_kd(Xtr, ytr, wtr, C, kd_T, seed, log):
+    """optional training-time 3-fold out-of-fold HistGradientBoostingClassifier teacher
+    producing temperature-softened probability targets for knowledge distillation into the
+    fast pure-MLP student (runtime stays 100% pure C++ MLP)."""
+    try:
+        from sklearn.ensemble import HistGradientBoostingClassifier
+    except ImportError:
+        sys.exit('--kd-views requires scikit-learn (HistGradientBoostingClassifier); pass --kd-views none for numpy-only training')
+    t0 = time.time()
+    oof = np.zeros((len(Xtr), C), np.float32)
+    folds = np.random.default_rng(seed + 42).integers(0, 3, len(Xtr))
+    for f in range(3):
+        tr_m = folds != f
+        va_m = folds == f
+        hf = HistGradientBoostingClassifier(
+            max_iter=160, learning_rate=0.06, max_leaf_nodes=11, min_samples_leaf=25,
+            l2_regularization=2.0, max_features=0.25, early_stopping=False, random_state=seed + 100 + f,
+        )
+        hf.fit(Xtr[tr_m], ytr[tr_m], sample_weight=wtr[tr_m])
+        oof[va_m] = hf.predict_proba(Xtr[va_m]).astype(np.float32)
+    log('    3-fold OOF HGB teacher fitted in %.1f s' % (time.time() - t0))
+    lz = np.log(np.maximum(oof, 1e-6)) / kd_T
+    lz -= lz.max(axis=1, keepdims=True)
+    p = np.exp(lz)
+    return (p / p.sum(axis=1, keepdims=True)).astype(np.float32)
+
+
+def fit_logit_bias(logits, y, T, reg=0.05):
+    """L2-regularised per-class logit bias on val (corrects prior shift from class weighting;
+    folded into the final linear layer bias with zero runtime / C++ format changes)."""
+    if not len(y):
+        return np.zeros(logits.shape[1], np.float32)
+    C = logits.shape[1]
+    z0 = logits / T
+    bias = np.zeros(C, np.float64)
+    tgt = np.bincount(y, minlength=C) / len(y)
+    for _ in range(100):
+        z = z0 + bias
+        z -= z.max(axis=1, keepdims=True)
+        p = np.exp(z)
+        p /= p.sum(axis=1, keepdims=True)
+        bias -= 0.5 * (p.mean(axis=0) - tgt + reg * bias)
+        bias -= bias.mean()
+    return (bias * T).astype(np.float32)
+
+
+def train_view(Xtr, ytr, wtr, Xva, yva, C, o, rng, log, Qtr=None, Qva=None, subgroups=None, kd_Y=None, view_idx=0):
     D = Xtr.shape[1]
     conv = Qtr is not None
     if conv:
@@ -481,39 +565,117 @@ def train_view(Xtr, ytr, wtr, Xva, yva, C, o, rng, log, Qtr=None, Qva=None):
     n = len(Xtr)
     eps = o.smooth
     Yall = np.full((C, C), eps / C, np.float32) + np.eye(C, dtype=np.float32) * (1 - eps)
-    steps = max(1, n // o.bs)
-    best, best_state, best_ep, bad = -1.0, None, 0, 0
+    steps = max(1, (n + o.bs - 1) // o.bs)
+    w_mean = float(wtr.mean())
+    warmup = max(0, int(o.warmup))
+    swa_start = int(o.epochs * (1.0 - o.swa_frac)) if o.swa_frac > 0 else o.epochs + 1
+    swa_states = []
+    # View 3 OFDM standards separate by sharp 1-bin cyclic-prefix peaks: avoid heavy mixup/in_drop there
+    in_drop = min(o.in_drop, 0.05) if view_idx == 3 else o.in_drop
+    mixup_a = 0.0 if view_idx == 3 else o.mixup
+    best, best_state, best_ep, bad = -1e9, None, 0, 0
     for ep in range(o.epochs):
-        lr = o.lr * (0.5 * (1 + np.cos(np.pi * ep / o.epochs))) + 1e-5
+        if warmup > 0 and ep < warmup:
+            lr = o.lr * (ep + 1) / warmup
+        else:
+            prog = (ep - warmup) / max(o.epochs - warmup, 1)
+            lr = o.lr * (0.5 * (1 + np.cos(np.pi * prog))) + 1e-5
         perm = rng.permutation(n)
         tl = 0.0
+        nb = 0
         for s in range(steps):
             idx = perm[s * o.bs:(s + 1) * o.bs]
-            if conv:
-                loss, grads = net.loss_grad(Xtr[idx], seq_of(Qtr[idx]), Yall[ytr[idx]], wtr[idx], o.dropout, rng)
+            if len(idx) < 16 and steps > 1:
+                continue
+            Xb = Xtr[idx].copy() if (mixup_a > 0 or o.in_noise > 0 or in_drop > 0 or o.group_drop > 0) else Xtr[idx]
+            Yb = Yall[ytr[idx]]
+            wb = wtr[idx]
+            kd_b = kd_Y[idx] if kd_Y is not None else None
+            if not conv:
+                if mixup_a > 0 and rng.random() < 0.5:
+                    lam = np.float32(rng.beta(mixup_a, mixup_a))
+                    lam1 = np.float32(1.0) - lam
+                    p2 = rng.permutation(len(idx))
+                    Xb = lam * Xb + lam1 * Xb[p2]
+                    Yb = lam * Yb + lam1 * Yb[p2]
+                    wb = lam * wb + lam1 * wb[p2]
+                    if kd_b is not None:
+                        kd_b = lam * kd_b + lam1 * kd_b[p2]
+                if o.in_noise > 0:
+                    Xb += rng.standard_normal(Xb.shape, dtype=np.float32) * np.float32(o.in_noise)
+                if in_drop > 0:
+                    m_in = (rng.random(Xb.shape, dtype=np.float32) >= np.float32(in_drop)).astype(np.float32) * np.float32(1.0 / (1.0 - in_drop))
+                    Xb *= m_in
+                if o.group_drop > 0 and subgroups:
+                    for a, b in subgroups:
+                        if rng.random() < o.group_drop:
+                            Xb[rng.random(len(idx)) < 0.5, a:b] = 0.0
+                loss, grads = net.loss_grad(
+                    Xb, Yb, wb, o.dropout, rng,
+                    w_norm=w_mean * len(idx),
+                    kd_Y=kd_b, kd_alpha=o.kd_alpha if kd_b is not None else 0.0, kd_T=o.kd_temp,
+                )
             else:
-                loss, grads = net.loss_grad(Xtr[idx], Yall[ytr[idx]], wtr[idx], o.dropout, rng)
+                loss, grads = net.loss_grad(Xb, seq_of(Qtr[idx]), Yb, wb, o.dropout, rng)
+            if o.grad_clip > 0:
+                gn = np.sqrt(sum(float(np.sum(g * g)) for g in grads))
+                if gn > o.grad_clip:
+                    sc = np.float32(o.grad_clip / (gn + 1e-12))
+                    grads = [g * sc for g in grads]
             opt.step(grads, lr, decay)
             tl += loss
+            nb += 1
         if len(Xva):
-            pv = (net.logits2(Xva, Qva) if conv else net.logits(Xva)).argmax(axis=1)
+            Lva = net.logits2(Xva, Qva) if conv else net.logits(Xva)
+            pv = Lva.argmax(axis=1)
             rec = [np.mean(pv[yva == c] == c) for c in range(C) if np.any(yva == c)]
-            score = float(np.mean(rec))
+            mrec = float(np.mean(rec))
+            top1 = float(np.mean(pv == yva))
+            Pva = softmax(Lva, 1.0)
+            nll = float(-np.mean(np.log(np.maximum(Pva[np.arange(len(yva)), yva], 1e-12))))
+            score = 0.5 * mrec + 0.5 * top1 - 0.05 * nll
         else:
+            mrec = top1 = 0.0
             score = -tl
-        log('    epoch %2d  lr %.5f  loss %.4f  val macro recall %.4f' % (ep + 1, lr, tl / steps, score))
+        log('    epoch %2d  lr %.5f  loss %.4f  val top1 %.4f  macro recall %.4f' % (ep + 1, lr, tl / max(nb, 1), top1, mrec))
         if score > best:
             best, best_ep, bad = score, ep, 0
             best_state = ([w.copy() for w in net.W], [b.copy() for b in net.b],
                           (net.Wc.copy(), net.bc.copy()) if conv else None)
         else:
             bad += 1
-            if bad >= o.patience:
+            if o.patience > 0 and bad >= o.patience and ep < swa_start:
                 break
+        if ep >= swa_start:
+            swa_states.append(([w.copy() for w in net.W], [b.copy() for b in net.b],
+                               (net.Wc.copy(), net.bc.copy()) if conv else None))
     net.W, net.b = best_state[0], best_state[1]
     if conv:
         net.Wc, net.bc = best_state[2]
-    log('    best epoch %d (val macro recall %.4f)' % (best_ep + 1, best))
+    chosen = 'epoch %d' % (best_ep + 1)
+    if swa_states and len(Xva):
+        swa_W = [np.mean([st[0][i] for st in swa_states], axis=0) for i in range(len(net.W))]
+        swa_b = [np.mean([st[1][i] for st in swa_states], axis=0) for i in range(len(net.b))]
+        old_W, old_b = net.W, net.b
+        net.W, net.b = swa_W, swa_b
+        if conv:
+            old_c = (net.Wc, net.bc)
+            net.Wc = np.mean([st[2][0] for st in swa_states], axis=0)
+            net.bc = np.mean([st[2][1] for st in swa_states], axis=0)
+        Lva_s = net.logits2(Xva, Qva) if conv else net.logits(Xva)
+        pvs = Lva_s.argmax(axis=1)
+        mrec_s = float(np.mean([np.mean(pvs[yva == c] == c) for c in range(C) if np.any(yva == c)]))
+        top1_s = float(np.mean(pvs == yva))
+        Pva_s = softmax(Lva_s, 1.0)
+        nll_s = float(-np.mean(np.log(np.maximum(Pva_s[np.arange(len(yva)), yva], 1e-12))))
+        sc_s = 0.5 * mrec_s + 0.5 * top1_s - 0.05 * nll_s
+        if sc_s >= best:
+            best, chosen = sc_s, 'SWA (%d epochs)' % len(swa_states)
+        else:
+            net.W, net.b = old_W, old_b
+            if conv:
+                net.Wc, net.bc = old_c
+    log('    selected %s (val score %.4f)' % (chosen, best))
     return net
 
 
@@ -710,19 +872,37 @@ def cmd_fit(o):
         Xva = np.where(np.isfinite(Xva), Xva, 0)
         mean = Xtr.mean(axis=0)
         std = Xtr.std(axis=0)
-        std = np.where(std < 1e-6, 0.0, std)
+        subgroups = semantic_subgroups(layout, D)
+        std = np.where(std < 1e-6, 0.0, np.maximum(std, o.std_floor))
+        if o.group_balance > 0:
+            for a, b in subgroups:
+                std[a:b] *= ((b - a) / 24.0) ** o.group_balance
         inv = np.where(std > 0, 1.0 / np.where(std > 0, std, 1), 0.0).astype(np.float32)
         Ztr = ((Xtr - mean) * inv).astype(np.float32)
         Zva = ((Xva - mean) * inv).astype(np.float32)
         cc = np.bincount(ytr, minlength=len(cls_v)).astype(np.float64)
-        cw = (cc.sum() / np.maximum(cc, 1) / len(cls_v)) ** o.cw_power
+        cwp = min(o.cw_power, 0.35) if v == 3 else o.cw_power
+        cw = (cc.sum() / np.maximum(cc, 1) / len(cls_v)) ** cwp
+        if o.max_weight > 0:
+            cw = np.minimum(cw, o.max_weight)
         if lab.index('none') in cls_v:     # the hidden class: a false label is very visible on the page
-            cw[cls_v.index(lab.index('none'))] *= o.none_weight
+            ni = cls_v.index(lab.index('none'))
+            if o.cap_small_none and cc[ni] < 500:
+                cw[ni] = min(cw[ni] * 1.2, o.max_weight if o.max_weight > 0 else 4.0)
+            else:
+                cw[ni] *= o.none_weight
         wtr = cw[ytr].astype(np.float32)
+        kd_Y = None
+        if not use_conv and str(v) in o.kd_views.split(','):
+            kd_Y = compute_hgb_kd(Xtr, ytr, wtr, len(cls_v), o.kd_temp, o.seed + v, log)
         log('view %d (%s): %d classes, train %d, val %d' % (v, VIEW_NAME[v], len(cls_v), len(Ztr), len(Zva)))
-        net = train_view(Ztr, ytr, wtr, Zva, yva, len(cls_v), o, rng, log, Qtr, Qva)
+        net = train_view(Ztr, ytr, wtr, Zva, yva, len(cls_v), o, rng, log, Qtr, Qva, subgroups=subgroups, kd_Y=kd_Y, view_idx=v)
         Lva = net.logits2(Zva, Qva) if use_conv else net.logits(Zva)
         T = fit_temperature(Lva, yva)
+        if o.fit_bias and len(yva):
+            db = fit_logit_bias(Lva, yva, T, reg=0.05)
+            net.b[-1] = (net.b[-1] + db).astype(np.float32)
+            Lva = Lva + db
         log('    temperature %.3f' % T)
         layers = [{'W': W, 'b': b, 'act': 'relu' if i + 1 < len(net.W) else 'none'} for i, (W, b) in enumerate(zip(net.W, net.b))]
         # the model file reads the full feature vector (D_full: the sequence is the last
@@ -972,20 +1152,37 @@ def main():
     f.add_argument('--test', default='')
     f.add_argument('--model', default=os.path.join(REPO, 'sigclass.model'))
     f.add_argument('--report', default='')
-    f.add_argument('--hidden', default='192,96')
-    f.add_argument('--epochs', type=int, default=40)
-    f.add_argument('--patience', type=int, default=8)
+    f.add_argument('--hidden', default='384,192')
+    f.add_argument('--epochs', type=int, default=50)
+    f.add_argument('--patience', type=int, default=12)
+    f.add_argument('--warmup', type=int, default=3)
     f.add_argument('--bs', type=int, default=512)
-    f.add_argument('--lr', type=float, default=2e-3)
-    f.add_argument('--wd', type=float, default=1e-4)
-    f.add_argument('--dropout', type=float, default=0.2)
-    f.add_argument('--smooth', type=float, default=0.05)
-    f.add_argument('--cw-power', type=float, default=0.75)
+    f.add_argument('--lr', type=float, default=1.5e-3)
+    f.add_argument('--wd', type=float, default=1.2e-2)
+    f.add_argument('--dropout', type=float, default=0.30)
+    f.add_argument('--in-drop', type=float, default=0.12, help='input feature dropout (clamped <=0.05 on view 3)')
+    f.add_argument('--in-noise', type=float, default=0.06, help='Gaussian noise added to standardised inputs')
+    f.add_argument('--group-drop', type=float, default=0.06, help='per-subgroup dropout probability')
+    f.add_argument('--mixup', type=float, default=0.15, help='Beta mixup alpha (disabled on view 3)')
+    f.add_argument('--grad-clip', type=float, default=5.0, help='global L2 gradient norm clip (0 = off)')
+    f.add_argument('--swa-frac', type=float, default=0.25, help='average checkpoints over final fraction of epochs (0 = off)')
+    f.add_argument('--std-floor', type=float, default=0.05, help='minimum feature std (prevents OOD z-score explosion)')
+    f.add_argument('--group-balance', type=float, default=0.30, help='subgroup energy balancing exponent (0 = off)')
+    f.add_argument('--max-weight', type=float, default=5.0, help='maximum per-class loss weight cap (0 = uncapped)')
+    f.add_argument('--no-cap-small-none', dest='cap_small_none', action='store_false',
+                   help='do not cap none weight when none has <500 examples (view 3)')
+    f.add_argument('--no-fit-bias', dest='fit_bias', action='store_false',
+                   help='skip post-hoc L2-regularised per-class logit bias calibration on val')
+    f.add_argument('--kd-views', default='none', help='views distilled from 3-fold OOF HGB teacher (e.g. "3" or "0,3"; requires sklearn)')
+    f.add_argument('--kd-alpha', type=float, default=0.65, help='weight of teacher KL term in distillation')
+    f.add_argument('--kd-temp', type=float, default=2.0, help='distillation temperature')
+    f.add_argument('--smooth', type=float, default=0.02)
+    f.add_argument('--cw-power', type=float, default=0.50)
     f.add_argument('--min-examples', type=int, default=100)
     # (2026-11-22) the 12.5 kHz channel classes stay out of view 1 (96 kHz) even when it has
     # enough of them: the analyzer's second look in view 0 takes view 0's answer only for a
     # class view 1's model lacks - the rule was validated with them absent there
-    f.add_argument('--exclude-view-classes', default='1:dmr,p25p1,p25p2,nxdn,ysf,dstar,mpt1327,nfm_voice,aprs',
+    f.add_argument('--exclude-view-classes', default='1:dmr,p25p1,p25p2,nxdn,ysf,dstar,m17,mpt1327,nfm_voice,aprs',
                    help="'V:a,b;V:c' - classes kept out of view V's model ('' = none)")
     f.add_argument('--min-cover-t', type=float, default=0.0, help='drop fragment detections covering less of their truth')
     f.add_argument('--precision', type=float, default=0.95)

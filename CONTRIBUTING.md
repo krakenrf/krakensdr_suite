@@ -72,7 +72,7 @@ licence, in the pull request - the template has a line for it.
 | `kraken_doa_v2/`, including `plugins/` and `plugins/lib/` | KrakenSDR Source Available Licence | Only under a permissive licence (MIT, BSD, ISC, Apache-2.0, zlib, public domain / CC0), with its full notice kept in the file and a row in `kraken_doa_v2/THIRD_PARTY_NOTICES.md` |
 | A plugin folder with a `LICENSE` file of its own (`plugins/ism`: GPL-2.0-or-later, `plugins/flarm`: GPL-3.0) | The licence in that folder | What that licence allows, with its notices kept. Never code from `plugins/lib/` or from the rest of kraken_doa |
 | `heimdall_v2/`, `gr-krakensdr_v2/` | GPL-3.0-or-later | Under a licence compatible with GPL-3.0, with a row in `heimdall_v2/THIRD_PARTY_NOTICES.md` |
-| `kraken_doa_v2/plugins/sdk/`, `plugins/SDK.md`, `win/`, `mac/`; the scripts in the repository root and in `docker/`, `windows/`, `scripts/`, `.githooks/`, `.github/` | MIT | Only under a permissive licence |
+| `kraken_doa_v2/plugins/sdk/`, `plugins/SDK.md`, `win/`, `mac/`; the scripts in the repository root and in `docker/`, `windows/`, `pi-image/`, `scripts/`, `.githooks/`, `.github/` | MIT | Only under a permissive licence |
 | Documentation in the repository root and in `docs/` | KrakenSDR Source Available Licence | - |
 
 - **No GPL, AGPL or LGPL code in `kraken_doa_v2/`**, and nothing translated

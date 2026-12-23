@@ -9,6 +9,9 @@ gr-krakensdr_v2/build/
 # Docker: runtime state (settings incl. API key + station location, TLS key,
 # recordings) and the compose .env (may hold KRAKEN_API_TOKEN)
 docker-data/
+# the CPU to build for instead of this machine's (the SD card image, pi-image/)
+.kraken_cpu
+/pi-image/work/
 .env
 # The web UI's private keys in ANY folder (scripts/make-cert.sh <dir>;
 # kraken_doa_v2/docs/dev/https-certificate.md fine rule 21): the receiver's CA

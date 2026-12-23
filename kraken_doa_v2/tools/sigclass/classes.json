@@ -22,8 +22,8 @@
   {"id": "beacon406", "name": "406 MHz distress beacon", "family": "PSK (biphase-L)", "plugin": "beacon406", "demod": "NBFM", "bw_hz": 100000, "occ_bw_hz": [1000, 60000], "burst": true, "rf_hz": [[406000000, 406100000]]},
   {"id": "wildlife", "name": "Wildlife tracking pulses", "family": "pulsed CW", "plugin": "wildlife", "demod": "NBFM", "bw_hz": 50000, "occ_bw_hz": [100, 2000], "burst": true},
   {"id": "am_voice", "name": "AM voice", "family": "analog AM", "plugin": null, "demod": "AM", "bw_hz": 10000, "occ_bw_hz": [2000, 8000], "burst": true},
-  {"id": "ssb", "name": "SSB voice", "family": "SSB", "plugin": null, "demod": null, "bw_hz": 3000, "occ_bw_hz": [1500, 3200], "burst": true, "note": "kraken_doa has no SSB demodulator"},
-  {"id": "cw", "name": "CW Morse", "family": "OOK (CW)", "plugin": null, "demod": null, "bw_hz": 1000, "occ_bw_hz": [1000, 1000], "burst": true, "note": "kraken_doa has no CW (BFO) demodulator"},
+  {"id": "ssb", "name": "SSB voice", "family": "SSB", "plugin": null, "demod": "USB", "bw_hz": 3000, "occ_bw_hz": [1500, 3200], "burst": true},
+  {"id": "cw", "name": "CW Morse", "family": "OOK (CW)", "plugin": "morse", "demod": "CW", "bw_hz": 2000, "occ_bw_hz": [1000, 1000], "burst": true},
   {"id": "carrier", "name": "Carrier", "family": "unmodulated", "plugin": null, "demod": "AM", "bw_hz": 3000, "occ_bw_hz": [1000, 1000], "burst": false, "generic": true, "note": "a bare carrier: a keyed transmitter without modulation, a beacon, a receiver spur"},
   {"id": "vor", "name": "VOR", "family": "AM + FM subcarrier", "plugin": "ils", "demod": "AM", "bw_hz": 50000, "occ_bw_hz": [18000, 25000], "burst": false, "rf_hz": [[108000000, 117975000]]},
   {"id": "ils_loc", "name": "ILS localizer", "family": "AM tones", "plugin": "ils", "demod": "AM", "bw_hz": 50000, "occ_bw_hz": [1000, 4000], "burst": false, "rf_hz": [[74800000, 75200000], [108000000, 112000000], [328600000, 335400000]]},
@@ -52,13 +52,22 @@
   {"id": "unk_ofdm", "name": "Unknown OFDM", "family": "OFDM", "plugin": null, "demod": null, "bw_hz": null, "occ_bw_hz": [5000, 2200000], "burst": true, "unknown": true, "generic": true},
   {"id": "unk_pulse", "name": "Unknown pulses", "family": "pulsed", "plugin": null, "demod": null, "bw_hz": null, "occ_bw_hz": [500, 500000], "burst": true, "unknown": true, "generic": true},
   {"id": "unk_noise", "name": "Noise-like signal", "family": "noise", "plugin": null, "demod": null, "bw_hz": null, "occ_bw_hz": [1000, 2200000], "burst": true, "unknown": true, "generic": true},
-  {"id": "none", "name": "No signal", "family": "none", "plugin": null, "demod": null, "bw_hz": null, "occ_bw_hz": [0, 2400000], "burst": false, "hidden": true, "generic": true, "note": "a detection that is no transmitter: noise, a strong neighbour's leakage, an image. The page does not show it."}
+  {"id": "none", "name": "No signal", "family": "none", "plugin": null, "demod": null, "bw_hz": null, "occ_bw_hz": [0, 2400000], "burst": false, "hidden": true, "generic": true, "note": "a detection that is no transmitter: noise, a strong neighbour's leakage, an image. The page does not show it."},
+  {"id": "m17", "name": "M17", "family": "4-FSK", "plugin": "m17", "demod": "NBFM", "bw_hz": 24000, "occ_bw_hz": [6000, 10000], "burst": true},
+  {"id": "inmarsat_c", "name": "Inmarsat-C (STD-C)", "family": "BPSK", "plugin": "inmarsat_c", "demod": "NBFM", "bw_hz": 24000, "occ_bw_hz": [1500, 3500], "burst": false, "rf_hz": [[1525000000, 1559000000]]},
+  {"id": "inmarsat_aero", "name": "Inmarsat Classic Aero", "family": "A-BPSK / A-QPSK", "plugin": "inmarsat_aero", "demod": "NBFM", "bw_hz": 24000, "occ_bw_hz": [800, 18000], "burst": true, "rf_hz": [[1525000000, 1559000000], [1626500000, 1660500000]]},
+  {"id": "beacon121", "name": "121.5 / 243 MHz beacon", "family": "AM (swept tone)", "plugin": "beacon121", "demod": "AM", "bw_hz": 25000, "occ_bw_hz": [2000, 8000], "burst": false, "rf_hz": [[121450000, 121550000], [242900000, 243100000]]},
+  {"id": "gnss", "name": "GNSS (GPS / Galileo / BeiDou / GLONASS)", "family": "PSK (DSSS / BOC)", "plugin": "gnss", "demod": "NBFM", "bw_hz": 2400000, "occ_bw_hz": [1000000, 2400000], "burst": false, "fills_band": true, "rf_hz": [[1164000000, 1215000000], [1215000000, 1300000000], [1559000000, 1610000000]]},
+  {"id": "gnss_gps_l1", "name": "GPS / Galileo L1", "family": "PSK (DSSS / BOC)", "plugin": "gnss", "demod": "NBFM", "bw_hz": 2400000, "occ_bw_hz": [1000000, 2400000], "burst": false, "fills_band": true, "merged_into": "gnss", "rf_hz": [[1559000000, 1610000000]]},
+  {"id": "gnss_beidou_b1i", "name": "BeiDou B1I", "family": "PSK (DSSS)", "plugin": "gnss", "demod": "NBFM", "bw_hz": 2400000, "occ_bw_hz": [1500000, 2400000], "burst": false, "fills_band": true, "merged_into": "gnss", "rf_hz": [[1559000000, 1610000000]]},
+  {"id": "gnss_glonass_l1of", "name": "GLONASS L1OF", "family": "PSK (DSSS)", "plugin": "gnss", "demod": "NBFM", "bw_hz": 2400000, "occ_bw_hz": [1000000, 2400000], "burst": false, "fills_band": true, "merged_into": "gnss", "rf_hz": [[1559000000, 1610000000]]}
  ],
  "bands": [
   {"lo": 88000000, "hi": 108000000, "only": ["wfm"], "basis": "ITU broadcasting (FM sound), worldwide"},
   {"lo": 108000000, "hi": 117975000, "only": ["vor", "ils_loc"], "basis": "ITU aeronautical radionavigation: ILS localizer, VOR (GBAS VDB is generic PSK)"},
-  {"lo": 117975000, "hi": 137000000, "only": ["am_voice", "acars", "vdl2"], "basis": "ITU aeronautical mobile (R): AM voice, ACARS, VDL Mode 2"},
+  {"lo": 117975000, "hi": 137000000, "only": ["am_voice", "acars", "vdl2", "beacon121"], "basis": "ITU aeronautical mobile (R): AM voice, ACARS, VDL Mode 2, 121.5 MHz homing beacon"},
   {"lo": 406000000, "hi": 406100000, "only": ["beacon406"], "basis": "ITU mobile-satellite (Earth-to-space), distress beacons only (Cospas-Sarsat)"},
-  {"lo": 960000000, "hi": 1215000000, "only": ["dme", "adsb", "ssr1030", "uat"], "basis": "ITU aeronautical radionavigation: DME / TACAN, SSR / Mode S, ADS-B, UAT (GNSS L5 / E5, JTIDS: generic)"}
+  {"lo": 960000000, "hi": 1215000000, "only": ["dme", "adsb", "ssr1030", "uat", "gnss"], "basis": "ITU aeronautical radionavigation: DME / TACAN, SSR / Mode S, ADS-B, UAT, GNSS L5 / E5"},
+  {"lo": 1559000000, "hi": 1610000000, "only": ["gnss"], "basis": "ITU radionavigation-satellite (RNSS): GPS L1, Galileo E1, BeiDou B1, GLONASS G1"}
  ]
 }

@@ -121,6 +121,7 @@ Options:
 | `--ext_noise` | Add-on antenna array with its own noise source on the CH0 bias tee |
 | `NO_TMUX=1 ./run.sh` | No terminal dashboards; log to `logs/` instead |
 | `NO_AUTOBUILD=1 ./run.sh` | Don't build first (see below) |
+| `USB_RESET=0 ./run.sh` | Don't reset a dongle that stops sending samples (Linux) |
 
 **Automatic build.** If a program isn't built yet, was built for another CPU
 (an SD card moved from a Pi 5 to a Pi 4) or is older than a `git pull`,
@@ -153,6 +154,11 @@ permission, without the boot service (e.g. a desktop PC started with
 `run.sh`), run `./install-pi-service.sh --power-only` (it asks for your sudo
 password once; `--power-only --uninstall` takes it away again), then
 restart the software. `KRAKEN_NO_POWER=1 ./run.sh` hides the buttons.
+
+**WiFi country (Raspberry Pi).** Setup Settings → **System** → WiFi country:
+pick the country you are in and press **Set** (it decides which WiFi channels
+and power the Pi may use). On a Pi set up before this existed, the page shows
+the command to run once: `./install-pi-service.sh --wifi-only`.
 
 **Update from the web page.** Setup Settings (the ⚙ at the top right of
 the DOA page) → **Update** shows the version running. **Check for
@@ -655,7 +661,8 @@ Direction finding needs Coherent mode.
   level and the confidence, or why there is no bearing. Big buttons: the
   previous / next VFO, audio on / off, Follow, reset the bearings, zoom,
   the map's layers, **Day** (a light, high-contrast look for daylight) /
-  **Night**, and **Exit** (or Esc). The screen stays on while it is open
+  **Night**, **Navigate** (turn-by-turn directions, see [Map](#map)), and
+  **Exit** (or Esc). The screen stays on while it is open
   (browsers with the Screen Wake Lock API). The rest of the page comes back
   as it was.
 - **Range from signal strength.** From one bearing, the signal's level and
@@ -766,10 +773,36 @@ map - and the tools: Viewshed and Range (a panel of their own) and Replay
   or **No internet**. All of it
   lives in that folder on the receiver, one file per map, so the maps
   travel with the receiver and can be copied to another one.
+- **Directions** (turn by turn, without internet): right-click (long press
+  on a touch screen) the map → **Directions to here**; a marker, a search
+  result and a transmitter in the **DF** panel have a **Directions** button;
+  in drive mode **Navigate** → **To the transmitter** (the estimate for the
+  VFO shown) or **Pick on the map**. The receiver works out the route from
+  its own road data and the station's GPS position (Station Information →
+  GPS; **Phone** takes the position of the phone or tablet showing the
+  page). The map shows the route and a Directions panel lists the steps;
+  your browser speaks them (**Voice** switches that off) and the radio's
+  audio is lowered meanwhile. Leave the route and a new one is worked out
+  by itself. In drive mode a card shows the next turn and the map turns
+  with the heading and tilts like a car navigator: the round compass button
+  switches between north up and heading up, the button beside it between
+  tilted and top down. Dragging the map only turns **Follow** off - the
+  view stays as it is; **Follow** brings the vehicle back.
+  Directions need **road data** for your region, once: Layers → Offline
+  maps → **Road data**, type the country or region (or take the one
+  offered for the map's view) and press **Download**. The receiver
+  downloads the region's OpenStreetMap extract from Geofabrik
+  (download.geofabrik.de, free) and prepares it - for New Zealand 408 MB
+  downloaded, 61 MB kept, prepared in under half a minute on a PC and about
+  two minutes on a Raspberry Pi 4. A receiver without internet takes the
+  extract as a file instead (**Add file**, an `.osm.pbf` from Geofabrik's
+  pages). Road data is not the map's picture: for a map without internet
+  also use **Download a map** above.
 
 Map tiles, terrain, masts and address lookups come from the internet,
-loaded by your browser. Without a connection the map shows what Offline
-maps keeps, and elsewhere a plain latitude / longitude grid.
+loaded by your browser (road data is downloaded by the receiver). Without a
+connection the map shows what Offline maps keeps, and elsewhere a plain
+latitude / longitude grid.
 
 ### Saved frequencies and scanning
 

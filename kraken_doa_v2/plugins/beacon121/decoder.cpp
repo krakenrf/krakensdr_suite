@@ -661,13 +661,10 @@ private:
 KRAKEN_PLUGIN(Beacon121, {.id = "beacon121",
                           .name = "121.5 / 243 MHz distress beacons (swept tone)",
                           .category = "Marine & distress",
-                          .description = "The swept-tone AM homing signal of ELTs, EPIRBs, PLBs and man-overboard devices "
-                                         "on 121.5 MHz (243 MHz military) - also the homer of every 406 MHz beacon: each "
-                                         "beacon by its carrier, sweep direction / range / rate, modulation factor and duty "
-                                         "cycle, pauses (406 MHz bursts), keying, Morse letter; a DoA per beacon. AM voice, "
-                                         "bare carriers and steady tones are not beacons. Picking it tunes the VFO to 121.500 "
-                                         "MHz at 32 kHz (243 MHz: tune the receiver there). A distress beacon must be reported "
-                                         "to the rescue coordination centre - this decoder reports nothing itself",
+                          .description = "The swept-tone homing signal of ELTs, EPIRBs and PLBs on 121.5 MHz (243"
+                                         " MHz military), a DoA per beacon. Picking it tunes to 121.500 MHz at 32"
+                                         " kHz. Report a distress beacon to the rescue coordination centre: this "
+                                         "decoder reports nothing",
                           .version = "1.0",
                           .sample_rate = FS,
                           .min_vfo_rate = FS,

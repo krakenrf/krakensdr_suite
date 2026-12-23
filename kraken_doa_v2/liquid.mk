@@ -17,6 +17,8 @@ LIQUID_REPO ?= https://github.com/jgaeddert/liquid-dsp
 LIQUID_COMMIT ?= 4dda702cb81cf96155e614299aab6180ff09740e
 LIQUID_ROOT ?= .
 LIQUID_DIR := $(LIQUID_ROOT)/liquid-dsp
+# this file's folder: it is included from kraken_doa_v2/ and from plugins/
+LIQUID_MK_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 LIQUID_BUILD := $(LIQUID_DIR)/build-kraken
 LIQUID_A := $(LIQUID_BUILD)/libliquid.a
 # <liquid/liquid.h> resolves here, ahead of a system libliquid-dev header.
@@ -59,19 +61,22 @@ else ifeq ($(LIQUID_ARCH),arm64)
 # clang rejects -march=native on arm64) - MAC_CPU as in the Makefiles
 LIQUID_CFLAGS ?= $(MAC_CPU)
 else ifneq ($(filter aarch64 x86_64,$(LIQUID_ARCH)),)
-LIQUID_CFLAGS ?= -march=native
+# (.kraken_cpu: PORTABLE_CPU in the Makefiles)
+LIQUID_PORTABLE_CPU := $(if $(filter aarch64,$(LIQUID_ARCH)),$(strip $(shell cat $(LIQUID_MK_DIR)../.kraken_cpu 2>/dev/null)))
+LIQUID_CFLAGS ?= $(if $(LIQUID_PORTABLE_CPU),-mcpu=$(LIQUID_PORTABLE_CPU),-march=native)
 endif
 LIQUID_PATCH ?= true
 # what the archive was built from: the commit, plus (Windows) the CPU target,
 # plus (-march=native elsewhere) the CPU native stood for - an archive built
-# on a Pi 5 is an illegal instruction on a Pi 4 (see FLAGS_TEXT in the Makefile)
+# on a Pi 5 is an illegal instruction on a Pi 4 (see FLAGS_TEXT in the Makefile) -
+# or the CPU .kraken_cpu names. scripts/autobuild.sh reads this stamp too
 LIQUID_HOST_CPU :=
 ifeq ($(LIQUID_WINDOWS),)
 ifneq ($(findstring native,$(LIQUID_CFLAGS)),)
 LIQUID_HOST_CPU := $(shell sed -n -E 's/^(CPU part|model name)[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo 2>/dev/null | LC_ALL=C sort -u | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '_' | paste -sd+ -)
 endif
 endif
-LIQUID_STAMP = $(strip $(LIQUID_COMMIT)$(if $(LIQUID_WINDOWS), $(strip $(LIQUID_CFLAGS) $(LIQUID_CMAKE_SIMD)),)$(if $(LIQUID_HOST_CPU), cpu $(LIQUID_HOST_CPU)))
+LIQUID_STAMP = $(strip $(LIQUID_COMMIT)$(if $(LIQUID_WINDOWS), $(strip $(LIQUID_CFLAGS) $(LIQUID_CMAKE_SIMD)),)$(if $(LIQUID_HOST_CPU), cpu $(LIQUID_HOST_CPU))$(if $(LIQUID_PORTABLE_CPU), target $(LIQUID_PORTABLE_CPU)))
 
 # A library built from another commit (an older pin) is rebuilt: the build
 # (archive + header) removed here, before any rule runs, so everything that

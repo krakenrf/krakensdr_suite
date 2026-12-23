@@ -9,14 +9,14 @@
 // (before applyOutputTransforms: no array offset, no half-plane mask) peaks
 // for that source. That follows from the steering columns of
 // MUSICProcessor::buildAzimuthSteeringLocked:
-//   ULA  a_m(theta) = exp(+j 2 pi m s sin(theta)),  m = 0..M-1, s = spacing / wavelength
-//        (element 0 at x = 0, element m at x = m d): theta and 180 - theta give the
+//   ULA  a_m(theta) = exp(-j 2 pi m s sin(theta)),  m = 0..M-1, s = spacing / wavelength
+//        (facing forward element 0 is leftmost, element m a distance m d to its right = -90 deg): theta and 180 - theta give the
 //        same column (the front / back mirror about the array axis)
 //   UCA  a_m(theta) = exp(+j 2 pi r cos(theta - g_m)), g_m = uca_angle_sign() 2 pi m / M,
 //        r = radius / wavelength (ANT0 on +x, elements wired clockwise: sign -1)
 //
 // The ULA's direction cosine u = sin(theta) is what the array measures: a
-// rotation z = exp(j 2 pi s u) between neighbouring elements. Each u gives two
+// rotation z = exp(-j 2 pi s u) between neighbouring elements. Each u gives two
 // azimuths: az_a = asin(u) in the forward half-plane ([0, 90] U [270, 360),
 // the half MUSIC's FORWARD output mode keeps) and az_b = 180 - asin(u) in the
 // backward half ((90, 270); az_b == az_a at u = +-1).
@@ -25,7 +25,7 @@
 // u + k / s inside [-1, 1] is an equally valid direction - MUSIC's grid shows
 // all of them as equal peaks. The functions report ALL of them: one Estimate
 // per alias, same `source`, `alias` 0..n_alias-1 (alias 0 = the principal
-// value u = arg(z) / (2 pi s) when it is visible). spacing_wl <= 0.5 has
+// value u = -arg(z) / (2 pi s) when it is visible). spacing_wl <= 0.5 has
 // exactly one alias; a noisy root with |u| > 1 (possible for s < 0.5) is
 // reported once with visible = false and u clamped to +-1 (endfire).
 #include <Eigen/Dense>
@@ -70,7 +70,7 @@ bool ula_subarray_steering(const Eigen::MatrixXcd& S, int L, Eigen::MatrixXcd& S
 // Processing, 9.3.4): Es = the eigenvectors of the d largest eigenvalues,
 // E1 = rows 0..M-2, E2 = rows 1..M-1, the 2d x 2d matrix [E1 E2]^H [E1 E2],
 // its d smallest eigenvectors [V12; V22], Psi = -V12 V22^-1; the eigenvalues
-// of Psi are z_k = exp(j 2 pi s u_k). R may be MUSIC's R or a smoothed Rs.
+// of Psi are z_k = exp(-j 2 pi s u_k). R may be MUSIC's R or a smoothed Rs.
 bool esprit_ula(const Eigen::MatrixXcd& R, int d, double spacing_wl, std::vector<Estimate>& out);
 
 // Root-MUSIC on a ULA (Barabell 1983; Van Trees 9.3.3): C = En En^H (En = the

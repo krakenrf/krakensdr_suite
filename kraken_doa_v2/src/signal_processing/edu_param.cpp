@@ -35,7 +35,7 @@ double wrap360(double deg) {
 // u = (arg z + 2 pi k) / (2 pi s) in [-1, 1], principal (k = 0) first
 void push_ula(cd z, double s, int source, std::vector<Estimate>& out) {
     const double phi = std::arg(z);
-    const double u0 = phi / (2.0 * PI * s);
+    const double u0 = -phi / (2.0 * PI * s);   // (element m to the RIGHT of element 0: right is -90 deg)
     const double q = std::abs(z);
     const size_t first = out.size();
     auto add = [&](double u, bool visible) {

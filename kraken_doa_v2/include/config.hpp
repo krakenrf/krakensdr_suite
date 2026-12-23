@@ -39,6 +39,41 @@ constexpr int64_t OFFMAP_MAX_TILE_BYTES = 2 * 1024 * 1024;     // one tile's byt
 constexpr int64_t OFFMAP_FREE_RESERVE = 512LL * 1024 * 1024;   // kept free on the drive
 constexpr int OFFMAP_MAX_SETS = 32;                            // (32 x 64 areas: a state message of 1.9 MB at worst - STATE_MAX_BYTES)
 constexpr int OFFMAP_MAX_AREAS = 64;                           // per set
+// Navigation road data (docs/dev/navigation.md section 7): regions compiled from
+// OpenStreetMap extracts in roads/ (cwd-relative, roads_store.cpp)
+constexpr int ROADS_MAX_REGIONS = 16;                          // regions kept (an upload past it: 503)
+constexpr int64_t ROADS_FREE_RESERVE = 512LL * 1024 * 1024;    // kept free on the drive
+constexpr double ROADS_SPACE_FACTOR = 2.5;                     // an upload needs its length x this + the reserve free
+constexpr int ROADS_IMPORT_MEM_MIN_MB = 128;                   // the importer's --mem-mb: an eighth of the RAM within these
+constexpr int ROADS_IMPORT_MEM_MAX_MB = 2048;
+// Downloading road data (navigation.md section 6a, roads_fetch.cpp): the extract server's region index
+// (KRAKEN_ROADS_CATALOG replaces the address - a mirror, the tests; never from a page)
+constexpr const char* ROADS_CATALOG_URL = "https://download.geofabrik.de/index-v1.json";
+constexpr int64_t ROADS_CATALOG_MAX_BYTES = 16LL * 1024 * 1024;   // a larger index: no catalogue
+constexpr int ROADS_CATALOG_MAX = 2000;                           // entries kept
+constexpr int64_t ROADS_CATALOG_MAX_AGE_S = 604800;               // a younger copy (7 days) is used without a request
+constexpr int ROADS_GET_RETRIES = 8;                              // breaks in a row before a download fails
+constexpr int ROADS_GET_TIMEOUT_S = 60;                           // no byte for this long: a break
+constexpr int ROADS_CATALOG_TIMEOUT_S = 120;                      // the region list's fetch ends by then (rule S40)
+constexpr int ROADS_ASK_TIMEOUT_S = 30;                           // a size request's chain of redirects ends by then (rule S40)
+constexpr int64_t ROADS_OUTLINE_IN_MAX = 100000;                  // an entry with more points: its bounding box as outline (rule S40)
+constexpr int ROADS_UPLOAD_IDLE_S = 120;                          // an upload's body: no byte for this long ends it (rule S32)
+constexpr int ROADS_UPLOAD_STALE_S = 5;                           // a new try of the same id takes the place of an upload this long without a byte (rule S34)
+
+// Directions: the router and the guidance (docs/dev/navigation.md section 11, nav-router.md)
+constexpr int NAV_TICK_MS = 500;                 // the guidance's tick
+constexpr double NAV_SNAP_START_M = 5000;        // the start is put on a road within this
+constexpr double NAV_SNAP_DEST_M = 25000;        // the destination too
+constexpr double NAV_OFF_M = 40;                 // further from the route: off it (3 ticks running)
+constexpr double NAV_REROUTE_MIN_S = 5;          // a new route off the route at most this often
+constexpr double NAV_EST_MIN_S = 15;             // a new route to a moving estimate at most this often
+constexpr double NAV_ROUTE_MAX_S = 20;           // a search's time limit
+constexpr uint32_t NAV_SEARCH_MAX_NODES = 3000000;   // a search's labels, both sides: ~70 B each measured, ~210 MB at the cap (nav-router.md)
+constexpr double NAV_HDG_KEEP_S = 120;           // under 2 m/s the last heading measured above it is kept this long
+constexpr double NAV_APPROACH_M = 100;           // a route that begins away: off it only this much further than at its start
+constexpr double NAV_REROUTE_MAX_S = 60;         // routes that keep beginning away: the wait doubles up to this
+constexpr double NAV_BACK_DEG = 120;             // going the wrong way: moving this far from the route's direction
+constexpr double NAV_BACK_MIN_S = 30;            // the wrong-way `say` at most this often
 
 constexpr uint32_t TCP_MAGIC = 0x4D434851; // 'MCHQ'
 
@@ -49,6 +84,11 @@ constexpr uint32_t TCP_MAGIC = 0x4D434851; // 'MCHQ'
 constexpr bool GPS_ENABLED = true;
 constexpr const char* GPSD_HOST = "127.0.0.1";
 constexpr int GPSD_PORT = 2947;
+// The location source Phone (docs/dev/navigation.md section 12, src/mobile_pos.cpp):
+// a fix from the feeding page counts this long from its arrival (the receiver's
+// clock), and only with an accuracy at least this good
+constexpr int MOBILE_POS_MAX_AGE_S = 5;
+constexpr double MOBILE_POS_MAX_ACC_M = 100.0;
 
 // Signal Processing Configuration
 constexpr int FFT_SIZE = 16384;

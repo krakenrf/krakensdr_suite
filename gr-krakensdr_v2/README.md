@@ -31,7 +31,14 @@ internally if the flowgraph is too slow).
   were captured mid-retune, so the outputs only ever contain antenna data
 - `dc_correction` (default on) — subtract the per-frame DC mean per channel
 - Stream tags on every output when the frame metadata changes:
-  `rx_freq` (double, Hz), `phase_state` (long), `noise_source` (bool)
+  `rx_freq` (double, Hz), `phase_state` (long), `noise_source` (bool).
+  `rx_freq` is each output's own tuner's: outside heimdall's coherent mode
+  (independent, wideband scan, sweep) they differ, and the block warns that
+  the outputs are not phase-coherent
+- Stream tag `samples_missing` (long) on every output at a discontinuity: that
+  many samples per channel are missing right before the tagged item - sets
+  heimdall tells missing, packets `coherent_only` left out, frames dropped
+  because the flowgraph was too slow. -1 = the block reconnected (unknown)
 
 **Calibration semantics** (heimdall_v2): every frequency or gain change
 triggers a ~3 s cooldown followed by an automatic phase+amplitude
@@ -40,9 +47,9 @@ recalibration using the built-in noise source. `phase_state` walks
 data when `phase_state == 4` and `noise_source == 0`. With `coherent_only`
 enabled the block pauses output during noise-source calibration
 automatically; expect a several-second gap after each retune.
-The block reads `phase_state & 0xFF`; heimdall's count of sets missing
-before a packet (`phase_state` bits 16-31, data protocol §1.4) is not acted
-on - a hole heimdall tells shows in the output only as a time / phase jump.
+The `phase_state` tag is the header field's low byte; heimdall's count of sets
+missing before a packet (bits 16-31, data protocol §1.4) goes into
+`samples_missing`.
 
 In heimdall's **manual calibration mode** (header flag `0x4000`, added
 2026-12-17) nothing recalibrates by itself: a retune or gain change keeps
@@ -72,7 +79,7 @@ Parameters: `vec_len`, `freq` (MHz, runtime-settable), `array_dist`
 circle — 0° is the antenna-0 direction (+x axis), counter-clockwise
 positive. The UCA ring is expected to be wired **clockwise**, so element k
 sits at −360·k/M degrees; that mirror is what keeps the reported azimuth
-CCW. ULA uses the kraken_doa_v2 ULA frame (steering ∝ sin θ): 0° is
+CCW. ULA uses the kraken_doa_v2 ULA frame (steering ∝ −sin θ: antenna 0 leftmost facing forward): 0° is
 broadside and θ is ambiguous with 180°−θ. For a compass bearing:
 `bearing = (array_offset − angle) mod 360` with whatever offset your array
 mounting requires. The old V1 module shared the clockwise element ordering

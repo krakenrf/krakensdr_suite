@@ -17,6 +17,7 @@
 #include "utils/parse_num.hpp"
 #include "globals.hpp"
 #include "config.hpp"
+#include "net_ports.hpp"
 #include "signal_processing/fft_processor.hpp"
 #include "signal_processing/fm_demodulator.hpp"
 #include "signal_processing/audio_mixer.hpp"
@@ -206,6 +207,11 @@ void DataReceiver::data_receiver_thread() {
     // before it is about a hole from before we connected (a heimdall before 2026-12-17 sent it) -
     // nothing we had, nothing to tell
     bool conn_first = true;
+    // the connection's number (each connect to heimdall, each switch to or from a
+    // playback is the next): the stream is contiguous only within one. Every packet
+    // carries it (RawDataPacket::conn, rec::PacketInfo::conn) - the hole a reconnect
+    // leaves has no length anyone can tell, so a recording spanning it stops
+    uint32_t conn_no = 0;
 
     // Upper bound for the per-channel sample count in a packet header
     constexpr size_t MAX_SAMPLES_PER_CHANNEL = 65536;
@@ -243,7 +249,7 @@ void DataReceiver::data_receiver_thread() {
             if (data_client.is_connected()) data_client.disconnect();
             raw_data_buffer.clear();
             cout << "Data receiver: playing the debug playback (heimdall disconnected)" << endl;
-        } else if (!data_client.connect_to_port(TCP_DATA_PORT)) {
+        } else if (!data_client.connect_to_port(net_ports::heimdall_data())) {
             global_stats.increment_errors(thread_idx);
             this_thread::sleep_for(seconds(1));
             continue;
@@ -280,6 +286,7 @@ void DataReceiver::data_receiver_thread() {
         stream_gap = true;
         upstream_pending = 0;
         conn_first = true;
+        conn_no++;
 
         while (running) {
             if (playback::active() != pb) break;   // source switched
@@ -336,29 +343,27 @@ void DataReceiver::data_receiver_thread() {
                 uint32_t phase_comp_state = EndianUtils::read_be32(buffer.data(), offset + 12);
                 uint32_t noise_source = EndianUtils::read_be32(buffer.data(), offset + 16);
 
+                // Only decoded here: nothing is acted on before the gate below.
                 // KerberosSDR support flags piggyback on the phase-state
                 // field's high bits (heimdall tcp_data_server): bit 8 =
-                // kerberos mode, bit 9 = calibration stale. Mask them off so
+                // kerberos mode, bit 9 = calibration stale. Masked off below so
                 // every downstream phase-state comparison keeps working.
-                server_kerberos_mode.store((phase_comp_state & 0x100u) != 0, std::memory_order_relaxed);
-                server_cal_stale.store((phase_comp_state & 0x200u) != 0, std::memory_order_relaxed);
+                const bool kerberos_bit = (phase_comp_state & 0x100u) != 0;
+                const bool cal_stale_bit = (phase_comp_state & 0x200u) != 0;
                 // bit 14: heimdall's manual calibration mode (calibrates only
                 // when asked; the stale bit 9 applies there too)
-                server_manual_cal.store((phase_comp_state & 0x4000u) != 0, std::memory_order_relaxed);
+                const bool manual_cal_bit = (phase_comp_state & 0x4000u) != 0;
                 // Bits 10 / 11 / 13: heimdall's operating mode (wideband scan /
                 // independent / sweep - sweep comes with 0x800, so a client
-                // that doesn't know it sees independent tuners), acted on after
-                // the sanity gate below
+                // that doesn't know it sees independent tuners)
                 const int hmode = (phase_comp_state & 0x2000u) ? 3 : (phase_comp_state & 0x800u) ? 2
                                 : (phase_comp_state & 0x400u) ? 1 : 0;
                 // Bit 12: generic RTL-SDRs, no KrakenSDR (no coherent mode).
-                // Stored after the sanity gate below (a false magic match
-                // must not flip it); bits above it are ignored
                 const bool generic_bit = (phase_comp_state & 0x1000u) != 0;
                 // Bits 16-31: whole sets (of this packet's size) heimdall did not
                 // send right before this packet - its conversion fell behind, a
                 // flush, or this connection was too slow. 0 from an older heimdall.
-                // Acted on once the packet is complete (below)
+                const bool new_conn = conn_first;
                 const uint32_t told_sets = conn_first ? 0u : phase_comp_state >> 16;
                 phase_comp_state &= 0xFFu;
                 uint32_t frequency_change_counter = EndianUtils::read_be32(buffer.data(), offset + 20);
@@ -377,6 +382,23 @@ void DataReceiver::data_receiver_thread() {
                     stream_gap = true;
                     continue;
                 }
+
+                // Header: magic(4) + channels(4) + samples(4) + phase_state(4) + noise_source(4) +
+                //         freq_change_counter(4) + current_group_index(4) + retuning_in_progress(4) + per-channel(8*N)
+                const size_t header_size = 32 + static_cast<size_t>(channels) * 8;
+                const size_t packet_size = header_size + static_cast<size_t>(channels) * samples * 2;
+
+                // The whole packet first: a header whose packet never completes (the
+                // connection ends in it) changes nothing, and one that comes in over
+                // several reads is acted on once
+                if (offset + packet_size > bytes_in_buffer) {
+                    break;
+                }
+
+                // --- the packet is accepted: from here on its header is acted on ---
+                server_kerberos_mode.store(kerberos_bit, std::memory_order_relaxed);
+                server_cal_stale.store(cal_stale_bit, std::memory_order_relaxed);
+                server_manual_cal.store(manual_cal_bit, std::memory_order_relaxed);
 
                 // Generic RTL-SDR mode changed (first packet of a generic
                 // heimdall, or a KrakenSDR heimdall after it; a debug playback
@@ -478,15 +500,6 @@ void DataReceiver::data_receiver_thread() {
 
                 was_retuning = is_retuning;
 
-                // Header: magic(4) + channels(4) + samples(4) + phase_state(4) + noise_source(4) +
-                //         freq_change_counter(4) + current_group_index(4) + retuning_in_progress(4) + per-channel(8*N)
-                size_t header_size = 32 + static_cast<size_t>(channels) * 8;
-                size_t packet_size = header_size + static_cast<size_t>(channels) * samples * 2;
-                
-                if (offset + packet_size > bytes_in_buffer) {
-                    break;
-                }
-                
                 // every whole packet is numbered (a jump after the decimation = lost packets);
                 // the sets heimdall told missing keep the numbers they would have had, so
                 // whatever watches the numbers (the VFO-band recorder, the bearing
@@ -519,6 +532,7 @@ void DataReceiver::data_receiver_thread() {
                 }
                 RawDataPacket raw_packet;
                 raw_packet.seq = packet_seq;
+                raw_packet.conn = conn_no;
                 raw_packet.num_channels = channels;
                 raw_packet.samples_per_channel = samples;
                 raw_packet.phase_compensation_state = phase_comp_state;
@@ -576,6 +590,7 @@ void DataReceiver::data_receiver_thread() {
                     pi.freq_hz = rf;
                     pi.gain_db = rg;
                     pi.mode = hmode;
+                    pi.conn = conn_no;
                     rec::on_packet(buffer.data() + offset + header_size, channels, samples, pi);
                 }
 
@@ -592,7 +607,9 @@ void DataReceiver::data_receiver_thread() {
                         rg[ch] = EndianUtils::read_le_float(buffer.data(), offset + 32 + ch * 8 + 4);
                     }
                     aicap::on_packet(buffer.data() + offset + header_size, std::min<uint32_t>(channels, MAX_CHANNELS), samples,
-                                     noise_source != 0, is_retuning, rf, rg, hmode != 3 ? told_sets : 0u);
+                                     noise_source != 0, is_retuning, rf, rg,
+                                     // a new connection: a hole of unknown length before it (one, at least)
+                                     new_conn ? std::max(1u, told_sets) : hmode != 3 ? told_sets : 0u);
                 }
 
                 // Signal ID (sigclass_service.hpp): one channel's bytes into
@@ -1504,7 +1521,7 @@ void DataReceiver::decimation_processor_thread() {
                     const int tuner = wideband_enabled ? inst->tuner_channel.load(std::memory_order_relaxed) : -1;
                     const double centre = tuner >= 0 ? static_cast<double>(exact_tuner_hz(tuner)) : static_cast<double>(coherent_tuner_hz());
                     if (m > 0 && ns > 0)
-                        rec::on_band_block(inst->id, raw_packet.seq, ptr, m, ns, result.decimated_data.output_rate_hz,
+                        rec::on_band_block(inst->id, raw_packet.seq, raw_packet.conn, ptr, m, ns, result.decimated_data.output_rate_hz,
                                            result.decimated_data.bandwidth_hz, centre + result.decimated_data.freq_offset_hz,
                                            result.decimated_data.freq_offset_hz, raw_packet.noise_source_active != 0,
                                            raw_packet.phase_compensation_state, tuner);
@@ -1911,7 +1928,7 @@ static std::atomic<uint64_t> control_connects{0};
 
 // Opens the control link (caller holds control_socket_mutex)
 static bool control_connect_locked() {
-    if (!control_client.connect_to_port(TCP_CONTROL_PORT)) return false;
+    if (!control_client.connect_to_port(net_ports::heimdall_control())) return false;
     control_client.set_nonblocking(true);
     control_connects.fetch_add(1);
     return true;

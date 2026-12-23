@@ -81,7 +81,11 @@ endif
 # already the M1 (NEON, dot product, fp16); `make MAC_CPU=-mcpu=apple-m2`
 # for a newer chip's extras
 MAC_CPU ?=
-AARCH64_CPU = -mcpu=native
+# Another CPU than this one: its name in ../.kraken_cpu (cortex-a72 = runs on a
+# Pi 4 AND a Pi 5: the SD card image, pi-image/). Linux aarch64 only; no file =
+# native. A file, not a variable: every later build on that system must agree
+PORTABLE_CPU := $(strip $(shell cat ../.kraken_cpu 2>/dev/null))
+AARCH64_CPU = -mcpu=$(or $(PORTABLE_CPU),native)
 ifeq ($(MACOS),1)
 AARCH64_CPU = $(MAC_CPU)
 endif
@@ -90,7 +94,7 @@ ifeq ($(WINDOWS),1)
     $(info Windows build (MinGW-w64): $(WIN_MARCH))
 else ifeq ($(ARCH),aarch64)
     # ARM 64-bit (Raspberry Pi 4/5, etc.; Apple Silicon: AARCH64_CPU above)
-ifeq ($(MACOS),1)
+ifneq ($(MACOS)$(PORTABLE_CPU),)
     CXXFLAGS += $(AARCH64_CPU)
     PFFFT_CFLAGS := $(filter-out -march=native,$(PFFFT_CFLAGS)) $(AARCH64_CPU)
 else
@@ -210,6 +214,7 @@ endif
 APP_SRCS = \
 	$(SRCDIR)/main.cpp \
 	$(SRCDIR)/station_info.cpp \
+	$(SRCDIR)/mobile_pos.cpp \
 	$(SRCDIR)/doa_logger.cpp \
 	$(SRCDIR)/wb_board.cpp \
 	$(SRCDIR)/app_version.cpp \
@@ -230,6 +235,14 @@ APP_SRCS = \
 	$(SRCDIR)/https_client.cpp \
 	$(SRCDIR)/submit.cpp \
 	$(SRCDIR)/offline_maps.cpp \
+	$(SRCDIR)/roads_preamble.cpp \
+	$(SRCDIR)/osm_pbf.cpp \
+	$(SRCDIR)/roads_file.cpp \
+	$(SRCDIR)/nav_router.cpp \
+	$(SRCDIR)/nav_guide.cpp \
+	$(SRCDIR)/roads_import.cpp \
+	$(SRCDIR)/roads_store.cpp \
+	$(SRCDIR)/roads_fetch.cpp \
 	$(SRCDIR)/incidents.cpp \
 	$(SRCDIR)/saved_freqs.cpp \
 	$(SRCDIR)/sf_scan_plan.cpp \
@@ -251,6 +264,7 @@ APP_SRCS = \
 	$(SRCDIR)/recorder.cpp \
 	$(SRCDIR)/recorder_audio.cpp \
 	$(SRCDIR)/power.cpp \
+	$(SRCDIR)/wifi_country.cpp \
 	$(SRCDIR)/updater.cpp \
 	$(SRCDIR)/antenna_bias.cpp \
 	$(SRCDIR)/edu_cal.cpp $(SRCDIR)/edu_stats_service.cpp \
@@ -615,10 +629,11 @@ verbose: CXXFLAGS += -v
 verbose: $(TARGET)
 	@echo "Verbose build complete"
 
-# Quick verification build (compile only, no linking)
+# Quick verification build (compile only, no linking). -k: every file is
+# tried; a failed one still fails the target
 verify:
 	@echo "=== Verification Build (Compile Only) ==="
-	@$(MAKE) -k $(OBJS) || true
+	@$(MAKE) -k $(OBJS)
 	@echo "=== Verification Complete ==="
 
 # Benchmark build (with profiling support)

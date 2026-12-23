@@ -13,7 +13,7 @@ kraken_doa.html "BEARING SPECTRUM":**
   the 2.4 MHz shows its direction at a glance - signals from one direction
   share a colour, a hopper or a short burst shows where it came from, an
   interferer stands out from its neighbours
-- MUSIC DoA > **Bearing colours**, the row under DoA on / off: a switch
+- MUSIC DoA > **Colour by DoA** ("Bearing colours" until 2026-12-22), the row under DoA on / off: a switch
   (`.sw`) with a `?` tip, the legend ring at its right, and the state /
   park-reason line under it (`.sb-note`, hidden while empty) - moved there
   from Display on 2026-11-19, the user's call; written to the page rules
@@ -178,7 +178,7 @@ kraken_doa.html "BEARING SPECTRUM":**
   it says the receiver is older). An older page never sends it and never gets
   a type 9 frame or the state (it ignores the `BIN_DOA` sync_cmd); an older
   receiver echoes both commands as sync_cmd and sends nothing else - the page
-  shows "This receiver has no bearing colours"
+  shows "This receiver can't colour by DoA"
 - Type 9, little-endian, 32-byte header: u32 9 | u8 display (0) | u8 flags (1
   ULA front assumed, 2 3D horizon, 4 every point's azimuth is its bearing) |
   u8 elements | u8 topology (0 UCA, 1 ULA, 2 custom) | u32 view seq | u32 n
@@ -338,7 +338,7 @@ CW burst +600 kHz 200 deg once a second (amp 15). Clients: scratch wsc.py
 - Bearings (probe.py): median / max error 0.29 / 3.7 deg (CW 30: its
   skirts), 0.02 / 0.13 (FM), 0.08 / 0.67 (band), 0.01 / 0.08 (CW 300), 0.05
   / 0.33 (weak CW 75), burst 0.06 / 1.6
-- VFO vs colour: worst 0.08 deg (UCA); with ARRAY_OFFSET:40 both +40
+- VFO vs colour: worst 0.08 deg (UCA); with ARRAY_OFFSET:40 both +40 (since 2026-12-22 the offset is clockwise: -40)
 - Topologies: ULA (spacing 300 mm, signals at 30 / 300 / 70 / 345 / 135):
   FORWARD - worst 0.25 deg from MUSIC; BOTH - the colours give the front
   answer (135 shows as its mirror 45, as MUSIC FORWARD would), MUSIC on BOTH

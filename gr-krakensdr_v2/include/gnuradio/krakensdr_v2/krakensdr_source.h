@@ -31,8 +31,10 @@ namespace krakensdr_v2 {
  * noise frames (useful for the correlation check example).
  *
  * Stream tags (on every output, at the first item of a frame whose metadata
- * changed): rx_freq (double, Hz), phase_state (long, 4 = converged),
- * noise_source (bool).
+ * changed): rx_freq (double, Hz; each output its own tuner's), phase_state
+ * (long, 4 = converged), noise_source (bool). samples_missing (long) marks a
+ * discontinuity: that many samples per channel are missing right before the
+ * tagged item (-1 = a reconnect, length unknown).
  */
 class KRAKENSDR_V2_API krakensdr_source : virtual public gr::sync_block
 {

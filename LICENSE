@@ -41,8 +41,8 @@ The KrakenSDR suite is made of separate programs under different licences:
 
   The build, install, run and packaging scripts in the repository root
   (install.sh, install-pi-service.sh, run.sh, run.bat, build_windows.bat,
-  Dockerfile, docker-compose.yml) and in docker/, windows/, scripts/,
-  .githooks/ and .github/                            MIT License (below)
+  Dockerfile, docker-compose.yml) and in docker/, windows/, pi-image/,
+  scripts/, .githooks/ and .github/                  MIT License (below)
 
   The documentation in the repository root (README.md, DOCKER.md,
   WINDOWS.md, CONTRIBUTING.md, CLAUDE.md) and in     KrakenSDR Source Available

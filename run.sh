@@ -42,6 +42,7 @@
 #                               # its parallel jobs, default cores - 1 by RAM) -
 #                               # also on the web page's Restart software
 #                               # after an update (Setup Settings -> Update)
+#   USB_RESET=0 ./run.sh        # don't reset a dongle that stops sending samples
 #   NO_TMUX=1 ./run.sh          # headless: no dashboards, log to files instead
 #
 # Test knobs: BUILD_PAGE_HTTP_PORT / BUILD_PAGE_HTTPS_PORT move the build
@@ -63,8 +64,11 @@ WAIT_TIMEOUT="${WAIT_TIMEOUT:-300}"     # seconds to wait for convergence; 0 = f
 # the supervisor and the headless loop restart on it
 # (kraken_doa_v2/docs/dev/power.md)
 RESTART_EXIT=75
+USB_RESET_EXIT=76                       # run_headless: a dongle was reset, start again
 SESSION="${TMUX_SESSION:-krakensdr}"    # tmux session name
 DATA_PORT=8091                          # Heimdall TCP data port (carries phase_state)
+USB_WATCH="$SCRIPT_DIR/scripts/usb_watch.py"   # see "A silent dongle" below
+USB_WATCH_LOG="$LOG_DIR/usb_reset.log"
 
 # Automatic build (scripts/autobuild.sh) and its progress page
 # (scripts/build_page.py) - see "Automatic build" below
@@ -275,6 +279,45 @@ cert_check() {
 }
 
 # ===========================================================================
+# A silent dongle: one can stop sending samples while its USB link stays up
+# (heimdall: "L1 overflow: sample drain fell behind", that channel's L1 at 0).
+# Restarting heimdall doesn't help, a USB reset does. scripts/usb_watch.py runs
+# beside heimdall; when a dongle is silent for 10 s while another streams, it
+# stops heimdall, resets that dongle and exits 3 - heimdall is then started
+# again. Twice in a row at most (USB_TRIES; a heimdall that ran for 10 minutes
+# starts the count anew): after that heimdall runs unwatched, so a broken
+# tuner can't restart it for ever. Linux only; USB_RESET=0 turns it off.
+# ===========================================================================
+USB_WATCHER=""; USB_TRIES=0; USB_SINCE=0
+usb_watch_on() { [[ "${USB_RESET:-1}" != "0" && -r "$USB_WATCH" && -d /sys/bus/usb/devices ]]; }
+usb_watch_start() {   # usb_watch_start <heimdall's pid>
+    USB_WATCHER=""; USB_SINCE=$SECONDS
+    usb_watch_on && (( USB_TRIES < 2 )) || return 0
+    python3 -I "$USB_WATCH" watch "$1" "$USB_WATCH_LOG" </dev/null 2>/dev/null &
+    USB_WATCHER=$!
+}
+usb_watch_acted() {   # after heimdall ended: true = to reset a dongle. Uses the caller's $stopping
+    local rc=0
+    [[ -n "$USB_WATCHER" ]] || return 1
+    # (a trap ends a wait early: waited on again, unless it was a stop)
+    while :; do
+        [[ "$stopping" == "1" ]] && { kill "$USB_WATCHER" 2>/dev/null; break; }
+        wait "$USB_WATCHER"; rc=$?
+        kill -0 "$USB_WATCHER" 2>/dev/null || break
+    done
+    USB_WATCHER=""
+    [[ "$stopping" != "1" && "$rc" == "3" ]] || return 1
+    (( SECONDS - USB_SINCE >= 600 )) && USB_TRIES=0
+    USB_TRIES=$((USB_TRIES + 1))
+    ok "Starting Heimdall again (log: ${USB_WATCH_LOG#"$SCRIPT_DIR"/})"
+    if (( USB_TRIES >= 2 )); then
+        warn "Second reset in a row. If the dongle stays silent, unplug the receiver's power and USB for 10 s."
+        sleep 4
+    fi
+    return 0
+}
+
+# ===========================================================================
 # Supervisor: run an app in the FOREGROUND of its pane (so its dashboard keeps
 # the terminal) and restart it if it dies. A crash leaves only a dead pane
 # otherwise - and with tmux as the systemd unit's main process, the unit's
@@ -294,13 +337,15 @@ cert_check() {
 # --before <function>: run before EVERY start (kraken_doa: cert_check).
 # --rebuild heimdall|client: a restart from the web page builds a changed
 # tree first (rebuild_restart; tmux mode, REBUILD_ON_RESTART).
+# --usb-watch: reset a dongle that goes silent (heimdall; usb_watch_start).
 # ===========================================================================
-supervise() {  # supervise [--before <function>] [--rebuild heimdall|client] <name> <command...>
-    local before="" rebuild="" builds=0
+supervise() {  # supervise [--before <function>] [--rebuild heimdall|client] [--usb-watch] <name> <command...>
+    local before="" rebuild="" builds=0 usbwatch=0
     while :; do
         case "${1:-}" in
             --before)  before="$2"; shift 2 ;;
             --rebuild) rebuild="$2"; builds=1; shift 2 ;;
+            --usb-watch) usbwatch=1; shift ;;
             *) break ;;
         esac
     done
@@ -312,6 +357,7 @@ supervise() {  # supervise [--before <function>] [--rebuild heimdall|client] <na
         [[ "$stopping" == "1" ]] && return 0
         KRAKEN_RESTART_EXIT="$RESTART_EXIT" KRAKEN_RESTART_BUILDS="$builds" "$@" <&0 &
         child=$!
+        [[ "$usbwatch" == "1" ]] && usb_watch_start "$child"
         # wait returns early (status > 128) when a trap fires; keep waiting
         # until the app itself has exited
         while :; do
@@ -319,6 +365,7 @@ supervise() {  # supervise [--before <function>] [--rebuild heimdall|client] <na
             kill -0 "$child" 2>/dev/null || break
         done
         child=
+        [[ "$usbwatch" == "1" ]] && usb_watch_acted && continue
         [[ "$stopping" == "1" || "$rc" == "0" ]] && return "$rc"
         if [[ "$rc" == "$RESTART_EXIT" ]]; then
             # the tree changed since the build (an update from the page): build
@@ -348,7 +395,7 @@ supervise() {  # supervise [--before <function>] [--rebuild heimdall|client] <na
 # ===========================================================================
 pane_env() {
     local v out=" TMUX_SESSION=$(printf '%q' "$SESSION")"
-    for v in WAIT_TIMEOUT WIDEBAND KERBEROS KERBEROS_SW EXT_NOISE JOBS RESTART_DELAY REBUILD_ON_RESTART \
+    for v in USB_RESET WAIT_TIMEOUT WIDEBAND KERBEROS KERBEROS_SW EXT_NOISE JOBS RESTART_DELAY REBUILD_ON_RESTART \
              BUILD_PAGE_HTTP_PORT BUILD_PAGE_HTTPS_PORT HEIMDALL_VERBOSE_LOG KRAKEN_DOA_VERBOSE_LOG \
              KRAKEN_CERT_HOST KRAKEN_CERT_NAMES; do
         if [[ -n "${!v+x}" ]]; then out="$out $v=$(printf '%q' "${!v}")"; fi
@@ -706,6 +753,7 @@ build_and_report() {
 launch_tmux_stack() {
     local rebuild=""
     [[ "$REBUILD_ON_RESTART" == "1" ]] && rebuild="--rebuild heimdall "
+    usb_watch_on && rebuild+="--usb-watch "
     local cmd="exec '$SELF' __supervise ${rebuild}Heimdall ./heimdall $WB_FLAG $KB_FLAG $EN_FLAG"
     # Top pane: Heimdall with its live dashboard (real pty -> TUI renders).
     # Supervised: restarted if it crashes (see supervise).
@@ -828,6 +876,7 @@ run_headless() {
         [[ -n "$hpid" ]] && kill "$hpid" 2>/dev/null || true
         # the log follower (macOS: it doesn't end with heimdall by itself)
         [[ -n "$tpid" ]] && kill "$tpid" 2>/dev/null || true
+        [[ -n "$USB_WATCHER" ]] && kill "$USB_WATCHER" 2>/dev/null || true
         # Grace period, then hard-kill any straggler so a child that ignores
         # SIGTERM can't hang shutdown (SIGKILL can't be trapped -> wait returns).
         for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -848,6 +897,7 @@ run_headless() {
     [[ "${HEADLESS_RESTARTED:-0}" == "1" ]] || : >"$klog"
     ( cd "$HEIMDALL_DIR" && HEIMDALL_NO_TUI=1 KRAKEN_RESTART_EXIT="$RESTART_EXIT" KRAKEN_RESTART_BUILDS="$REBUILD_ON_RESTART" exec ./heimdall $WB_FLAG $KB_FLAG $EN_FLAG ) >>"$hlog" 2>&1 &
     hpid=$!
+    usb_watch_start "$hpid"
     echo "     Web UI: http://localhost:8070"
 
     if [[ "$KB_MANUAL" == "1" ]]; then
@@ -862,6 +912,8 @@ run_headless() {
         # Ctrl+C / TERM during the wait: the trap's cleanup already stopped
         # everything - a requested stop, not a timeout (this used to fall into
         # the "Timed out" branch below and exit 1).
+        [[ "$stopping" == "1" ]] && return 0
+        if [[ "$wrc" == "2" ]] && usb_watch_acted; then cleanup; return "$USB_RESET_EXIT"; fi
         [[ "$stopping" == "1" ]] && return 0
         case $wrc in
         0) ok "Phase converged - DF output is valid." ;;
@@ -913,6 +965,8 @@ run_headless() {
     # which already reaped it) counts as success.
     local hrc=0
     wait "$hpid" 2>/dev/null || hrc=$?
+    # a silent dongle was reset: the client is stopped, the caller starts again
+    if usb_watch_acted; then cleanup; return "$USB_RESET_EXIT"; fi
     if [[ "$stopping" == "1" || "$hrc" -eq 0 ]]; then
         warn "Heimdall process ended; shutting down."
         return 0
@@ -940,8 +994,9 @@ if [[ "$HEADLESS" == "1" ]]; then
     while :; do
         run_headless
         rc=$?
-        [[ "$rc" == "$RESTART_EXIT" ]] || exit "$rc"
+        [[ "$rc" == "$RESTART_EXIT" || "$rc" == "$USB_RESET_EXIT" ]] || exit "$rc"
         HEADLESS_RESTARTED=1
+        [[ "$rc" == "$USB_RESET_EXIT" ]] && continue
         # Restart software after the tree changed (an update from the page):
         # build first, as a start does (both apps are stopped now)
         if [[ "$REBUILD_ON_RESTART" == "1" ]] && ! "$AUTOBUILD" check >/dev/null 2>&1; then

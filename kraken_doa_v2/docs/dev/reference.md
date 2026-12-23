@@ -230,6 +230,18 @@ queue.push(std::move(data));  // No copy, transfer ownership
 mallopt(M_ARENA_MAX, 32);  // In main.cpp for 23-28 threads
 ```
 
+Measured and not done (2026-12-22, i7-11800H, 5 channels):
+- **A pool of IQ packet buffers** between the receiver and the decimation
+  thread: allocating per packet causes no page faults (the heap stays warm);
+  the pool saved the receiver ~40 us a packet and cost the consumer ~20 us
+  (the reused buffer sits in the other core's cache) - 0.2 % of a core net,
+  lost in the noise of a whole receiver, for the risk of old samples passing
+  as new. Pi 4 (benchmark of the two threads alone): 438 instead of 520 us a
+  packet, 1.2 % of a core.
+- **`decimate_fft_compressed` straight to bytes**: 20-30 us a frame at 20
+  frames/s, and only while a client without spectrum views (type 0 / 6) is
+  connected.
+
 ## Common Development Tasks
 
 ### Adding New Signal Processing Features

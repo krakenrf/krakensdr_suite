@@ -8,10 +8,12 @@ is a conda without them, run `/usr/bin/python3`.
 
 | File | What |
 |---|---|
-| `classes.json` | The class table: id, name, decoder plugin, click-to-tune demod / VFO width, occupied bandwidth range, burst / continuous, family; the RF plausibility table (per class `rf_hz` ranges, `generic`, top-level exclusive `bands`: the model carries it, the receiver masks by its tuned frequency). The single source of class ids. |
+| `classes.json` | The class table: id, name, decoder plugin, click-to-tune demod / VFO width, occupied bandwidth range, burst / continuous, family; the RF plausibility table (per class `rf_hz` ranges, `generic`, top-level exclusive `bands`: the model carries it, the receiver masks by its tuned frequency). The single source of class ids (58 non-hidden classes + `none` -> 54 active model classes after `merged_into`). |
 | `bank.py` | Builds the clean signal bank: per class many clips made by the plugins' own test-signal generators (`plugins/<id>/tools/*_gen.*`, run as separate programs) and `synth.py`, seeded random IDs, payloads, modes, speeds, timing. |
-| `synth.py` | The classes no plugin generator makes: AM voice (25 / 8.33 kHz), SSB (USB / LSB), CW Morse, carriers, broadcast FM, generic OOK / FSK ISM devices; the unknown families (random FSK / GFSK / AFSK, PSK / QAM, OFDM, pulse trains, band-limited noise - kept away from the known systems' symbol rates, subcarrier spacings and pulse timings); physical-layer variants the plugin generators lack: a P25 control channel in C4FM and P25 in CQPSK / LSM (p25_gen.py's frame sync, NID and voice frames, random TSBKs), NXDN48 (nxdn_gen.py's filter and sync word, random payload symbols), VOR at measured depths; (2026-11-22) ISM FSK over bit times 10 us - 2 ms and tone spacings 10 - 200 kHz drawn independently (`ism_fsk2`), OOK with long / very short / shallow keying and ASK (`ism_ook2`), loud broadcast FM (`wfm_loud`). |
-| `thresholds.py` | Per-class "sure" thresholds (`min_p`) for a trained model, from the synthetic val split and half of the own native captures. |
+| `synth.py` | The classes no plugin generator makes: AM voice (25 / 8.33 kHz), SSB (USB / LSB), CW Morse, carriers, broadcast FM, generic OOK / FSK ISM devices; the unknown families (random FSK / GFSK / AFSK, PSK / QAM, OFDM, pulse trains, band-limited noise - kept away from the known systems' symbol rates, subcarrier spacings and pulse timings); physical-layer variants the plugin generators lack: P25 control channel / CQPSK LSM, NXDN48, VOR at measured depths, DMR MS bursts; (2026-11-22) `ism_fsk2`, `ism_ook2`, `wfm_loud`; (2026-12-22) radiosonde `sonde_dfm` (DFM09/17 Manchester GFSK) & `sonde_m10` (M10/RS41 drift), and sparse short-burst `ism_ook3` / `ism_fsk3`. |
+| `train.py` | Pure `numpy + scipy` dataset collector (`gen`, `ingest`, `build`), regularized MLP trainer (`fit`, `gradcheck`), and Format 4 model averager (`ensemble`). Supports semantic subgroup energy balancing (`--group-balance`), `--std-floor`, global weight normalization, `--warmup`, `--grad-clip`, `--in-noise`, `--in-drop`, `--group-drop`, `--mixup` (auto-disabled on View 3), `--swa-frac`, `--fit-bias`, and optional sklearn 3-fold OOF HGB distillation (`--kd-views`). |
+| `distill.py` | Optional GPU multi-teacher OOF distillation script (requires PyTorch + LightGBM; zero C++ changes): trains clip-grouped 3-fold LightGBM + GPU Deep ResNet-MLP + GPU Hybrid Conv1D(`Q`)+ResNet(`X`) teachers per view, blends them on synthetic val NLL, and distills the blend into compact pure-ReLU Format 3/4 MLPs (`model_io.py`). Used to train the shipped 2026-12-22 model. |
+| `thresholds.py` | Per-class "sure" thresholds (`min_p`) for a trained model, from the synthetic val split and half A of one `eval_real.py` group (`--real-group confirmed` or `native`), supporting `--real-mode strict` (1-outlier veto) or `--real-mode wilson` (one-sided Wilson lower confidence bound). |
 | `scenes.py` | The scene composer: 0.5 s (configurable) 2.4 MHz cu8 captures with 0-8 signals, channel and RTL-SDR impairments, truth as JSON lines, written in batches for the feature tool to consume. |
 
 ## Where the data goes
@@ -21,9 +23,12 @@ Never inside the repository. Work folder: `--work DIR`, else
 `WORK/bank/<class>/<clip>.cf32` (complex64, centred on 0 Hz, power 1 while
 on air) + `.json` (rate, measured centre / 99 % bandwidth, on-air
 intervals, duty, peak, variant tags, the generator commands) and
-`WORK/bank/index.json`. About 43 GB for the default bank (1878 clips since
-2026-11-22: + 160 ISM FSK, 100 ISM OOK, 16 FM clips, TETRA 24 -> 36 made
-with `tetra_gen.py --traffic`; the 2.4 MHz classes are most of it). Captures go to `/dev/shm/kraken_sigclass/scenes`
+`WORK/bank/index.json`. About 107 GB for the default bank (4,821 clips across 58
+classes since 2026-12-22: 2.5× expansion across every class while preserving all
+original indices `000..N-1`, plus `m17`, `inmarsat_c`, `inmarsat_aero`, `beacon121`,
+`gnss` / `gnss_gps_l1` / `gnss_beidou_b1i` / `gnss_glonass_l1of`, `morse_gen.py`
+for `cw`, `sonde_dfm`/`sonde_m10`, and sparse `ism_ook3`/`ism_fsk3`; the 2.4 MHz
+classes are most of it). Captures go to `/dev/shm/kraken_sigclass/scenes`
 unless `--out`.
 
 ## Build the bank
@@ -223,6 +228,66 @@ signal (the library's `expect` rows). Its docstring has every rule; in short
   opening with 3 s of exact zeros -, a silent file, a noise-only file); exit
   1 on a failure. The old feed failed the two IF-filtered cases (unknown
   noise); the new one passes all 10.
+
+### Shipped model recipe (2026-12-23: Format 5 Pre-LN SiLU ResNet-256 `int8`, 54 classes, Wilson thresholds)
+
+The currently shipped `kraken_doa_v2/sigclass.model` (**2.27 MB**, Format 5,
+single `width=256, depth=2` Pre-LN SiLU ResNet-MLP per view with `z_clip=10`
+and per-row `int8` weights — 3.4× smaller and 1.24× faster than the 2026-12-22
+Format 3 `fp32` model) was built from the expanded 4,821-clip bank (`W1` 24k,
+`W2` 24k, `W3` 12k, test `WT` 6k) combined with the index-compatible
+generation-B caches (`Z1n,Z2n,Z3,Z4n`, total 764,145 detections, clip-disjoint
+via `split_of()`), distilled with `distill.py`, and calibrated with Wilson
+thresholds:
+
+```bash
+T=kraken_doa_v2/tools/sigclass; W=/home/carl/krakensdr_iq_library/_synthetic_training
+DATA="$W/ds/W1.npz,$W/ds/W2.npz,$W/ds/W3.npz,$W/ds/Z1n.npz,$W/ds/Z2n.npz,$W/ds/Z3.npz,$W/ds/Z4n.npz"
+# 1. GPU multi-teacher OOF distillation -> Format 5 Pre-LN SiLU ResNet-256 (int8, z_clip=10)
+python3 $T/distill.py --work $W --data "$DATA" --test $W/ds/WT.npz --out-dir $W/models/distill \
+        --student resnet256 --quant int8 --z-clip 10
+# 2. Raw real evaluation (half A of public confirmed used only for per-class min_p; half B + own native stay test data)
+python3 $T/eval_real.py --work $W --model $W/models/distill/distill_res256_d2_int8.model --jobs 8 --out $W/eval_raw.tsv
+# 3. Statistical Wilson per-class thresholds (one-sided 90% Wilson LCB >= 0.84, emp >= 0.93, min_n = 10)
+python3 $T/thresholds.py $W/models/distill/distill_res256_d2_int8.model kraken_doa_v2/sigclass.model \
+        "$DATA" $W/eval_raw.tsv --prec 0.95 --real-group confirmed --real-mode wilson --work $W
+python3 $T/eval_real.py --selfcheck --work $W --model kraken_doa_v2/sigclass.model
+```
+
+For Format 3/4 pure-ReLU MLPs pass `--student mlp` to `distill.py`; for pure
+`numpy + scipy` training without PyTorch/LightGBM, `train.py fit` includes all
+pure-MLP regularization, subgroup balancing, OOD std floor, SWA, and post-hoc
+logit bias folding (and optional `--kd-views 3` sklearn HGB distillation).
+
+## Results (2026-12-23: Format 5 Pre-LN SiLU ResNet-256 `int8` + Wilson thresholds)
+
+Full diagnosis and tables in `docs/dev/signal-classifier.md` ("2026-12-23"). Track
+level on the full real library, old 2026-11-20 (49c, 3.7 MB) -> 2026-12-22
+Format 3 MLP (54c, 7.69 MB) -> **shipped 2026-12-23 Format 5 `ResNet-256` `int8`
+(54c, 2.27 MB)**:
+
+- **Disjoint synthetic test (`WT`, 54 classes)**: `0.9167` -> **`0.9178`** (`v0: 0.915`, `v1: 0.932`, `v2: 0.933`, `v3: 0.869`; `0.0000` `int8` quantization loss)
+- **Debug playback (28 entries, strict)**: **`28 / 28`** (`dtv-dvbt-paths` DVB-T **`0.97`**)
+- **Own native captures (`n=169`)**: **`139 / 169` (`82.2%`)**, `GNSS 4/4`, resolved `inmarsat_c 5/5`
+- **Public decoder-confirmed (`n=340`)**: `199/336 (59.2%)` -> `279/340 (82.1%)` -> **`283 / 340 (83.2%)`**, family **`89.7%`**, sure `72/0` -> `158/4` -> **`184 / 3 (0.98)`** (`ism_fsk 80/94`, `ism_ook 126/146`, `inmarsat_c 3/3`, `wfm 12/13`)
+- **Held-out public Half B (`n=173`)**: `97/171 (56.7%)` -> `145/173 (83.8%)` (`80/2`, `47%` share) -> **`145 / 173 (83.8%)`**, sure **`92 / 2 (0.98 prec, 54% share)`**
+- **Probe (`n=38`)**: `17/38` -> **`19 / 38 (50%, nr 2/2)`**
+- **500-capture synthetic regression (`1,536` signals)**: `0.6699 / 0.6530` -> **`0.6777` top-1 / `0.6706` drawn_ok** (`139` FL)
+- **Checks & speed**: `--selfcheck 10/10`, `sigclass_tool selftest` PASS, C++ vs Python `forward` parity `max |dp| <= 4.39e-7`, 32-signal NN `mod_ms` `2.33 -> 1.88 ms` (**1.24× faster**; **3.4× smaller** binary).
+
+## Results (2026-12-22: 2.5× bank, 54 classes, GPU multi-teacher distillation + Wilson thresholds)
+
+Full diagnosis and tables in `docs/dev/signal-classifier.md` ("2026-12-22"). Track
+level on the full real library, old shipped (2026-11-20, 49 classes, 3.7 MB) ->
+new shipped `WZ_distill_single_384_wilson` (54 classes, 8.07 MB, Format 3):
+
+- **Disjoint synthetic test (`WT`, 54 classes)**: `0.9100` (`v0: 0.920`, `v1: 0.914`, `v2: 0.911`, `v3: 0.832`; `min_confidence = 0.64`, 89.0% val coverage at `0.951` prec)
+- **Debug playback (28 entries, strict)**: `28 / 28` (`dtv-dvbt-paths` DVB-T `0.93`)
+- **Own native captures**: `126 / 144` (`87.5%`) on the original 49 classes (matching old shipped) + **`4 / 4` (100%)** on own GNSS captures (`L1 / B1I / G1`) + **`5 / 5` (100%)** on resolved `inmarsat_c` channels (`133 / 5 = 0.96` sure across all 160 native rows)
+- **Public decoder-confirmed (`n=340`)**: `199/336 (59.2%)` -> **`279 / 340 (82.1%)`** (`+80`), sure `72/0` -> **`158 / 4 (0.98)`**; non-ISM `72/96` -> **`80 / 100`** (`inmarsat_c 3/3`, `wfm 12/13`, `radiosonde 8/14`), `ism_fsk 33/94` -> **`79 / 94 (84.0%)`**, `ism_ook 94/146` -> **`120 / 146 (82.2%)`**
+- **Held-out public Half B (`n=173`)**: `97/171 (56.7%)` -> **`145 / 173 (83.8%)`**, sure `35/0 (20% share)` -> **`80 / 2 (0.98 prec, 47% share)`**
+- **500-capture synthetic regression (`1,536` signals)**: `0.6699` top-1, false labels cut `153 -> 134`
+- **Checks & speed**: `--selfcheck 10/10`, `sigclass_tool selftest` PASS, C++ vs Python `forward` parity `max |dp| = 2.24e-7`, unloaded 32-signal `bench` `71.1 -> 72.1 ms` (`+1.4%`).
 
 ## Results (2026-11-22: corrected ISM truth, retrain - the weights not replaced)
 

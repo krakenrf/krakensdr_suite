@@ -177,7 +177,7 @@ kraken_doa_v2 conventions, see `music_reference.md`):
    - UCA: element k at angle `-2πk/M` (**clockwise ring** — v2 convention,
      `UCA_ANGLE_SIGN`; the mirror keeps the reported azimuth CCW),
      position `(r·cos, r·sin)`
-   - ULA: `x_k = k·r`, `y_k = 0`; steering phase uses
+   - ULA: `x_k = -k·r` (ANT0 leftmost facing forward), `y_k = 0`; steering phase uses
      `2π·x_k·sin(θ)` (v2 ULA convention)
    - UCA/generic: phase = `2π·(x·cosθ + y·sinθ)`; element value
      `exp(+j·phase)`; **each column normalized to unit norm**

@@ -527,7 +527,7 @@ Then, repeated `count` times:
 | signal_dim | int8 | the signal-subspace dimension MUSIC used for this frame |
 | est_sources | int8 | the automatic estimate (`MUSIC_SIGNAL_SOURCES:0`), -1 with a set number |
 | reserved | uint16 | 0 |
-| offset | float32 | the array offset baked into the bins (degrees) |
+| offset | float32 | the array offset baked into the bins (degrees, counter-clockwise: -`ARRAY_OFFSET`) |
 | eigenvalues | float32 × M | of the trace-normalised covariance, largest first |
 | bartlett | float32 × n | aᴴ R a, linear |
 | capon | float32 × n | 1 / (aᴴ R⁻¹ a), linear |
