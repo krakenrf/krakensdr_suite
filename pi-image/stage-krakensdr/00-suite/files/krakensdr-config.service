@@ -1,0 +1,13 @@
+[Unit]
+Description=KrakenSDR settings from the boot partition (krakensdr.txt)
+RequiresMountsFor=/boot/firmware
+Before=NetworkManager.service network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/krakensdr-config
+
+[Install]
+WantedBy=multi-user.target

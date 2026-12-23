@@ -260,7 +260,11 @@ endif
 # already the M1 (NEON, dot product, fp16); `make MAC_CPU=-mcpu=apple-m2`
 # for a newer chip's extras
 MAC_CPU ?=
-AARCH64_CPU = -mcpu=native
+# Another CPU than this one: its name in ../.kraken_cpu (cortex-a72 = runs on a
+# Pi 4 AND a Pi 5: the SD card image, pi-image/). Linux aarch64 only; no file =
+# native. A file, not a variable: every later build on that system must agree
+PORTABLE_CPU := $(strip $(shell cat ../.kraken_cpu 2>/dev/null))
+AARCH64_CPU = -mcpu=$(or $(PORTABLE_CPU),native)
 ifeq ($(MACOS),1)
 AARCH64_CPU = $(MAC_CPU)
 endif

@@ -52,6 +52,10 @@ usage() { sed -n '/^# Usage:/,/^# Bash 3.2/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}";
 HOST_CPU="$(sed -n -E 's/^(CPU part|model name)[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo 2>/dev/null |
             LC_ALL=C sort -u | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '_' | paste -sd+ - 2>/dev/null)"
 ARCH="$(uname -m)"
+# the CPU .kraken_cpu names instead of this one (PORTABLE_CPU in the
+# Makefiles: the SD card image, pi-image/); Linux aarch64 only
+PORTABLE_CPU=""
+[[ "$ARCH" == aarch64 ]] && PORTABLE_CPU="$(tr -d '[:space:]' 2>/dev/null < "$ROOT/.kraken_cpu")"
 # macOS force-includes mac/posix_compat.h + mac/fast_complex.h (both apps' Makefiles)
 MAC_DIR_H="" MAC_DIR_K=""
 [[ "$(uname -s)" == Darwin ]] && MAC_DIR_H="$H/mac" MAC_DIR_K="$K/mac"
@@ -75,6 +79,14 @@ stamp_ok() {
         return 1
     fi
     text="$(first_line "$f")"
+    # .kraken_cpu made, changed or removed since the build
+    if [[ "$strict" == 1 && "$ARCH" == aarch64 ]]; then
+        cpu="${PORTABLE_CPU:-native}"
+        if [[ " $text " != *" -mcpu=$cpu "* && ( -n "$PORTABLE_CPU" || "$text" != *native* ) ]]; then
+            need "$(rel "$f") says not built for $cpu (.kraken_cpu)"
+            return 1
+        fi
+    fi
     if [[ "$text" == *" | cpu "* ]]; then
         cpu="${text##* | cpu }"
         if [[ "$cpu" != "$HOST_CPU" ]]; then
@@ -112,7 +124,10 @@ liquid_ok() {
         need "liquid-dsp was built from ${text%% *}, liquid.mk pins $want"
         return 1
     fi
-    if [[ "$text" == *" cpu "* ]]; then
+    if [[ "$strict" == 1 && -n "$PORTABLE_CPU" ]]; then
+        [[ "$text" == *" target $PORTABLE_CPU" ]] ||
+            { need "liquid-dsp was not built for $PORTABLE_CPU (.kraken_cpu)"; return 1; }
+    elif [[ "$text" == *" cpu "* ]]; then
         cpu="${text##* cpu }"
         if [[ "$cpu" != "$HOST_CPU" ]]; then
             need "liquid-dsp was built for CPU '$cpu', this machine is '${HOST_CPU:-unknown}'"
