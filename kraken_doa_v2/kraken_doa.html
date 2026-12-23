@@ -614,7 +614,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-box b {color:var(--t1);font-weight:600}
 .bh-box .w {color:var(--warn-t)}
 .bh-reg {display:flex;justify-content:space-between;align-items:center;gap:4px}
-.bh-x {flex:none;display:inline-flex;align-items:center;background:none;border:none;border-radius:4px;color:var(--t4);padding:1px 4px;font-size:11.5px;font-family:inherit;cursor:pointer}
+.bh-x {flex:none;display:inline-flex;align-items:center;background:none;border:none;border-radius:4px;color:var(--t4);padding:1px 4px;font-size:12px;font-family:inherit;cursor:pointer}
 .bh-x:hover {background:var(--l3);color:var(--t0)}
 .bh-x .ic {font-size:11px}
 .bh-x .ic + span {margin-left:3px}
@@ -635,7 +635,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-hl, .bh-hf {display:inline-flex;align-items:center;gap:4px;min-width:0}
 .bh-head.file .bh-hl, .bh-head:not(.file) .bh-hf {display:none}
 .bh-hl select {height:22px;max-width:170px;min-width:102px;width:102px;flex:none;background:var(--s1);border:1px solid var(--l2);color:var(--t0);border-radius:5px;font-size:12px;padding:0 4px}
-.bh-rec {display:inline-flex;align-items:center;gap:6px;min-width:0;font-size:11.5px;color:var(--t3);white-space:nowrap;overflow:hidden}
+.bh-rec {display:inline-flex;align-items:center;gap:6px;min-width:0;font-size:12px;color:var(--t3);white-space:nowrap;overflow:hidden}
 /* (2026-12-20, W16) "Rec: [DoA] [Audio]": toggle chips that say what they record, a dot red while it is recorded; 10 px
    between them (a near miss hits neither). Paused / Error: a warning chip after them (.bh-recw). (W20, 2026-12-21: the
    DoA chip only for an older receiver - the bearings are always recorded now: "Rec: [Audio]") */
@@ -680,14 +680,14 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
    in the small layout: Recording and Export ran under the maximise and close buttons): that control on a line of its
    own under the VFO, as on a phone (bhHeadFit, measured) */
 .bh-head.two .bh-hl {flex-wrap:wrap;row-gap:4px}
-.bh-notice {display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--t1);background:var(--s2);border:1px solid var(--l2);border-radius:5px;padding:3px 6px;margin:2px 0}
+.bh-notice {display:flex;align-items:center;gap:6px;font-size:12px;color:var(--t1);background:var(--s2);border:1px solid var(--l2);border-radius:5px;padding:3px 6px;margin:2px 0}
 .bh-notice[hidden] {display:none}
 .bh-notice span {flex:1;min-width:0}
 #dr-a-note .n {display:flex;align-items:center;gap:6px}
 .bh-xpct {font-variant-numeric:tabular-nums}
 .bh-framel {display:flex;align-items:center;gap:4px;min-width:0;flex:1 1 auto}
 .bh-framel select {flex:1 1 auto;min-width:0}
-.bh-sel-t {font-size:11px;line-height:1.35;overflow-wrap:anywhere;margin:2px 0 4px}
+.bh-sel-t {font-size:12px;line-height:1.35;overflow-wrap:anywhere;margin:2px 0 4px}
 .bh-sel-t:empty {display:none}
 #bh-selbtn.on {background:var(--ac-d);border-color:var(--ac)}
 .bh-head .btn {height:22px;display:inline-flex;align-items:center;gap:4px;padding:0 7px;flex:none;white-space:nowrap}
@@ -742,7 +742,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-fcol.tight2 .bh-fbtns .btn .ic {display:inline-block}
 .bh-fcol.tight2 .bh-fbtns .btn span {display:none}
 @media (pointer: coarse) { .bh-fcol.tight2 .bh-fbtns .btn span {display:inline} }
-.bh-apart .bh-pbtn {display:inline-flex;align-items:center;gap:3px;width:auto;padding:0 4px;font-size:11px}
+.bh-apart .bh-pbtn {display:inline-flex;align-items:center;gap:3px;width:auto;padding:0 4px;font-size:12px}
 .bh-fcol.tight2 .bh-apart .bh-pbtn span {display:none}
 @media (pointer: coarse) { .bh-fcol.tight2 .bh-apart .bh-pbtn span {display:inline} }
 .bh-fdrop {flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
@@ -767,13 +767,13 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-aitem .r > .s:last-child {flex:none}
 .bh-aitem:focus-visible {outline:2px solid var(--ac-l);outline-offset:-2px}
 .bh-aitem .w {color:var(--warn-t)}
-.bh-a-sum {font-size:11px;color:var(--t4);margin-left:auto}
+.bh-a-sum {font-size:12px;color:var(--t4);margin-left:auto}
 .bh-aitem {padding:4px 8px;cursor:pointer;font-size:12px;border-bottom:1px solid var(--l1);color:var(--t1)}
 .bh-aitem.sel {background:var(--ac-d);color:var(--t0)}
-.bh-aitem .s {font-size:10px;color:var(--t4)}
+.bh-aitem .s {font-size:12px;color:var(--t4)}
 .bh-aitem .e {color:var(--bad-t)}
 .bh-aparts {margin:4px 0 0 10px;border-left:2px solid var(--l2)}
-.bh-apart {display:flex;align-items:center;gap:4px;padding:1px 0 1px 6px;font-size:11px;color:var(--t2)}
+.bh-apart {display:flex;align-items:center;gap:4px;padding:1px 0 1px 6px;font-size:12px;color:var(--t2)}
 .bh-apart > span {flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bh-apart.sel {color:var(--t0);box-shadow:inset 3px 0 0 var(--ac-l)}
 .bh-apart .bh-x {flex:none}
@@ -827,7 +827,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
    line - what does not fit is in its title, set with it - the chips one line that scrolls) */
 .bh-top {flex-direction:column;gap:3px}
 .bh-pane.bh-pane-w {flex:none;flex-direction:row;align-items:center;gap:6px;min-width:0;height:20px;overflow:hidden}
-.bh-pane-w #bh-view {flex:0 1 auto;min-width:0;height:18px;line-height:16px;padding:0 6px;margin:0;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bh-pane-w #bh-view {flex:0 1 auto;min-width:0;height:18px;line-height:16px;padding:0 6px;margin:0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bh-pane-w #bh-view .bh-reg {display:inline}
 .bh-pane-w #bh-view .bh-reg::after {content:' · '}
 .bh-pane-w #bh-view br {display:none}
@@ -839,19 +839,19 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-top.bh-wcap {position:relative}
 .bh-top.bh-wcap > .bh-pane-w {position:absolute;top:0;right:0;height:15px;z-index:1;justify-content:flex-end}
 .bh-top.bh-wcap > .bh-pane-w #bh-view {height:15px;line-height:13px}
-.bh-cap {font-size:11px;color:var(--t3);margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0}
+.bh-cap {font-size:12px;color:var(--t3);margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0}
 /* the IDs (bearing-history.md, "IDs as sub-lanes"): the chips of the IDs heard at the playhead in the readout line, the IDs
    button and the picked ID's chip in the transport, the IDs list in a popover (a grid row each: colour | name | bearing
    | last heard | frequencies) - the sub-lanes are drawn on the graph */
 .bh-ptop {display:flex;align-items:center;gap:6px;min-width:0;flex-shrink:0}
 .bh-ptop .bh-cap {flex:1 1 auto;min-width:0}
-.bh-idpop {width:min(360px, calc(100vw - 24px));display:flex;flex-direction:column;gap:3px;font-size:11.5px;color:var(--t2)}
+.bh-idpop {width:min(360px, calc(100vw - 24px));display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--t2)}
 .bh-idpop[hidden] {display:none}
 .bh-idpk {display:flex;flex-direction:column;gap:2px;min-width:0}
 .bh-idpk:empty {display:none}
 .bh-idpk .bh-idpkh {color:var(--t1)}
 .bh-idpk .bh-idpkf {display:flex;flex-wrap:wrap;gap:3px}
-.bh-idpk .bh-idpkf button {background:var(--s2);border:1px solid var(--l3);border-radius:4px;color:var(--t2);font:inherit;font-size:11px;padding:0 5px;height:18px;cursor:pointer;white-space:nowrap}
+.bh-idpk .bh-idpkf button {background:var(--s2);border:1px solid var(--l3);border-radius:4px;color:var(--t2);font:inherit;font-size:12px;padding:0 5px;height:18px;cursor:pointer;white-space:nowrap}
 .bh-idpk .bh-idpkf button:hover {background:var(--l2)}
 .bh-idpk .bh-idpkf button[aria-pressed="true"] {border-color:var(--warn-m);color:var(--warn-t2)}
 .bh-idpk .u {color:var(--t4)}
@@ -862,7 +862,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-idq {display:flex;align-items:center;gap:4px;background:var(--s1);border:1px solid var(--l2);border-radius:5px;padding:0 5px;flex:none}
 .bh-idq .ic {font-size:11px;color:var(--t4);flex:none}
 .bh-idq input {flex:1 1 auto;min-width:0;height:20px;background:none;border:0;color:var(--t0);font:inherit;outline:none}
-.bh-idl .bh-idnone {padding:8px;color:var(--t4);font-size:11.5px}
+.bh-idl .bh-idnone {padding:8px;color:var(--t4);font-size:12px}
 .bh-idl {flex:1 1 auto;min-height:40px;max-height:260px;overflow-y:auto;overflow-x:hidden;border:1px solid var(--l1);border-radius:5px;background:var(--s0);scrollbar-width:thin;scrollbar-color:var(--l2) var(--s2)}
 .bh-idl:empty {display:none}
 .bh-idr {display:grid;grid-template-columns:8px minmax(0,1fr) 34px 40px 30px;align-items:center;gap:5px;padding:2px 5px;cursor:pointer;border-bottom:1px solid var(--l1);min-width:0;
@@ -882,8 +882,8 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-idf:empty {display:none}
 .bh-idfh {color:var(--t4);padding:3px 2px 2px;border-top:1px solid var(--l2)}
 .bh-idr.bh-idfr {grid-template-columns:8px minmax(0,1fr);row-gap:0}
-.bh-idfl {grid-column:2;color:var(--t4);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:10.5px;font-variant-numeric:tabular-nums}
-.bh-chips {display:flex;flex-wrap:wrap;gap:3px;margin-top:3px;min-width:0;max-height:30%;overflow-y:auto;flex:none;scrollbar-width:thin;font-size:11px}
+.bh-idfl {grid-column:2;color:var(--t4);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px;font-variant-numeric:tabular-nums}
+.bh-chips {display:flex;flex-wrap:wrap;gap:3px;margin-top:3px;min-width:0;max-height:30%;overflow-y:auto;flex:none;scrollbar-width:thin;font-size:12px}
 .bh-chips:empty {display:none}
 .bh-chip {display:inline-flex;align-items:center;gap:3px;max-width:100%;min-width:0;height:18px;padding:0 5px;border:1px solid var(--l3);border-radius:9px;background:var(--s2);color:var(--t2);font:inherit;cursor:pointer;flex:none}
 .bh-chip:hover {background:var(--l2)}
@@ -930,8 +930,8 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-lnl .u, .bh-frql .u {color:var(--t4);margin-left:auto;white-space:nowrap}
 .bh-lnl i, .bh-frql i {flex:none;width:10px;height:10px;border-radius:2px}
 .bh-lna {border-top:1px solid var(--l2);padding-top:4px;display:flex;flex-direction:column;gap:2px}
-.bh-lna .bh-lnn {font-size:11px;color:var(--t4);padding:2px 6px}
-.bh-frql .bh-frqk {font-size:11px;color:var(--t4);padding:2px 6px;cursor:default}
+.bh-lna .bh-lnn {font-size:12px;color:var(--t4);padding:2px 6px}
+.bh-frql .bh-frqk {font-size:12px;color:var(--t4);padding:2px 6px;cursor:default}
 .rail-btn .n.lr-n.past {background:var(--warn-d);border-color:var(--warn-m);color:var(--warn-t2)}
 /* the transport kept on one line where the pane is narrow (bhTrFit: the steps f1-f6, each only while the one before does
    not fit): tighter; the span's and the lane's icons; the pick's and the filter's chips short (their whole names in the
@@ -956,7 +956,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-tr .bh-aud .btn[aria-disabled="true"] {opacity:.55}
 .bh-tr .bh-aud #bh-mark.on {color:var(--warn-t)}
 /* (their room: the transport's one fit, bhTrFit - never hidden; a second line before anything is cut) */
-.bh-navmsg {font-size:11px;color:var(--warn-t2);line-height:1.3}
+.bh-navmsg {font-size:12px;color:var(--warn-t2);line-height:1.3}
 .bh-navmsg:empty {display:none}
 .bh-row .btn[hidden] {display:none}
 /* the history's caption: what the graph shows - the recording, or a replay (amber, its icon) */
@@ -983,12 +983,12 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
    notes, the export's progress */
 .dr-used {color:var(--t1);font-size:12px;white-space:nowrap}
 .dr-sub {margin-top:8px;border-top:1px solid var(--l1);padding-top:2px}
-.dr-note {font-size:11.5px;color:var(--t3);line-height:1.45;margin:3px 0}
+.dr-note {font-size:12px;color:var(--t3);line-height:1.45;margin:3px 0}
 /* Recordings (brcRender; a receiver with brg_hist.rec): in the Recording popover the present one, New recording and
    Recordings (n); the list is the Recordings dialog (.brc-dlg) */
 .dr-rec-cur {display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;margin:2px 0 4px;min-width:0}
 .dr-rec-cur .n {color:var(--t1);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
-.dr-rec-cur .s {color:var(--t3);font-size:11.5px}
+.dr-rec-cur .s {color:var(--t3);font-size:12px}
 .sf-dlg.brc-dlg {width:860px;max-height:min(720px,100%);display:flex;flex-direction:column;overflow:hidden;padding-bottom:6px}
 .brc-dlg > .sf-dlg-h {flex:none}
 .brc-dlg .ic {vertical-align:-2px}
@@ -1757,7 +1757,7 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .map-pane.pl-open .map-tl {max-height:calc(100% - 310px)}
 /* ⏯ the DoA log replay's controls (⏯ LOG REPLAY): in the Bearings window, across it under the
    history graph (until 2026-11-24 a strip at the bottom of the map, which the map's panels stood on) */
-.lr-strip {flex-shrink:0;background:var(--s1);border:1px solid var(--warn-m);border-radius:5px;padding:4px 7px 5px;font-size:11px;color:var(--t0);box-sizing:border-box;outline:none}
+.lr-strip {flex-shrink:0;background:var(--s1);border:1px solid var(--warn-m);border-radius:5px;padding:4px 7px 5px;font-size:12px;color:var(--t0);box-sizing:border-box;outline:none}
 .lr-t {font-weight:bold;color:var(--warn-t2);white-space:nowrap}
 .lr-nm {color:#fff;font-weight:bold;min-width:0;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lr-fmt {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px}
@@ -1811,7 +1811,7 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .lr-strip label {display:flex;align-items:center;gap:3px;white-space:nowrap}
 .lr-strip .map-btn {height:22px;min-width:24px;padding:0 5px;font-size:12px;display:inline-flex;align-items:center;gap:3px}
 .lr-strip .lr-play {min-width:34px;color:var(--warn-t2);justify-content:center}
-.lr-strip select, .lr-strip input[type="number"] {background:var(--s3);border:1px solid var(--l4);color:var(--t0);border-radius:3px;font-size:11px;padding:1px 3px;height:22px;box-sizing:border-box}
+.lr-strip select, .lr-strip input[type="number"] {background:var(--s3);border:1px solid var(--l4);color:var(--t0);border-radius:3px;font-size:12px;padding:1px 3px;height:22px;box-sizing:border-box}
 .lr-strip select {max-width:240px}
 .lr-time {font-variant-numeric:tabular-nums;color:#fff;white-space:nowrap}
 .lr-pos {font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -1830,7 +1830,7 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .lr-m1 > * {flex:none}
 .lr-m1 > .lr-ms {flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lr-help {color:var(--t1)}
-.lr-help .map-btn {height:20px;font-size:11px;margin:0 2px}
+.lr-help .map-btn {height:20px;font-size:12px;margin:0 2px}
 .lr-warn {color:var(--warn-t2)}
 .lr-warn b {color:var(--warn-t2)}
 .lr-strip:not(.loaded) .lr-ld {display:none}
@@ -44686,7 +44686,7 @@ const BH_WF_MAX = 1200;     // frames the waterfall keeps (the receiver's ring)
 // the graph (turned, bhGeom): bearing labels BH_BL | the view's bearing histogram BH_MARG | the plot; under the plot the
 // lane rows BH_ACT (each with its decimator's audio waveform when the receiver records audio - TL3-ROWS 2), the time
 // ruler BH_AX
-const BH_BL = 30, BH_ACT = 12, BH_MARG = 22, BH_AX = 14;
+const BH_BL = 38, BH_ACT = 14, BH_MARG = 30, BH_AX = 18;   // (the graph's text: 13 px, no label smaller)
 // per browser (localStorage kraken_bh), each field checked on load: a damaged or
 // hand-edited value is dropped, never used (it went into the span select's HTML)
 const bhUi = (() => {
@@ -45653,7 +45653,8 @@ function bhLnLay(h, au) {
   let N, ns = 0, sh = BH_SUB_H, fh = 0;
   if (SI) {
     fh = BH_SUB_MORE;   // (reserved while sizing: kept only when it has something to say)
-    const n0 = ph ? 1 : Math.min(n, BH_LN_MAX, 2), fit = r => Math.max(0, Math.floor(r / (BH_SUB_H + 1)));
+    // (two lanes first - one where two and the last row leave the plot no room)
+    const n0 = ph || room < 2 * (BH_ACT + 1) + fh + 1 ? 1 : Math.min(n, BH_LN_MAX, 2), fit = r => Math.max(0, Math.floor(r / (BH_SUB_H + 1)));
     ns = Math.min(SI.ids.length, BH_SUB_FIRST, fit(room - n0 * (BH_ACT + 1) - (fh + 1)));
     N = ph ? 1 : Math.max(n0, Math.min(n, BH_LN_MAX, Math.floor((room - ns * (BH_SUB_H + 1) - (fh + 1)) / (BH_ACT + 1))));
     ns = Math.min(SI.ids.length, BH_SUB_MAX, fit(room - N * (BH_ACT + 1) - (fh + 1)));
@@ -46425,13 +46426,13 @@ function bhLnDraw(c, g, H, t1, span) {
   // --t0, bold), an accent bar at the row's left edge (--ac-l, BH_LN_SELBAR px, in the gutter against the plot) and
   // its frame in the 1 px gaps around the row (--ac-l, was a light blue line); the other names a step dimmer (--t5,
   // a lane not recording now --l5 as before). bhLn.selMk: what was drawn (tests)
-  c.font = '10px sans-serif'; c.textBaseline = 'middle'; c.textAlign = 'right';
+  c.font = '13px sans-serif'; c.textBaseline = 'middle'; c.textAlign = 'right';
   bhLn.selMk = null;
   for (const r of g.L.rows) {
     const L = list[r.i];
     const nm = L ? L.name : 'D' + bhVfoDec(), sel = !L || L.key === sk, many = list.length > 1;
-    // (the page's small text where the row has the room, never under the ruler's 10 px - I5 of the IDs' round)
-    c.font = (sel ? 'bold ' : '') + (r.h >= 16 ? '11px' : '10px') + ' sans-serif';
+    // (the page's small text where the row has the room, never under the ruler's 13 px - I5 of the IDs' round)
+    c.font = (sel ? 'bold ' : '') + '13px sans-serif';
     const ym = r.y0 + r.h / 2 + 0.5;
     if (sel && many) {
       const W = R.x0 - 6 - BH_LN_SELBAR, tw = Math.min(W - 4, c.measureText(nm).width), x1 = R.x0 - 1 - BH_LN_SELBAR, x0 = x1 - tw - 6;
@@ -46454,7 +46455,7 @@ function bhLnDraw(c, g, H, t1, span) {
   if (g.L.rows.length && g.L.off > 0) tri(g.L.rows[0].y0, true);
   if (g.L.rows.length && g.L.off + g.L.N < g.L.n) tri(g.L.rows[g.L.rows.length - 1].y0 + g.L.rh - 4, false);
   // the frequencies on the blocks wide enough (the real frame; inside the plot's width)
-  c.font = (g.L.rh >= 16 ? '11px' : '10px') + ' sans-serif'; c.textAlign = 'center';
+  c.font = '13px sans-serif'; c.textAlign = 'center';
   for (const r of g.L.rows) {
     const L = list[r.i];
     if (!L) continue;
@@ -46501,7 +46502,7 @@ function bhLnDraw(c, g, H, t1, span) {
       if (X - lastL >= 6) { c.beginPath(); c.moveTo(Math.round(X) + 0.5, R.y0); c.lineTo(Math.round(X) + 0.5, R.y1); c.stroke(); lastL = X; }
       const tw = tx ? c.measureText(tx).width : 0;
       if (tx && X >= lastT && nx - X >= tw + 8 && X + tw + 4 <= R.x1 && !(Ax && bhSilWidest(g, Ax, X, X + tw + 4).join() !== [X, X + tw + 4].join())) {
-        c.fillStyle = 'rgba(11,15,20,0.7)'; c.fillRect(X + 1, R.y0 + 1, tw + 4, 11);
+        c.fillStyle = 'rgba(11,15,20,0.7)'; c.fillRect(X + 1, R.y0 + 1, tw + 4, 15);
         c.fillStyle = '#a3cffd'; c.fillText(tx, X + 3, R.y0 + 2);
         bhLn.retLab.push({X, tx});
         lastT = X + tw + 4;
@@ -46512,9 +46513,9 @@ function bhLnDraw(c, g, H, t1, span) {
   // what is not known, said once over the lanes (the receiver's limit, a part not readable, a refusal / no answer)
   const note = fl ? '' : bhLn.err || (A && A.cut && A.from > A.t0 ? 'Lanes: only since ' + bhTime(A.from, false, true) + ' (read limit)' : A && !A.ok ? 'Lanes: partly not read yet (hatched)' : '');
   if (note && g.L.rows.length) {
-    c.font = '10px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
+    c.font = '13px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
     const tw = c.measureText(note).width, y = g.L.rows[0].y0 + g.L.rh / 2;
-    c.fillStyle = 'rgba(11,15,20,0.8)'; c.fillRect(R.x0 + 2, y - 6, tw + 6, 12);
+    c.fillStyle = 'rgba(11,15,20,0.8)'; c.fillRect(R.x0 + 2, y - 8, tw + 6, 16);
     c.fillStyle = '#f4c170'; c.fillText(note, R.x0 + 5, y + 0.5);
   }
   bhLn.note = note;
@@ -47045,7 +47046,7 @@ function bhScopeMask(c, g, A, t1, span) {
   const D = {xa, xb, lab: []};
   c.save();
   c.strokeStyle = '#7ab8f7'; c.lineWidth = 1; c.setLineDash([4, 3]);   // (--ac-t)
-  c.font = '10px sans-serif'; c.textBaseline = 'top';
+  c.font = '13px sans-serif'; c.textBaseline = 'top';
   const mark = (x, txt, before) => {
     if (!(x >= R.x0 - 0.5 && x <= R.x1 + 0.5)) return;
     const X0 = Math.round(Math.max(R.x0, Math.min(R.x1, x))) + 0.5;
@@ -47054,7 +47055,7 @@ function bhScopeMask(c, g, A, t1, span) {
     // (in the empty part when it fits, else on the recording's side with a backing)
     const inEmpty = before ? X0 - R.x0 >= tw + 8 : R.x1 - X0 >= tw + 8;
     const tx = inEmpty ? (before ? X0 - 4 - tw : X0 + 4) : (before ? Math.min(X0 + 4, R.x1 - tw - 2) : Math.max(R.x0 + 2, X0 - 4 - tw));
-    if (!inEmpty) { c.fillStyle = 'rgba(11,15,20,0.8)'; c.fillRect(tx - 2, R.y0 + 2, tw + 4, 13); }
+    if (!inEmpty) { c.fillStyle = 'rgba(11,15,20,0.8)'; c.fillRect(tx - 2, R.y0 + 2, tw + 4, 16); }
     c.fillStyle = '#a3cffd';   // (--ac-t2)
     c.textAlign = 'left';
     c.fillText(txt, tx, R.y0 + 4);
@@ -48265,7 +48266,7 @@ function bhOvGeom() {
   const sz = bhSize(cv);
   if (!sz.w) return null;
   const k = bhActKey(bhGSubj()), A = (k !== null && bhAct.ans.get(k)) || null, lab = A && !A.unknown && !A.empty;
-  const lw = lab ? Math.min(78, Math.ceil(bhOvLabels(A)[2])) : 0;
+  const lw = lab ? Math.min(100, Math.ceil(bhOvLabels(A)[2])) : 0;
   return {cv, w: sz.w, h: sz.h, x0: lw + 6, x1: sz.w - (lab ? bhOvLabels(A)[3] : 0) - 6, A};
 }
 // its end labels: the first recorded day, "now" (or its last day)
@@ -48275,7 +48276,7 @@ function bhOvLabels(A) {
   const day = t => A.sc ? bhTime(t, false, !bhSameDay(t, bhNow())) : bhTime(t, false, true).replace(/ \d\d:\d\d$/, '');
   const now = bhNavRecNow() && bhScope()[1] === Infinity && bhNow() - A.t1 < 120, l = day(A.t0), r = now ? 'now' : day(A.t1);
   if (!bhTextCv) bhTextCv = document.createElement('canvas').getContext('2d');
-  bhTextCv.font = '10px sans-serif';
+  bhTextCv.font = '13px sans-serif';
   A.lab = [l, r, bhTextCv.measureText(l).width, bhTextCv.measureText(r).width, bhClockOff];
   return A.lab;
 }
@@ -48338,7 +48339,7 @@ function bhOvDraw() {
   c.clearRect(0, 0, G.w, h);
   if (!A) {
     bhAct.drawn = null;
-    c.fillStyle = '#707883'; c.font = '10px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
+    c.fillStyle = '#707883'; c.font = '13px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
     c.fillText(bhAct.fly && performance.now() - bhAct.fly.at < BH_Q_LOST ? 'The whole recording…' : '', 4, h / 2);
     bhOvSay(null);
     return;
@@ -48346,7 +48347,7 @@ function bhOvDraw() {
   if (A.empty) {   // (nothing recorded: said - no bracket, nothing to move to)
     bhAct.drawn = {xa: 0, xb: 0, x0: G.x0, x1: G.x1, gs: A.gs, key: A.key, empty: true};
     c.fillStyle = '#0b0f14'; c.fillRect(G.x0, 2, sw, h - 4);
-    c.fillStyle = '#8d98a6'; c.font = '10px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
+    c.fillStyle = '#9aa6b4'; c.font = '13px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
     c.fillText(bhOvShort(A) ? 'Under a minute recorded' : 'Nothing recorded', G.x0 + 4, h / 2);
     bhOvSay(A);
     return;
@@ -48354,7 +48355,7 @@ function bhOvDraw() {
   if (A.unknown) {   // (refused / unusable: not known - hatched, said)
     bhAct.drawn = {xa: 0, xb: 0, x0: G.x0, x1: G.x1, gs: A.gs, key: A.key, unknown: true};
     c.save(); c.scale(1 / dpr, 1 / dpr); bhOvHatch(c, G.x0 * dpr, G.x1 * dpr, h * dpr, dpr); c.restore();
-    c.fillStyle = '#8d98a6'; c.font = '10px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
+    c.fillStyle = '#9aa6b4'; c.font = '13px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
     c.fillText('Not known', G.x0 + 4, h / 2);
     bhOvSay(A);
     return;
@@ -48387,7 +48388,7 @@ function bhOvDraw() {
   c.imageSmoothingEnabled = false;
   c.drawImage(bhAct.img, G.x0, 2, sw, h - 4);
   const L = bhOvLabels(A);
-  c.fillStyle = '#8d98a6'; c.font = '10px sans-serif'; c.textBaseline = 'middle';
+  c.fillStyle = '#9aa6b4'; c.font = '13px sans-serif'; c.textBaseline = 'middle';
   c.textAlign = 'right'; c.fillText(L[0], G.x0 - 3, h / 2);
   c.textAlign = 'left'; c.fillText(L[1], G.x1 + 3, h / 2);
   // the view: a bracket (at least 3 px), clipped to the strip
@@ -49397,11 +49398,11 @@ function bhSilBreaksDraw(c, g, A) {
   bhSilQuiet = null;
   if (T && T.tail && T.k === 'b') {
     const tx = 'quiet ' + bhSilDur(now - T.a);
-    c.font = '9px sans-serif'; c.textAlign = 'right'; c.textBaseline = 'top';
+    c.font = '13px sans-serif'; c.textAlign = 'right'; c.textBaseline = 'top';
     const tw = c.measureText(tx).width, X = T.X0 - 2;
     if (X - tw > R.x0 + 4) {
       c.fillStyle = '#0b0f14'; c.fillRect(X - tw - 2, R.ry, tw + 3, BH_AX - 1);
-      c.fillStyle = '#8d98a6'; c.fillText(tx, X, R.ry + 3);
+      c.fillStyle = '#8d98a6'; c.fillText(tx, X, R.ry + 2);
       bhSilQuiet = {X0: X - tw - 2, X1: X, tx};
     }
   }
@@ -49505,8 +49506,8 @@ function bhSilBrkPress(b) {
 function bhSilTicks(c, g, A) {
   const R = g.R, lines = [];
   bhTickPts = []; bhSilRul = [];
-  c.fillStyle = '#8d98a6'; c.font = '10px sans-serif'; c.textBaseline = 'top';
-  const Q = bhSilQuiet;
+  c.fillStyle = '#9aa6b4'; c.font = '13px sans-serif'; c.textBaseline = 'top';
+  const Q = bhSilQuiet, RX = R.x1 - bhNowRoom(A.t1, A.t1 - A.t0);
   let lastDay = '', lastX = -Infinity;
   const tzAt = t => new Date((t - bhClockOff) * 1000).getTimezoneOffset() * 60;
   for (const p of A.P) {
@@ -49522,14 +49523,14 @@ function bhSilTicks(c, g, A) {
     if (nd && lastDay === '' && !bhSameDay(ta, bhNow())) lab = bhTime(ta, sec, true);
     c.textAlign = 'left';
     let lw = c.measureText(lab).width, x0 = Xa + 2, used = Xa;
-    if (x0 + lw <= Math.min(Xb - 1, Q && Q.X0 > Xa ? Q.X0 - 2 : Infinity) && x0 >= lastX + 4) {
+    if (x0 + lw <= Math.min(Xb - 1, RX, Q && Q.X0 > Xa ? Q.X0 - 2 : Infinity) && x0 >= lastX + 4) {
       c.fillText(lab, x0, R.ry + 2);
       bhTickPts.push({t: ta, label: lab, x: x0 + lw / 2, start: true});
       bhSilRul.push({t: ta, lab, X0: x0, X1: x0 + lw, start: true});
       used = x0 + lw; lastX = used; lastDay = day;
     }
     // the ticks inside it on its own scale (local whole minutes / hours)
-    const tick = bhTicks(tb - ta, w, 64), dz = tick >= 86400;
+    const tick = bhTicks(tb - ta, w, 78), dz = tick >= 86400;
     for (let t = Math.ceil((ta - bhClockOff - tzAt(ta)) / tick) * tick + tzAt(ta) + bhClockOff, n = 0; t < tb && n < 200; t += tick, n++) {
       if (t <= ta) continue;
       const X = R.x1 - (A.y(t) - g.y0);
@@ -49537,7 +49538,7 @@ function bhSilTicks(c, g, A) {
       const l2 = dz ? new Date((t - bhClockOff) * 1000).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) : bhTime(t, tick < 60, false);
       const l2w = c.measureText(l2).width;
       c.textAlign = 'center';
-      if (X - l2w / 2 < used + 6 || X + l2w / 2 > Xb - 2 || (Q && X + l2w / 2 > Q.X0 - 2 && X - l2w / 2 < Q.X1)) continue;
+      if (X - l2w / 2 < used + 6 || X + l2w / 2 > Math.min(Xb - 2, RX) || (Q && X + l2w / 2 > Q.X0 - 2 && X - l2w / 2 < Q.X1)) continue;
       c.fillText(l2, X, R.ry + 2);
       bhTickPts.push({t, label: l2, x: X});
       bhSilRul.push({t, lab: l2, X0: X - l2w / 2, X1: X + l2w / 2});
@@ -49551,8 +49552,8 @@ function bhSilEmptyDraw(c, g) {
   const R = g.R;
   c.save();
   c.fillStyle = 'rgba(11,15,20,0.72)'; c.fillRect(R.x0, R.y0, R.x1 - R.x0, R.y1 - R.y0);
-  bhCanvasMsg(c, [['Nothing heard in this view', '#a3cffd', 11],
-                  ['Zoom out, or press the squiggle button to show all', '#707883', 10]], R.x0 + 6, R.x1 - 6, (R.y0 + R.y1) / 2);
+  bhCanvasMsg(c, [['Nothing heard in this view', '#a3cffd', 13],
+                  ['Zoom out, or press the squiggle button to show all', '#707883', 13]], R.x0 + 6, R.x1 - 6, (R.y0 + R.y1) / 2);
   c.restore();
 }
 // The rows asked for: each a whole number of the store's rows (seconds;
@@ -50006,9 +50007,9 @@ function bhSilHistDraw(c, g, A, H, t1, span, mw, mh) {
   if (cutX !== null) {
     bhRealT(c);
     const X = bhXOfT(g, cutX, t1, span), tx = 'not read (read limit) - zoom in';
-    c.font = '10px sans-serif'; c.textBaseline = 'top'; c.textAlign = 'right';
+    c.font = '13px sans-serif'; c.textBaseline = 'top'; c.textAlign = 'right';
     const tw = c.measureText(tx).width;
-    if (X - g.R.x0 > tw + 8) { c.fillStyle = 'rgba(11,15,20,0.8)'; c.fillRect(X - tw - 7, g.R.y0 + 16, tw + 6, 13); c.fillStyle = '#f4c170'; c.fillText(tx, X - 4, g.R.y0 + 18); }
+    if (X - g.R.x0 > tw + 8) { c.fillStyle = 'rgba(11,15,20,0.8)'; c.fillRect(X - tw - 7, g.R.y0 + 16, tw + 6, 16); c.fillStyle = '#f4c170'; c.fillText(tx, X - 4, g.R.y0 + 18); }
     bhPlotT(c, g);
   }
 }
@@ -50459,7 +50460,7 @@ function bhDrawHist() {
   if (!rp && (opMode !== 'coherent' || vfo === null || !bhStatus)) {
     const why = opMode !== 'coherent' ? (genericRtl ? 'Generic RTL-SDRs have no bearing history' : 'Bearing history needs the coherent mode')
               : !bhStatus ? 'No bearing history (older kraken_doa?)' : 'No VFO';
-    bhCanvasMsg(c, [[why, '#7f8995', 12], ['Open a DoA log, or drop one here', '#707883', 11]], 6, g.w - 6, g.h / 2);
+    bhCanvasMsg(c, [[why, '#7f8995', 12], ['Open a DoA log, or drop one here', '#707883', 13]], 6, g.w - 6, g.h / 2);
     bhCap('<span class="t">History</span>');
     bhRpHead = null; bhPlayX = null; bhEdgeMk = null;
     return;
@@ -50543,9 +50544,9 @@ function bhDrawHist() {
     if (H.cutT !== null && H.cutT > H.t0 && H.cutT > t1 - span) {
       bhRealT(c);
       const X = bhXOfT(g, H.cutT, t1, span), tx = 'not read (read limit) - zoom in';
-      c.font = '10px sans-serif'; c.textBaseline = 'top'; c.textAlign = 'right';
+      c.font = '13px sans-serif'; c.textBaseline = 'top'; c.textAlign = 'right';
       const tw = c.measureText(tx).width;
-      if (X - g.R.x0 > tw + 8) { c.fillStyle = 'rgba(11,15,20,0.8)'; c.fillRect(X - tw - 7, g.R.y0 + 16, tw + 6, 13); c.fillStyle = '#f4c170'; c.fillText(tx, X - 4, g.R.y0 + 18); }
+      if (X - g.R.x0 > tw + 8) { c.fillStyle = 'rgba(11,15,20,0.8)'; c.fillRect(X - tw - 7, g.R.y0 + 16, tw + 6, 16); c.fillStyle = '#f4c170'; c.fillText(tx, X - 4, g.R.y0 + 18); }
       bhPlotT(c, g);
     }
   }
@@ -50570,7 +50571,7 @@ function bhDrawHist() {
     }
   } else {
     bhRealT(c);
-    bhCanvasMsg(c, [[H ? (rp ? 'No row of this signal here' : 'Nothing recorded in this span') : 'Loading…', '#707883', 11]], R.x0 + 4, R.x1 - 4, (R.y0 + R.y1) / 2);
+    bhCanvasMsg(c, [[H ? (rp ? 'No row of this signal here' : 'Nothing recorded in this span') : 'Loading…', '#707883', 13]], R.x0 + 4, R.x1 - 4, (R.y0 + R.y1) / 2);
     bhPlotT(c, g);
   }
   // the lanes (a replay shown: its own row - the lane row as before, from its rows)
@@ -50591,7 +50592,7 @@ function bhDrawHist() {
   bhRealT(c);
   bhAxisBV(c, R.y0, R.y1, BH_BL - 3, !H || H.north);
   // time labels: on the ruler under the lane row (each label's place - bhTickPts - for the tests)
-  const tick = bhTicks(span, mh, 64), day = span >= 86400 || tick >= 86400;
+  const tick = bhTicks(span, mh, 78), day = span >= 86400 || tick >= 86400;
   if (rp) {
     bhRpTicks(c, g, t0, t1, span, tick);
     bhPlotT(c, g);
@@ -50609,8 +50610,8 @@ function bhDrawHist() {
   const tzAt = t => new Date((t - bhClockOff) * 1000).getTimezoneOffset() * 60, loc = t => t - bhClockOff - tzAt(t);
   const onGrid = t => { const z = tzAt(t); return Math.round((t - bhClockOff - z) / tick) * tick + z + bhClockOff; };
   bhTickPts = [];
-  const lines = A ? bhSilTicks(c, g, A) : [];
-  c.fillStyle = '#8d98a6'; c.font = '10px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'top';
+  const lines = A ? bhSilTicks(c, g, A) : [], nr = bhNowRoom(t1, span);
+  c.fillStyle = '#9aa6b4'; c.font = '13px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'top';
   for (let t = Math.ceil(loc(t0) / tick) * tick + tzAt(t0) + bhClockOff, n = 0; !A && t <= t1 && n < 400; n++) {
     const tn = t;
     t = onGrid(t + tick);
@@ -50623,7 +50624,7 @@ function bhDrawHist() {
                                   : bhTime(tn, tick < 60, false);
     const X = R.x1 - y, lw = c.measureText(label).width;
     lines.push(y);
-    if (X - lw / 2 < R.x0 - 2 || X + lw / 2 > g.w - 1) continue;   // (a label that does not fit whole: only its line)
+    if (X - lw / 2 < R.x0 - 2 || X + lw / 2 > (nr ? R.x1 - nr : g.w - 1)) continue;   // (a label that does not fit whole: only its line)
     bhTickPts.push({t: tn, midnight, label, x: X});
     c.fillText(label, X, R.ry + 2);
   }
@@ -50660,11 +50661,12 @@ function bhDrawHist() {
 // the bearing axis at the plot's side (the graph turned: down the plot): from north N E S W N, relative the array's
 // front right back left (one letter where the plot is short)
 function bhAxisBV(c, y0, y1, x, north) {
-  c.fillStyle = '#8d98a6'; c.font = '10px sans-serif'; c.textAlign = 'right'; c.textBaseline = 'middle';
+  c.fillStyle = '#9aa6b4'; c.font = '13px sans-serif'; c.textAlign = 'right'; c.textBaseline = 'middle';
   const lab = north ? ['N', 'E', 'S', 'W', 'N'] : y1 - y0 >= 120 ? ['front', 'right', 'back', 'left', 'front'] : ['F', 'R', 'B', 'L', 'F'];
   for (let i = 0; i <= 4; i++) {
+    if (i % 2 && (y1 - y0) / 4 - 6 < 14 || i === 2 && (y1 - y0) / 2 - 6 < 11) continue;   // (a short plot: N S N - the letters never touch)
     const y = y0 + (y1 - y0) * i / 4;
-    c.fillText(lab[i], x, Math.min(Math.max(y, y0 + 5), y1 - 5));
+    c.fillText(lab[i], x, Math.min(Math.max(y, y0 + 6), y1 - 6));
   }
 }
 // The clock on the graph (the real frame): in PAST the playhead - an amber line across the plot and the lane row, a
@@ -50694,7 +50696,7 @@ function bhClockDraw(c, g, t1, span) {
   }
   if (!bhLive() && bhNow() > t1 + Math.max(BH_END_NOW, span / 500)) {
     bhEdgeMk = Object.assign(bhEdgeMk || {}, {now: true});
-    c.font = '10px sans-serif'; c.textAlign = 'right'; c.textBaseline = 'top';
+    c.font = '13px sans-serif'; c.textAlign = 'right'; c.textBaseline = 'top';
     const tw = c.measureText('now').width;
     c.fillStyle = '#0b0f14'; c.fillRect(R.x1 - tw - 12, R.ry, tw + 14, BH_AX);
     c.fillStyle = '#7ab8f7'; c.fillText('now', R.x1 - 9, R.ry + 2);
@@ -50702,6 +50704,8 @@ function bhClockDraw(c, g, t1, span) {
   }
   c.restore();
 }
+// the ruler's room for "now" at its right end (bhClockDraw): no time label under it
+function bhNowRoom(t1, span) { return !bhLive() && bhNow() > t1 + Math.max(BH_END_NOW, span / 500) ? 42 : 0; }
 // a jump's target marked for a moment (bhNavMarkSet): a bracket in the gutter and a faint band across the graph
 function bhNavMarkDraw(c, g, t1, span) {
   const M = bhNavMark;
@@ -50751,7 +50755,7 @@ function bhArchMarks(c, g, t1, span) {
       c.setLineDash([]);
       // (the words in the real frame: left of the line, at the plot's foot)
       bhRealT(c);
-      c.fillStyle = '#a3cffd'; c.font = '9px sans-serif'; c.textAlign = 'right'; c.textBaseline = 'bottom';
+      c.fillStyle = '#a3cffd'; c.font = '13px sans-serif'; c.textAlign = 'right'; c.textBaseline = 'bottom';
       c.fillText('archived', g.R.x1 - Math.round(y) - 3, g.R.y1 - 2);
       c.restore();
     }
@@ -50761,7 +50765,7 @@ function bhArchMarks(c, g, t1, span) {
     c.save();
     bhRealT(c);
     c.fillStyle = 'rgba(11,15,20,0.7)'; c.fillRect(g.R.x0 + 8, g.R.y0 + 8, 170, 20);
-    c.fillStyle = '#cbe4ff'; c.font = '11px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
+    c.fillStyle = '#cbe4ff'; c.font = '13px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
     c.fillText('Reading archived days…', g.R.x0 + 14, g.R.y0 + 18);
     c.restore();
   }
@@ -50791,7 +50795,7 @@ function bhRpTicks(c, g, t0, t1, span, tick) {
   const label = (y, tl, lab) => {
     const X = R.x1 - y;
     bhTickPts.push({t: tl - off, g: lrGOf(tl - off), label: lab, x: X});
-    c.fillStyle = '#8d98a6'; c.font = '10px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'top';
+    c.fillStyle = '#9aa6b4'; c.font = '13px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'top';
     const lw = c.measureText(lab).width;
     c.fillText(lab, Math.min(Math.max(X, R.x0 + lw / 2 - 2), g.w - lw / 2 - 1), R.ry + 2);
     lines.push(y);
@@ -50812,10 +50816,10 @@ function bhRpTicks(c, g, t0, t1, span, tick) {
       lastMark = y;
       dashes.push(y);
       c.save();
-      c.font = '10px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'top';
+      c.font = '13px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'top';
       const tw = c.measureText(txt).width, X = R.x1 - y, tx = X + 3 + tw > R.x1 ? X - 5 - tw : X + 3;   // (right of the line; left of it at the end)
       if (Math.abs(tx - lastBox) >= tw + 8) {
-        c.fillStyle = 'rgba(11,15,20,0.8)'; c.fillRect(tx - 2, R.y0 + 2, tw + 4, 11);
+        c.fillStyle = 'rgba(11,15,20,0.8)'; c.fillRect(tx - 2, R.y0 + 2, tw + 4, 15);
         c.fillStyle = '#7ab8f7'; c.fillText(txt, tx, R.y0 + 3);
         lastBox = tx;
       }
@@ -50869,7 +50873,7 @@ function bhRpTicks(c, g, t0, t1, span, tick) {
   c.stroke();
   c.restore();
 }
-const BH_RP_LAB = 60;   // px: a replay's time labels at least this far apart (side by side on the ruler)
+const BH_RP_LAB = 72;   // px: a replay's time labels at least this far apart (side by side on the ruler)
 // the tip of a cut gap's tick (the third review's 5): the graph's title while the pointer (or a finger
 // held down) is within 5 px of a tick, on the lane row or the ruler under it
 function bhRpCutTip(e) {
@@ -51042,8 +51046,8 @@ function bhDrawPeakSpan(c, g, H) {
     // (its bearing in the histogram strip beside the tick: the real frame - text is never turned)
     bhRealT(c);
     const Y = g.R.y0 + x, X = g.R.x1 - g.my1 + 1;
-    c.font = 'bold 10px sans-serif'; c.textAlign = 'left';
-    const txt = Math.round(b) % 360 + '°', up = Y - 12 >= g.R.y0;
+    c.font = 'bold 13px sans-serif'; c.textAlign = 'left';
+    const txt = Math.round(b) % 360 + '°', up = Y - 14 >= g.R.y0;
     c.textBaseline = up ? 'bottom' : 'top';
     c.lineWidth = 3; c.strokeStyle = 'rgba(0,0,0,0.85)'; c.strokeText(txt, X, up ? Y - 2 : Y + 2);
     c.fillStyle = BH_PEAK_COL; c.fillText(txt, X, up ? Y - 2 : Y + 2);
@@ -53902,7 +53906,7 @@ function bhMarksDraw(c, pos, R, marks, font) {
     c.strokeStyle = 'rgba(0,0,0,0.7)'; c.lineWidth = m.w ? m.w + 2 : 3.4; c.stroke();
     c.strokeStyle = m.col; c.lineWidth = m.w || 1.6; c.stroke();
   }
-  c.font = font || '10px sans-serif'; c.textBaseline = 'middle';
+  c.font = font || '13px sans-serif'; c.textBaseline = 'middle';
   // (the canvas' edges in the plot's coordinates: a name never leaves them)
   const T = c.getTransform(), sx = T.a || 1, left = -T.e / sx + 2, right = (c.canvas.width - T.e) / sx - 2;
   const maxW = Math.max(20, Math.min(110, (right - left) / 2));
@@ -53912,7 +53916,7 @@ function bhMarksDraw(c, pos, R, marks, font) {
     if (!txt) continue;
     if (c.measureText(txt).width > maxW) { let s = txt; while (s.length > 1 && c.measureText(s + '…').width > maxW) s = s.slice(0, -1); txt = s + '…'; }
     const [x, y] = pos(m.b, R * 0.97), tw = c.measureText(txt).width, rs = x >= pos(0, 0)[0];
-    const bx = Math.max(left, Math.min(right - tw, rs ? x + 3 : x - 3 - tw)), box = [bx - 1, y - 6, tw + 2, 12];
+    const bx = Math.max(left, Math.min(right - tw, rs ? x + 3 : x - 3 - tw)), box = [bx - 1, y - 7, tw + 2, 14];
     if (put.some(p => box[0] < p[0] + p[2] && p[0] < box[0] + box[2] && box[1] < p[1] + p[3] && p[1] < box[1] + box[3])) continue;
     put.push(box);
     c.textAlign = 'left';
@@ -54384,7 +54388,7 @@ function bhIdChipClick(ev) {
 // the ID was heard (its trace's rows with points), in its colour; one beyond the traces' cap a faint bar from its first
 // to its last point in the view. What the rows do not show is said in their last row with "N more": the receiver's caps
 // ("N of M"), a cut, a part not read yet; over span_max (a lane: no IDs asked) "zoom in"
-const BH_SUB_H = 9, BH_SUB_BIG = 14, BH_SUB_MORE = 12, BH_SUB_MAX = 12, BH_SUB_FIRST = 6;   // px a row, at most (room), the last row; rows at most, before the other lanes
+const BH_SUB_H = 13, BH_SUB_BIG = 16, BH_SUB_MORE = 14, BH_SUB_MAX = 12, BH_SUB_FIRST = 6;   // px a row, at most (room), the last row; rows at most, before the other lanes
 function bhIdSubIds() {
   if (!bhIdShown()) return null;
   const L = bhIdListCur(), over = bhIdOver(), T = bhIdTrCur(), P = bhIdPickHere() ? bhUi.id : null;
@@ -54443,16 +54447,16 @@ function bhLnGrpDraw(c, g) {
     if (up && up.sub === undefined) { const U = list[up.i]; tx = U ? U.name : ''; }
     else if (up && up.sub < 0) { const nrow = g.L.subs.filter(s => s.sub >= 0).length, more = SI ? SI.ids.length - nrow : 0; tx = more > 0 ? `${more} more` : ''; }
     else if (up && SI && SI.ids[up.sub]) tx = rdfShortName(bhIdTk(SI.ids[up.sub]));
-    c.font = 'bold 11px sans-serif';
+    c.font = 'bold 13px sans-serif';
     const wu = tx ? Math.min(c.measureText(tx).width, R.x0 - 6) : 0;
-    c.font = '9px sans-serif';
+    c.font = '13px sans-serif';
     const we = c.measureText('Earlier').width;
     c.fillStyle = '#a3cffd';
     if (3 + we + 4 <= R.x0 - 4 - wu) {
       c.textAlign = 'left'; c.textBaseline = 'bottom'; c.fillText('Earlier', 3, r.y0 - 1);
       bhLn.grpLab = {x0: 3, x1: 3 + we, gutter: true, above: tx};
     } else {
-      c.fillStyle = 'rgba(11,15,20,0.85)'; c.fillRect(R.x0 + 2, y - 5.5, we + 6, 11);
+      c.fillStyle = 'rgba(11,15,20,0.85)'; c.fillRect(R.x0 + 2, y - 7.5, we + 6, 15);
       c.fillStyle = '#a3cffd'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillText('Earlier', R.x0 + 5, y + 0.5);
       bhLn.grpLab = {x0: R.x0 + 5, x1: R.x0 + 5 + we, gutter: false, above: tx};
     }
@@ -54518,7 +54522,7 @@ function bhIdSubDraw(c, g, t1, span) {
     const ym = r.y0 + r.h / 2 + 0.5;
     if (r.sub < 0) {
       const more = SI.ids.length - nrow;
-      c.font = '10px sans-serif'; c.textAlign = 'right'; c.fillStyle = '#7ab8f7';
+      c.font = '13px sans-serif'; c.textAlign = 'right'; c.fillStyle = '#7ab8f7';
       if (more > 0) c.fillText(`${more} more`, R.x0 - 4, ym, R.x0 - 6);
       // (G5: only the gutter says "N more" - the row is the list's press; nothing over the plot but a warning: zoom in,
       // a part not read - "press: the IDs list" was written across the plot)
@@ -54555,7 +54559,7 @@ function bhIdSubDraw(c, g, t1, span) {
       c.fillRect(Xa, r.y0 + 1, Math.max(1.5, Xb - Xa), r.h - 2);
     }
     c.globalAlpha = dim ? 0.55 : 1;
-    c.font = (sel ? 'bold ' : '') + (r.h >= 12 ? '11px' : '10px') + ' sans-serif'; c.textAlign = 'right';
+    c.font = (sel ? 'bold ' : '') + '13px sans-serif'; c.textAlign = 'right';
     c.fillText(rdfShortName(bhIdTk(e)), R.x0 - 4, ym, R.x0 - 6);
     if (sel) { c.globalAlpha = 1; c.strokeStyle = col; c.lineWidth = 1; c.strokeRect(R.x0 - 0.5, r.y0 - 0.5, R.x1 - R.x0 + 1, r.h + 1); }
   }

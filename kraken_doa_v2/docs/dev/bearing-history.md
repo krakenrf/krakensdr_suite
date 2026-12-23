@@ -12692,3 +12692,14 @@ stores, one with retunes: at most 1.9 % of the columns differ. At rest nothing i
 
 The timeline's popovers (`bhPopPlace`) that open above their button are held by their lower edge: Storage, a line added
 after it opened, grew down over its button.
+
+**Readable text (2026-12-23).** The user: "Some of the text in the timeline box is far too small to easily read." It was
+9 - 11 px on the graph, 10 - 11.5 px in the captions, lists and popovers. Now: text drawn on the graph 13 px, the page's
+at least 12 (only the "?" in a help circle is smaller); the ruler's and the bearing axis' grey is the Spectrum's (--t3).
+Room for it: `BH_BL` 38, `BH_MARG` 30, `BH_AX` 18, a lane's row at least 14 px, an ID's 13 (fewer IDs before "N more").
+- A short plot names only N S N, a very short one N and N.
+- No time label under "now" at the ruler's end (`bhNowRoom`).
+- With an ID list and no room for two lanes, one lane: the plot had shrunk to ~22 px at 1024 x 700.
+
+Checked: every label drawn, at 1600, 1366, 1024 and 390 px wide, live, 1 min - 6 days in the past, Hide silence and a
+loaded file: none smaller than 12 px, over another, off the edge or squeezed under 80 %.
