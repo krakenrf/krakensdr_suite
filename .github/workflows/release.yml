@@ -1,0 +1,169 @@
+# SPDX-License-Identifier: MIT
+#
+# Release: builds the SD card image for the Raspberry Pi 4 / 5 (pi-image/) and
+# the Windows package (windows/package.sh) and puts them on a GitHub release.
+# See docs/dev/release.md.
+#
+# Runs only when asked:
+#   - Actions tab -> Release -> "Run workflow" (choose what to build, and
+#     whether it becomes a draft release, a public one, or files to test only)
+#   - or a pushed tag that starts with v or r (git tag v2.1 && git push origin
+#     v2.1): a draft release for that tag
+# Without a tag the release is named after the version the web pages show:
+# r<number of commits> (docs/dev/version.md).
+#
+# Only the last job may write to the repository, and it runs no code of ours
+# beyond this file. Voice codecs are never in either package.
+
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "What to do with the files"
+        type: choice
+        default: draft
+        options:
+          - draft          # a release only maintainers see, until published
+          - release        # public at once
+          - files only     # download them from the run's page
+      pi_image:
+        description: "Raspberry Pi 4 / 5 image"
+        type: boolean
+        default: true
+      windows:
+        description: "Windows package"
+        type: boolean
+        default: true
+      wifi_country:
+        description: "Image: first WiFi country code (users can change it)"
+        type: string
+        default: US
+  push:
+    tags: ["v[0-9]*", "r[0-9]*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  windows:
+    name: Windows package
+    if: github.event_name == 'push' || inputs.windows
+    runs-on: windows-latest
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0         # the version counts commits
+          persist-credentials: false
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          release: true
+          update: true
+      - name: Build
+        run: windows/build.sh
+      - name: Every decoder plugin built
+        run: bash scripts/check-plugins-built.sh
+      - name: Package
+        run: |
+          name="KrakenSDR-Windows-r$(git rev-list --count HEAD)"
+          windows/package.sh "$PWD/dist/$name"
+          cd dist && sha256sum "$name.zip" > "$name.zip.sha256" && ls -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/KrakenSDR-Windows-*.zip*
+          compression-level: 0
+          if-no-files-found: error
+
+  pi-image:
+    name: Raspberry Pi 4 / 5 image
+    if: github.event_name == 'push' || inputs.pi_image
+    runs-on: ubuntu-24.04-arm   # 64-bit Arm like the Pi: nothing is emulated
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: pi-gen's packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends quilt parted qemu-user-binfmt debootstrap zerofree zip \
+            dosfstools e2fsprogs libcap2-bin rsync xz-utils curl xxd file git kmod bc gpg pigz arch-test
+          df -h . /mnt
+      - name: Build the image
+        env:
+          WIFI_COUNTRY: ${{ inputs.wifi_country || 'US' }}
+        run: sudo WIFI_COUNTRY="$WIFI_COUNTRY" pi-image/build.sh dist
+      - name: Build log
+        if: failure()
+        run: sudo tail -n 200 pi-image/work/image/build.log || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi-image
+          path: dist/KrakenSDR-Pi4-Pi5-*
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    name: GitHub release
+    needs: [windows, pi-image]
+    # what was asked for has built (one left out on purpose is "skipped")
+    if: >-
+      !cancelled() && !failure() && (github.event_name == 'push' || inputs.publish != 'files only')
+      && (needs.windows.result == 'success' || needs.pi-image.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PUBLISH: ${{ github.event_name == 'push' && 'draft' || inputs.publish }}
+        run: |
+          (cd files && sha256sum -c ./*.sha256)
+          file=$(find files -name 'KrakenSDR-*' ! -name '*.sha256' | head -n 1)
+          tag=$(basename "$file" | sed -E 's/.*-(r[0-9]+)\..*/\1/')
+          if [ "$GITHUB_REF_TYPE" = tag ]; then tag=$GITHUB_REF_NAME; fi
+          pi=$(find files -name '*.img.xz' -printf '%f') win=$(find files -name '*.zip' -printf '%f')
+          {
+            if [ -n "$pi" ]; then
+              echo "### Raspberry Pi 4 and 5"
+              echo "\`$pi\`: write it to an SD card (16 GB or more) with Raspberry Pi Imager, Use custom. It joins a phone hotspot named \`KrakenAndroid\` (password \`KrakenAndroid\`), else it makes its own WiFi network \`krakensdr\` (password \`krakensdr\`): join that and open https://192.168.50.5:8080. To use other names and passwords, edit \`krakensdr.txt\` on the card."
+              echo
+            fi
+            if [ -n "$win" ]; then
+              echo "### Windows 10 / 11"
+              echo "\`$win\`: unpack it and start \`run.bat\`. First use: \`WINDOWS.md\` in the package."
+              echo
+            fi
+          } > notes.md
+          opts=(--title "KrakenSDR $tag" --notes-file notes.md --generate-notes --target "$GITHUB_SHA")
+          [ "$PUBLISH" = release ] || opts+=(--draft)
+          # the same version built again: a draft gets the new files
+          if state=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [ "$state" != true ]; then
+              echo "::error::$tag is already published - its files are not changed"
+              exit 1
+            fi
+            gh release upload "$tag" files/* --clobber
+            if [ "$PUBLISH" = release ]; then gh release edit "$tag" --draft=false; fi
+          else
+            gh release create "$tag" files/* "${opts[@]}"
+          fi
+          echo "Release $tag ($PUBLISH): $(gh release view "$tag" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"

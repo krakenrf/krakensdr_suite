@@ -16,6 +16,7 @@ disagree with the code, the code wins.
 | kraken_doa: rules, command path, testing, the feature topic index | `kraken_doa_v2/CLAUDE.md`, then `kraken_doa_v2/docs/dev/<topic>.md` |
 | Decoder plugins (writing, testing, licensing) | `kraken_doa_v2/plugins/SDK.md`, `kraken_doa_v2/plugins/<id>/README.md` |
 | run.sh / install.sh, Docker, logging, network checks, git secret guards | `docs/dev/run-and-deploy.md` |
+| SD card image, Windows package, GitHub releases | `docs/dev/release.md`, `pi-image/README.md` |
 | Windows port; the librtlsdr fork | `docs/dev/windows.md`, `docs/dev/librtlsdr-fork.md` |
 | macOS port; compiler flags | `docs/dev/macos.md`, `docs/dev/compiler-flags.md` |
 | Licences, audits, clean-room rewrites, contribution terms | `docs/dev/licensing.md`, `LICENSE`, `CONTRIBUTING.md` |
@@ -35,6 +36,7 @@ kraken_doa_v2/    client: spectrum, VFOs, audio, DoA, decoders, map, recorder, A
 gr-krakensdr_v2/  GNU Radio source for heimdall's stream
 librtlsdr/        krakenrf/librtlsdr checkout (gitignored; built by make / install.sh)
 windows/          MSYS2 setup, build.sh, package.sh, krakensdr.cpp (the launcher)
+pi-image/         SD card image for the Pi 4 / 5 (pi-gen stage)
 docker/ scripts/ .githooks/ .github/   install.sh run.sh Dockerfile docker-compose.yml
 ```
 
@@ -58,7 +60,8 @@ build_windows.bat   run.bat   windows/package.sh
 - Web UIs need no rebuild: kraken_doa reads its page per request (refresh);
   heimdall reads `index.html` at startup (restart heimdall).
 - Builds use `-march=native` / `-mcpu=native`: build on the machine that
-  runs it (a Pi 5 build dies on a Pi 4). Flags stamps (`build/.flags`,
+  runs it (a Pi 5 build dies on a Pi 4; an untracked `.kraken_cpu` names
+  another aarch64 CPU, for the SD card image). Flags stamps (`build/.flags`,
   `obj/.flags`, `plugins/lib/build/.flags`) rebuild on a flags change.
 - Bring-up: heimdall reaches CONVERGED ~25-30 s after start (UI
   http://localhost:8070), then kraken_doa serves https://localhost:8080.
@@ -216,7 +219,7 @@ flushes, a slow client; told once). Every consumer masks the low byte.
   app's `THIRD_PARTY_NOTICES.md`; a compiled-in dependency also goes into
   `scripts/collect-licenses.sh`.
 - `heimdall_v2/`, `gr-krakensdr_v2/`: GPL-3.0-or-later. `plugins/sdk/`,
-  `win/`, root scripts, `docker/`, `windows/`, `scripts/`, `.githooks/`,
+  `win/`, root scripts, `docker/`, `windows/`, `pi-image/`, `scripts/`, `.githooks/`,
   `.github/`: MIT. `kraken_doa_v2/web_vendor/`: third-party files, each
   under its own licence (and everything bundled in them: rows + texts in
   `THIRD_PARTY_NOTICES.md`).

@@ -32,7 +32,7 @@ Set up 2026-10-21 (the user's request): the root `LICENSE` maps the parts.
   consumer law; contributions grant KrakenRF relicensing rights
   (its section 5, for every part - root LICENSE). Root docs: the same
   licence. Root build / run / packaging scripts, `docker/`, `windows/`,
-  `scripts/`, `.githooks/`: MIT (they are part of heimdall's GPL
+  `pi-image/`, `scripts/`, `.githooks/`: MIT (they are part of heimdall's GPL
   corresponding source)
 - MIT since 2026-10-22: the plugin SDK (`plugins/sdk/` incl. its tools,
   `plugins/SDK.md`) and the Windows helpers (`win/` - win_init.cpp,
