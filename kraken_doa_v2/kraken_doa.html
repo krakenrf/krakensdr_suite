@@ -1833,7 +1833,6 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .lr-help .map-btn {height:20px;font-size:11px;margin:0 2px}
 .lr-warn {color:var(--warn-t2)}
 .lr-warn b {color:var(--warn-t2)}
-.lr-strip .lr-warn label {display:inline-flex;color:var(--t0)}
 .lr-strip:not(.loaded) .lr-ld {display:none}
 /* (the audio's space, limit and Delete wrap as one: never the unit alone on a line) */
 .dr-aud-lim {display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
@@ -38767,8 +38766,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // when every timestamp is a multiple of >= 10^5 ms and rows of a signal
     // share them - re-saved as plain numbers) get a time rebuilt from the
     // track, in file order: the clock advances one GPS fix at each change of
-    // position - fixMs per fix: from durMs (the user's "the drive took ..."),
-    // else fitted to where the rounded value steps (it passes the middle of the
+    // position - fixMs per fix:
+    // fitted to where the rounded value steps (it passes the middle of the
     // step there) when it steps twice, else LR_FIX_MS (1.2-2.4 s in 20 intact
     // Android logs, median 1.6); a run of rows at one position longer than
     // usual (stopped, several VFOs per fix) takes that many rows' share.
@@ -38776,7 +38775,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // the rounded value, else centred in its rounding step. -> the info for the
     // page, or null (nothing was rounded)
     const LR_FIX_MS = 1600;
-    function lrRetime(rows, durMs) {
+    function lrRetime(rows) {
       if (!rows.some(r => r.tq) && rows.length > 10) {
         let q = 1e12;
         for (const r of rows) while (q >= 1e5 && r.t % q) q /= 10;
@@ -38824,15 +38823,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       });
       const Utot = R.reduce((s, r) => s + r.U, 0);
       let how = 'assumed', fixMs = LR_FIX_MS;
-      if (durMs > 0) { fixMs = durMs / Utot; how = 'given'; }
-      else {
-        // fitted on the run with the most steps (two at least)
-        const best = R.reduce((x, r) => r.steps.length > x.steps.length ? r : x, R[0]);
-        if (best.steps.length >= 2) {
-          const [u0, t0] = best.steps[0], [u1, t1] = best.steps[best.steps.length - 1];
-          const f = (t1 - t0) / (u1 - u0);
-          if (f >= 300 && f <= 10000) { fixMs = f; how = 'fitted'; }
-        }
+      // fitted on the run with the most steps (two at least)
+      const best = R.reduce((x, r) => r.steps.length > x.steps.length ? r : x, R[0]);
+      if (best.steps.length >= 2) {
+        const [u0, t0] = best.steps[0], [u1, t1] = best.steps[best.steps.length - 1];
+        const f = (t1 - t0) / (u1 - u0);
+        if (f >= 300 && f <= 10000) { fixMs = f; how = 'fitted'; }
       }
       let anchored = 'none';
       for (const r of R) {
@@ -38909,28 +38905,23 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     // the file -> rows sorted by time, each with its heading, bearing from north,
     // speed / turn rate (from the track) and signal; spectra -> display lobes
-    // (text: a CSV's text read before - a re-time with the drive's length, durMs)
-    function lrParse(name, buf, wal, durMs, text) {
+    function lrParse(name, buf, wal) {
       const u8 = buf ? new Uint8Array(buf) : new Uint8Array(0), rows = [];
-      const sq = !text && u8.length >= 16 && String.fromCharCode(...u8.subarray(0, 15)) === 'SQLite format 3';
+      const sq = u8.length >= 16 && String.fromCharCode(...u8.subarray(0, 15)) === 'SQLite format 3';
       let info;
-      L.text = null;
       if (sq) {
         const r = lrParseSqlite(buf, wal, rows);
         const app = r.meta.app || '';
         info = {kind: 'sqlite', format: 'SQLite' + (app === 'kraken_doa_v2' ? ' (KrakenSDR DoA Recording)' : app ? ' (' + (app === 'krakensdr_rdf_android' ? 'Android app' : app) + ')' : ''),
                 bad: r.bad, meta: r.meta, walFrames: r.walFrames, walBad: r.walBad};
       } else {
-        if (!text) text = lrDecodeText(u8);
-        const r = lrParseCsv(text, rows);
+        const r = lrParseCsv(lrDecodeText(u8), rows);
         const fk = Object.keys(r.fmt).sort((a, b) => r.fmt[b] - r.fmt[a]);
         const names = {new: 'DOA_value.html lines', 373: '2021 layout', 8: 'bearings + confidence', 6: 'bearings only'};
         info = {kind: 'csv', format: 'CSV (' + (fk.map(k => names[k]).join(' + ') || 'nothing readable') + ')', bad: r.bad, fmts: r.fmt,
                 sep: r.sep, dec: r.dec};
-        // rounded timestamps: rebuilt in file order (before the sort); the text
-        // kept for a re-time with the drive's real length
-        info.retimed = lrRetime(rows, durMs);
-        if (info.retimed) L.text = text;
+        // rounded timestamps: rebuilt in file order (before the sort)
+        info.retimed = lrRetime(rows);
       }
       if (!rows.length) throw new Error(info.bad ? 'no DoA rows found (' + info.bad + ' lines not readable)' : 'the log is empty');
       // time order (stable: rows of one moment keep the file's order)
@@ -39992,14 +39983,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
 
     self.onmessage = ev => {
       const m = ev.data;
-      // load: a file; retime: the CSV read last again, its rounded timestamps
-      // rebuilt for a drive of durMs (the page's "the drive took ...")
-      if (m.op === 'load' || m.op === 'retime') {
+      if (m.op === 'load') {   // a file
         job++;   // a heat job of the previous log stops
         try {
-          if (m.op === 'retime' && !L.text) throw new Error('the log is no longer loaded - open it again');
-          const {info, o} = m.op === 'load' ? lrParse(m.name, m.buf, m.wal || null) : lrParse(m.name, null, null, m.durMs, L.text);
-          postMessage({op: 'loaded', id: m.id, info, o, retime: m.op === 'retime'});
+          const {info, o} = lrParse(m.name, m.buf, m.wal || null);
+          postMessage({op: 'loaded', id: m.id, info, o});
         } catch (e) {
           postMessage({op: 'error', id: m.id, error: e && e.message ? e.message : String(e)});
         }
@@ -40375,19 +40363,18 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (m.op === 'heat' && lr && lr.heat && m.job === lr.heat.job) lrOnHeat(m);
     if (m.op === 'heat' && bhPhA && m.job === bhPhA.id) bhPhFillOn(m);
   }
-  // (m.retime: the same log with its times rebuilt again - the signal and
-  // the place on the timeline kept, the map left where it is)
+  // (fresh: the same file read again - the signal and the place on the timeline kept, the map left where it is)
   function lrLoaded(m) {
-    const fresh = !m.retime && lr && lrModeOf(lr) === 'file' && lrLoadSrc === lr.src && lr.src && lr.src.kind === 'rx' && lr.name === lrLoadName;   // (W21: read again)
-    const keep = (m.retime || fresh) && lr ? {key: lr.sigs[lr.sel].key, f: lr.a / lr.A1, sel: lr.selT} : null;
+    const fresh = lr && lrModeOf(lr) === 'file' && lrLoadSrc === lr.src && lr.src && lr.src.kind === 'rx' && lr.name === lrLoadName;   // (W21: read again)
+    const keep = fresh ? {key: lr.sigs[lr.sel].key, f: lr.a / lr.A1, sel: lr.selT} : null;
     if (fresh && keep.f > 0.995) keep.f = 1;   // (at the end: it follows the new rows)
     const o = m.o, n = o.t.length, info = m.info;
     const L = {name: lrLoadName, info, o, n, sigs: info.sigs, t: o.t[0], a: 0, playing: false, heat: null, snapCv: null,
-               src: m.retime && lr ? lr.src : lrLoadSrc};
-    L.bytes = m.retime && lr ? lr.bytes : lrLoadBytes;
+               src: lrLoadSrc};
+    L.bytes = lrLoadBytes;
     // the file a Live fetch closed, opened again: its selection back (bhFileGone) - only the same file
     // (bhGoneSame); another file opened in File: the notice is stale either way
-    if (bhFileGone && !m.retime && !(L.src && L.src.kind === 'hist')) { if (bhGoneSame(bhFileGone, L)) L.selT = bhFileGone.sel; bhFileGone = null; }
+    if (bhFileGone && !(L.src && L.src.kind === 'hist')) { if (bhGoneSame(bhFileGone, L)) L.selT = bhFileGone.sel; bhFileGone = null; }
     // the vehicle's track: positioned rows in time order, in map coordinates
     L.pidx = [];
     for (let i = 0; i < n; i++) if (Number.isFinite(o.lat[i])) L.pidx.push(i);
@@ -40436,16 +40423,6 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // (a range's heat map: at its end - the heat map, the track and the bearings of all of it; no playhead of its own)
     lrSeekAxis(lrRng() ? lr.A1 : 0, true);
     lrFit();
-  }
-  // a log whose timestamps a spreadsheet rounded (info.retimed): its times
-  // rebuilt again for a drive of `min` minutes (the worker kept its text)
-  function lrRetimeTo(min) {
-    const v = Math.round(+min);
-    if (!lr || !lr.info.retimed || !(v >= 1 && v <= 7 * 24 * 60)) { if ($id('lr-msg')) $id('lr-msg').dataset.html = ''; lrRender(); return; }
-    lrPlay(false);
-    lrLoadMsg = {busy: 'Rebuilding the times for a ' + v + ' min drive…'};
-    lrWorkerGet().postMessage({op: 'retime', id: ++lrLoadSeq, name: lr.name, durMs: v * 60000});
-    lrRender();
   }
   function lrFmtStep(ms) {
     return ms >= 3600000 ? (ms / 3600000).toFixed(1) + ' h' : ms >= 60000 ? Math.round(ms / 60000) + ' min' : ms >= 1000 ? Math.round(ms / 1000) + ' s' : ms + ' ms';
@@ -41264,19 +41241,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         'or a <b>DoA Recording</b> file of this receiver (<b>Open</b> in … → Open a recording file).<br><br>' +
         'The graph shows its bearings, the map its track and heat map. ' +
         'Nothing is uploaded.', true) + `</div>`;
-    // timestamps a spreadsheet rounded: how the times were rebuilt + the drive's length to set
+    // timestamps a spreadsheet rounded: how the times were rebuilt
     const R = lr && lr.info.retimed;
     if (R && !mk) {
-      const how = R.how === 'given' ? 'spread over the drive\'s length set here' :
-                  R.how === 'fitted' ? `one GPS fix every ${(R.fixMs / 1000).toFixed(1)} s (fitted)` :
+      const how = R.how === 'fitted' ? `one GPS fix every ${(R.fixMs / 1000).toFixed(1)} s (fitted)` :
                   `assuming one GPS fix every ${(R.fixMs / 1000).toFixed(1)} s`;
       const where = R.anchored === 'row' ? 'next to the log\'s intact rows' : R.anchored === 'step' ? 'where the rounded time changes' :
                     `mid-step (time of day ±${lrFmtStep(R.q / 2)})`;
       const sum = `A spreadsheet rounded the timestamps to ${lrFmtStep(R.q)} (${R.rows} of ${lr.info.rows} rows): ${how}, placed ${where}.`;
       mk = 'warn'; mt = 'Times rebuilt: ' + sum;
-      mh = `<div class="lr-warn lr-m1" title="${escapeHtml(sum + '\n\nA spreadsheet saved the timestamps as 1.68843E+12: rounded to ' + lrFmtStep(R.q) + '. Positions, bearings and lobes are intact; the heat map hardly changes, the playback pace does.')}">` +
-            `${icon('warn', 't')}<b>Times rebuilt</b><span class="lr-ms">${escapeHtml(sum)}</span>` +
-            `<label>The drive took <input type="number" id="lr-dur" min="1" max="10080" step="1" value="${Math.max(1, Math.round(R.durMs / 60000))}" style="width:56px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="lrRetimeTo(this.value)"> min</label></div>`;
+      mh = `<div class="lr-warn lr-m1" title="${escapeHtml(sum + '\n\nPositions and bearings are as recorded; the times and the playback pace are approximate.')}">` +
+            `${icon('warn', 't')}<b>Times rebuilt</b><span class="lr-ms">${escapeHtml(sum)}</span></div>`;
     }
     const mb = $id('lr-mb');
     if (mb) {

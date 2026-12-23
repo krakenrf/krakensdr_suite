@@ -163,18 +163,18 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   fits its rounded values: rows appended days later aren't glued on), else
   on a step of the rounded value (it passes the step's middle there), else
   centred in its rounding step (time of day +-1.4 h). The strip says so
-  (`.lr-warn`, "≈" on the clock) and "The drive took [N] min" re-times it
-  (worker op 'retime' on the kept text - `L.text`, only for re-timed CSVs;
-  the page keeps the signal, the place on the timeline and the map view).
-  The heat map hardly depends on the pace (its bearings close by distance;
-  speed only gates at 2 m/s and widens the bearing sigma). Checked
+  (`.lr-warn`, "≈" on the clock). No length to type in ("The drive took [N]
+  min", removed 2026-12-23): speed and turn rate come from these times and
+  gate the rows (< 2 m/s, > 8 deg/s), so a wrong length emptied the heat map
+  (a 14 min drive: 80 bearings, 26 at 60 min, none at 120; another's estimate
+  2.3 km off), while the assumed pace gives 2-11 m on the three logs tried. Checked
   (scratch t_excel.mjs on 20 intact logs x 4 damaged forms - Excel CSV,
   ';' + decimal comma, UTF-16 tabs, half damaged): the same rows, positions,
   bearings; estimates 0-391 m from the originals' (median ~5 m), bearings
   as many, rebuilt duration 0.66-1.41x the real (median 1.04); 77 / 80 - the
   misses are kiwi-433-110823 (51 rows, one per 4.6 s: time 3x too short,
   more rows over the 8 deg/s turn limit, 7 vs 16 bearings, its estimate
-  still 103 m from the original's). t_retime.mjs 14 / 14,
+  still 103 m from the original's).
   tools/replay_validate.mjs has two spreadsheet layouts
 - The worker (`lrWorkerMain`, started from a Blob of its source like the
   viewshed's; `self.lrTest` exposes it to node):
