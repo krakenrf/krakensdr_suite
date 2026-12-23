@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=KrakenSDR
+Comment=Open the KrakenSDR page
+Exec=chromium https://localhost:8080
+Icon=chromium
+Terminal=false
+Categories=HamRadio;Network;

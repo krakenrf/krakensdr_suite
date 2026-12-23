@@ -1,0 +1,3 @@
+# desktop edition only (build.sh skips this folder for lite), on top of pi-gen's
+# stage3: a browser for the web page, an on-screen keyboard, VNC (off)
+chromium rpi-chromium-mods squeekboard wayvnc

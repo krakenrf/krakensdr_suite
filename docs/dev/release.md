@@ -1,13 +1,13 @@
 # Releases: the SD card image and the Windows package
 
-Added 2026-12-23 at the user's request: a ready-to-use Raspberry Pi 4 / 5 image
-and a Windows download built on demand, instead of by hand.
+Added 2026-12-23 at the user's request: ready-to-use Raspberry Pi 4 / 5
+images (Lite and with a desktop) and a Windows download, built on demand, instead of by hand.
 
 `.github/workflows/release.yml` runs only when asked:
 
 - **Actions -> Release -> Run workflow**: `draft` (default: a release only
   maintainers see - boot the image, then press Publish), `release` (public at
-  once) or `files only` (download from the run's page). Either product can be
+  once) or `files only` (download from the run's page). Each product can be
   left out.
 - **a pushed tag** `v<N>...` / `r<N>...`: a draft for that tag.
 
@@ -19,7 +19,7 @@ under `push:` (each one is a full image build).
 | Job | Machine | Makes |
 |---|---|---|
 | `windows` | windows-latest, as `build.yml` | `windows/build.sh` + `package.sh` -> `KrakenSDR-Windows-r<N>.zip` |
-| `pi-image` | ubuntu-24.04-arm | `pi-image/build.sh` -> `KrakenSDR-Pi4-Pi5-r<N>.img.xz` |
+| `pi-image` (lite, desktop) | ubuntu-24.04-arm | `pi-image/build.sh [--desktop]` -> `KrakenSDR-Pi4-Pi5-Lite-r<N>.img.xz`, `...-Desktop-r<N>.img.xz` |
 | `publish` | the only one with write access | checks the SHA-256 files, `gh release create` |
 
 GitHub's limit is 2 GiB per release file; `build.sh` fails above it.
@@ -27,7 +27,7 @@ GitHub's limit is 2 GiB per release file; `build.sh` fails above it.
 ## The image (`pi-image/`)
 
 pi-gen (Raspberry Pi's own builder, pinned `PIGEN_COMMIT`) makes Raspberry Pi
-OS Lite; `stage-krakensdr/` adds the suite. It handles growing the filesystem,
+OS; `stage-krakensdr/` adds the suite. It handles growing the filesystem,
 new SSH host keys and the machine id at the first start.
 
 - **CPU**: everything else in the suite is built `native`, which on GitHub's
@@ -51,7 +51,16 @@ new SSH host keys and the machine id at the first start.
 - **`krakensdr-wifi`** decides between a known network and the hotspot;
   `krakensdr-start` waits for it (the certificate then names the right
   address) and passes `HARDWARE` to run.sh.
-- cloud-init is left out: it brings netplan, which rewrites WiFi profiles.
+- cloud-init is left out (`krakensdr.txt` does its job). netplan is not:
+  Raspberry Pi's NetworkManager depends on it. It only manages profiles named
+  `netplan-*`, so ours in `/run` stay as written.
+- **Editions**: Lite, and `--desktop` = pi-gen's stage3 (without stage4's
+  applications) + `00-desktop/` (Chromium, on-screen keyboard, VNC, a KrakenSDR
+  icon). Everything else is the same. Estimate 2026-12-23 from the package
+  lists: 0.56 GB of packages for Lite, 1.2 GB with the desktop.
+- **SSH and VNC are off** until `krakensdr.txt` says `on`: the login is the same
+  on every card and public. wayvnc enables itself when installed, so the stage
+  disables it, and `01-run.sh` fails the build if either is on.
 
 ## Voice codecs
 

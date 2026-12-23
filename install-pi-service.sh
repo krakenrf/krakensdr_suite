@@ -19,6 +19,7 @@
 #   VARIANT_FLAGS=--ext_noise ./install-pi-service.sh   # add-on array noise source
 #   APP_DIR=/opt/krakensdr_suite ./install-pi-service.sh
 #   BOOT_MODE=console ./install-pi-service.sh   # auto|desktop|console|keep
+#   VNC=0 ./install-pi-service.sh               # desktop: leave VNC as it is
 #   POWER_BUTTONS=0 ./install-pi-service.sh     # no sudo rule for the web page's
 #                                               # Shut down / Reboot computer
 #   ./install-pi-service.sh --uninstall
@@ -33,6 +34,7 @@ SESSION="${TMUX_SESSION:-krakensdr}"
 BOOT_MODE="${BOOT_MODE:-auto}"
 VARIANT_FLAGS="${VARIANT_FLAGS:-}"
 KRAKEN_TUNERS="${KRAKEN_TUNERS:-5}"
+VNC="${VNC:-1}"
 WAIT_TIMEOUT="${WAIT_TIMEOUT:-600}"
 
 RUN_USER="${SUDO_USER:-$USER}"
@@ -285,7 +287,10 @@ sudo chmod +x /usr/local/bin/kraken-term
 # installing to every mechanism opens two windows on the same session.
 asuser mkdir -p "$RUN_HOME/.config"
 HAS_DESKTOP=0
-dpkg -s raspberrypi-ui-mods >/dev/null 2>&1 && HAS_DESKTOP=1
+# (the desktop's package: raspberrypi-ui-mods up to Bookworm, rpd-* since Trixie)
+for p in raspberrypi-ui-mods rpd-wayland-core rpd-x-core; do
+    dpkg -s "$p" >/dev/null 2>&1 && HAS_DESKTOP=1
+done
 [[ -d "$RUN_HOME/.config/labwc" || -f "$RUN_HOME/.config/wayfire.ini" ]] && HAS_DESKTOP=1
 
 rm -f "$RUN_HOME/.config/autostart/kraken-term.desktop"
@@ -381,7 +386,7 @@ if [[ -f "$CMD" ]] && ! grep -q 'video=HDMI-A-1' "$CMD"; then
 fi
 
 # Enable VNC so headless users can see the terminal (wayvnc on Bookworm).
-if [[ "$HAS_DESKTOP" == "1" ]]; then
+if [[ "$HAS_DESKTOP" == "1" && "$VNC" == "1" ]]; then
     sudo raspi-config nonint do_vnc 0 2>/dev/null && ok "VNC enabled" || warn "enable VNC manually if wanted"
 fi
 

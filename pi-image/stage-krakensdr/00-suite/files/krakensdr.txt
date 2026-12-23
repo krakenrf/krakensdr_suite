@@ -27,3 +27,8 @@ HARDWARE=
 # PASSWORD= sets a new login password at the next start, then clears it here.
 SSH=off
 PASSWORD=
+#@desktop
+
+# VNC=on shows this desktop on another computer (same login).
+VNC=off
+#@end

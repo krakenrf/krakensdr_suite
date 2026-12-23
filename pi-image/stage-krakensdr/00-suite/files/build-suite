@@ -28,7 +28,7 @@ for f in heimdall_v2/build/.flags kraken_doa_v2/obj/.flags kraken_doa_v2/plugins
     fi
 done
 
-BOOT_MODE=console ./install-pi-service.sh
+BOOT_MODE="$SUITE_BOOT" VNC=0 ./install-pi-service.sh
 
 # install.sh made this receiver's HTTPS certificate and its authority's key:
 # run.sh makes new ones on each Pi. The same key on every card would let anyone

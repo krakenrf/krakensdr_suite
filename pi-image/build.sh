@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 #
-# pi-image/build.sh - one SD card image for the Raspberry Pi 4 and 5, with the
+# pi-image/build.sh - an SD card image for the Raspberry Pi 4 and 5, with the
 # suite built and set to start at boot. See pi-image/README.md.
 #
-#   sudo pi-image/build.sh [output folder]      (default dist/)
+#   sudo pi-image/build.sh [--desktop] [output folder]      (default dist/)
+#
+#   --desktop   with the Raspberry Pi desktop and a browser; otherwise lite
 #
 # The image has the last commit of this clone (not uncommitted changes). It is
 # made with pi-gen, Raspberry Pi's own image builder, on 64-bit Arm Linux (a Pi
@@ -15,7 +17,7 @@
 #   WIFI_COUNTRY            krakensdr.txt's first value (US)
 #   JOBS                    parallel compile jobs (default: all cores)
 #   SUITE_CPU               the oldest CPU it must run on (cortex-a72 = Pi 4)
-#   WORK_DIR                scratch folder, ~20 GB (default pi-image/work)
+#   WORK_DIR                scratch folder, ~20 GB (desktop ~30) (default pi-image/work)
 set -Eeuo pipefail
 trap 'echo "build.sh ABORTED at line $LINENO: $BASH_COMMAND" >&2' ERR
 die() { echo "Error: $*" >&2; exit 1; }
@@ -29,6 +31,9 @@ SUITE_URL="${SUITE_URL:-https://github.com/krakenrf/krakensdr_suite}"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(dirname "$HERE")"
+EDITION=lite
+if [[ "${1:-}" == --desktop ]]; then EDITION=desktop; shift; fi
+[[ $# -le 1 && "${1:-}" != -* ]] || die "usage: pi-image/build.sh [--desktop] [output folder]"
 OUT="${1:-$ROOT/dist}"
 WORK="${WORK_DIR:-$HERE/work}"
 PI_USER="${PI_USER:-krakenrf}"
@@ -52,7 +57,7 @@ g() { git -C "$ROOT" "$@"; }
 [[ "$(g rev-parse --is-shallow-repository)" == false ]] || die "a shallow clone: run git fetch --unshallow first"
 [[ -z "$(g --no-optional-locks diff --name-only HEAD --)" ]] || echo "Note: uncommitted changes are not in the image"
 COMMIT="$(g rev-parse HEAD)"
-NAME="KrakenSDR-Pi4-Pi5-r$(g rev-list --count HEAD)"
+NAME="KrakenSDR-Pi4-Pi5-${EDITION^}-r$(g rev-list --count HEAD)"
 
 if [[ "$(cat "$WORK/pi-gen/.commit" 2>/dev/null)" != "$PIGEN_COMMIT" ]]; then
     rm -rf "$WORK/pi-gen"
@@ -64,6 +69,12 @@ fi
 touch "$WORK/pi-gen/stage2/SKIP_IMAGES"        # not Raspberry Pi OS Lite itself too
 rm -rf --one-file-system "$WORK/stage-krakensdr" "$WORK/image" "$WORK/deploy"
 cp -R "$HERE/stage-krakensdr" "$WORK/"
+STAGES="$WORK/pi-gen/stage0 $WORK/pi-gen/stage1 $WORK/pi-gen/stage2"
+if [[ "$EDITION" == desktop ]]; then
+    STAGES+=" $WORK/pi-gen/stage3"             # the desktop, without stage4's applications
+else
+    touch "$WORK/stage-krakensdr/00-desktop/SKIP"
+fi
 g bundle create "$WORK/suite.bundle" HEAD
 
 q() { printf '%s=%q\n' "$1" "$2"; }
@@ -75,7 +86,7 @@ q() { printf '%s=%q\n' "$1" "$2"; }
     q DEPLOY_COMPRESSION xz
     q WORK_DIR "$WORK/image"
     q DEPLOY_DIR "$WORK/deploy"
-    q STAGE_LIST "$WORK/pi-gen/stage0 $WORK/pi-gen/stage1 $WORK/pi-gen/stage2 $WORK/stage-krakensdr"
+    q STAGE_LIST "$STAGES $WORK/stage-krakensdr"
     q TARGET_HOSTNAME krakensdr
     q FIRST_USER_NAME "$PI_USER"
     q FIRST_USER_PASS "$PI_PASSWORD"
@@ -89,11 +100,12 @@ q() { printf '%s=%q\n' "$1" "$2"; }
     q TIMEZONE_DEFAULT Etc/UTC
     q GIT_HASH "$PIGEN_COMMIT"
     for v in SUITE_BUNDLE="$WORK/suite.bundle" SUITE_COMMIT="$COMMIT" SUITE_URL="$SUITE_URL" \
-             SUITE_CPU="${SUITE_CPU:-cortex-a72}" SUITE_JOBS="${JOBS:-$(nproc)}"; do
+             SUITE_CPU="${SUITE_CPU:-cortex-a72}" SUITE_JOBS="${JOBS:-$(nproc)}" \
+             SUITE_EDITION="$EDITION"; do
         echo "export $(q "${v%%=*}" "${v#*=}")"
     done
 } > "$WORK/config"
-# cloud-init's packages would bring netplan, which rewrites WiFi profiles
+# (its packages too: krakensdr.txt does what cloud-init would)
 touch "$WORK/pi-gen/stage2/04-cloud-init/SKIP"
 
 ( unset GIT_CONFIG_GLOBAL; cd "$WORK/pi-gen" && ./build.sh -c "$WORK/config" )

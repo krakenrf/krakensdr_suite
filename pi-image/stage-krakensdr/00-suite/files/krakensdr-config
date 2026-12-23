@@ -3,7 +3,7 @@
 #
 # krakensdr-config - applies krakensdr.txt (the SD card's boot partition) at
 # every start, before NetworkManager: the WiFi profiles, the WiFi country,
-# SSH and a new password. The profiles are written to /run, so the file is the
+# SSH, VNC (desktop edition) and a new password. The profiles are written to /run, so the file is the
 # only place they are set; networks added on the Pi itself (nmtui,
 # raspi-config) are kept in /etc and stay.
 set -u
@@ -88,8 +88,9 @@ set_login() {
             log "PASSWORD not accepted - the old one stays"
         fi
     fi
-    # anything but "on" leaves SSH as it is (raspi-config can switch it too)
+    # anything but "on" leaves them as they are (raspi-config can switch them too)
     [[ "$(conf SSH)" != on ]] || systemctl enable --now --no-block ssh 2>/dev/null || log "SSH not started"
+    [[ "$(conf VNC)" != on ]] || systemctl enable --now --no-block wayvnc 2>/dev/null || log "VNC not started"
 }
 
 [[ -r "$KRAKEN_CONF" ]] || log "$KRAKEN_CONF not found - using the defaults"
