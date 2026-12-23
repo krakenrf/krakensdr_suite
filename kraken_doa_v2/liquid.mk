@@ -17,6 +17,8 @@ LIQUID_REPO ?= https://github.com/jgaeddert/liquid-dsp
 LIQUID_COMMIT ?= 4dda702cb81cf96155e614299aab6180ff09740e
 LIQUID_ROOT ?= .
 LIQUID_DIR := $(LIQUID_ROOT)/liquid-dsp
+# this file's folder: it is included from kraken_doa_v2/ and from plugins/
+LIQUID_MK_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 LIQUID_BUILD := $(LIQUID_DIR)/build-kraken
 LIQUID_A := $(LIQUID_BUILD)/libliquid.a
 # <liquid/liquid.h> resolves here, ahead of a system libliquid-dev header.
@@ -60,7 +62,7 @@ else ifeq ($(LIQUID_ARCH),arm64)
 LIQUID_CFLAGS ?= $(MAC_CPU)
 else ifneq ($(filter aarch64 x86_64,$(LIQUID_ARCH)),)
 # (.kraken_cpu: PORTABLE_CPU in the Makefiles)
-LIQUID_PORTABLE_CPU := $(if $(filter aarch64,$(LIQUID_ARCH)),$(strip $(shell cat ../.kraken_cpu 2>/dev/null)))
+LIQUID_PORTABLE_CPU := $(if $(filter aarch64,$(LIQUID_ARCH)),$(strip $(shell cat $(LIQUID_MK_DIR)../.kraken_cpu 2>/dev/null)))
 LIQUID_CFLAGS ?= $(if $(LIQUID_PORTABLE_CPU),-mcpu=$(LIQUID_PORTABLE_CPU),-march=native)
 endif
 LIQUID_PATCH ?= true
