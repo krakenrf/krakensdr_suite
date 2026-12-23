@@ -37488,6 +37488,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // algorithm - keep the two alike; the C++ has the reasoning). Lobes are
     // 720 x 0.5 deg compass bins (Float32Array, sum 1)
     const RB = 720, RBD = 360 / RB, D2R = Math.PI / 180, R2D = 180 / Math.PI, EARTH_R = 6371008.8;
+    const RDF_NATS = 12;            // the heat colours' span below the top (rdf_mapper's NATS_RANGE)
     const RDF_L_SCALE = 32768, RDF_L_INV = 1 / RDF_L_SCALE;   // a grid's sums in fixed point (rdf_engine.hpp L_SCALE)
     const rdfOpt = {eps: 0.05, alpha: 0.5, ess_cap: 40, offsets: [-8, -6, -4, -2, 0, 2, 4, 6, 8], prior_sd: 4, near_m: 30};
     // offsets a whole number of bins apart, ascending (the default: 4): a cell's planes read the lobe at one fraction
@@ -37813,6 +37814,45 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const LGN = new Float64Array(64 * 33 + 2).map((_, i) => Math.log(1 + i / 64));
     let scrI = new Int32Array(0), scrF = new Float64Array(0), scrM = new Float64Array(0), scrS = new Float64Array(0);
     const ellD = new Float64Array(RB), ellE = new Float64Array(RB);
+    // a record's table for rdfRowAdd (Math.round as an integer's floor)
+    function rdfRowTab(ell) {
+      for (let q = 0; q < RB; q++) { ellE[q] = ell[q] * RDF_L_SCALE + 1048576.5; ellD[q] = (ell[q + 1] - ell[q]) * RDF_L_SCALE; }
+    }
+    // a record at (er, nr) into the w cells from c0 on: the cells' bins and fractions, then each plane's - plane k (at
+    // k * stride) reads S * (K - 1 - k) bins past the last one, at the same fraction; the scratch rows stay in the cache
+    function rdfRowAdd(E, N, L, c0, w, stride, K, er, nr, near2, xo, sg) {
+      if (scrI.length < w) { scrI = new Int32Array(w); scrF = new Float64Array(w); }
+      const I = scrI, F = scrF, HP = Math.PI / 2, INV = RB / (2 * Math.PI), S = RDF_OFF_STEP, span = (K - 1) * S;
+      for (let u = 0; u < w; u++) {
+        const dx = E[c0 + u] - er, dy = N[c0 + u] - nr;
+        if (dx * dx + dy * dy < near2) { I[u] = -1; continue; }   // near_value 0
+        const ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy, sw = ax > ay, q = sw ? ay / ax : ax / ay, ti = (q * 64 + 0.5) | 0, tc = ti / 64;
+        const z = (q - tc) / (1 + q * tc), z2 = z * z;
+        let a = ATN[ti] + (z - z * z2 * (1 / 3 - z2 * (0.2 - z2 / 7)));   // atan(min / max)
+        if (sw) a = HP - a;
+        if (dy < 0) a = Math.PI - a;
+        if (dx < 0) a = -a;
+        let x = a * INV + xo;
+        x -= RB * Math.floor(x / RB);
+        let i = x | 0;
+        if (i >= RB) i -= RB;
+        I[u] = i; F[u] = x - i;
+      }
+      for (let k = 0, o = c0; k < K; k++, o += stride) {
+        const sh = span - k * S;
+        for (let u = 0; u < w; u++) {
+          let b = I[u];
+          if (b < 0) continue;
+          b += sh;
+          if (b >= RB) b -= RB;
+          const v = ((ellE[b] + F[u] * ellD[b]) | 0) - 1048576;
+          L[o + u] += sg < 0 ? -v : v;
+        }
+      }
+    }
+    // (many records at once - RdfGrid.many: every RDF_MANY_Z-th cell each way first, then the tiles of RDF_MANY_B cells
+    // that can show anything; a sum the picture does not need: RDF_L_NONE)
+    const RDF_MANY_Z = 4, RDF_MANY_B = 8, RDF_L_NONE = -(1 << 30);
     class RdfGrid {
       constructor(lat0, lon0, half, n, cx = 0, cy = 0) {
         const K = rdfOpt.offsets.length;
@@ -37833,14 +37873,122 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         if (this.fp) this.fp.geo = null;
       }
       add(r) {
+        if (this.held) this.whole();
         if (!this.fp) this.addRect(r, 0, this.n, 0, this.n);
         this.records++;
         this.ver++;
       }
       // r out again (the sliding window: a record aged out - the fast path's sums are the solver's)
       sub(r) {
+        if (this.held) this.whole();
         if (!this.fp) this.addRect(r, 0, this.n, 0, this.n, -1);
         this.records--;
+        this.ver++;
+      }
+      // recs, all at once, into an empty grid - for one picture and its estimate, not an estimate a record: every 4th
+      // cell each way, then whole only the tiles where something can be within the colours' span of the top (RDF_NATS):
+      // a sample in or beside it, with the samples' steepest change there and what the records passing it can add, is;
+      // and beside any that turn out to be, until none is left. Those cells' sums are add()'s to the last bit; the
+      // others hold none (RDF_L_NONE; their marginal: the sample's, under the span) until a record comes or goes
+      // (whole). A generator: the caller gives way between its steps
+      *many(recs) {
+        const n = this.n, K = this.K, Z = RDF_MANY_Z, B = RDF_MANY_B, m = n / Z, T = n / B, V = B / Z, cells = n * n, N = recs.length;
+        if (this.fp || !(RDF_OFF_STEP > 0) || !Number.isInteger(m) || !Number.isInteger(T) || N < 2) {
+          for (let q = 0; q < N; q++) { this.add(recs[q]); if (q % 16 === 15) yield; }
+          return;
+        }
+        const near2 = Math.max(rdfOpt.near_m, 1.5 * this.cell) ** 2, H = new Float64Array(3 * N);
+        recs.forEach((r, q) => {
+          const [er, nr] = rdfToEnu(this.lat0, this.lon0, r.lat, r.lon), [la2, lo2] = rdfFromEnu(this.lat0, this.lon0, er, nr + 1000);
+          H[3 * q] = er; H[3 * q + 1] = nr; H[3 * q + 2] = (rdfBrg(r.lat, r.lon, la2, lo2) - rdfOpt.offsets[K - 1]) / RBD;
+        });
+        // the records' sums at the listed cells: [L (K x w), marginal]
+        const at = function*(g, C) {
+          const w = C.length, E = new Float32Array(w), F = new Float32Array(w), L = new Int32Array(K * w), M = new Float32Array(w);
+          for (let u = 0; u < w; u++) { E[u] = g.e[C[u]]; F[u] = g.nn[C[u]]; }
+          for (let q = 0; q < N; q++) {
+            rdfRowTab(rdfEll(recs[q]));
+            for (let u = 0; u < w; u += 256) rdfRowAdd(E, F, L, u, Math.min(256, w - u), w, K, H[3 * q], H[3 * q + 1], near2, H[3 * q + 2], 1);
+            if (q % 16 === 15) yield;
+          }
+          for (let u = 0; u < w; u += 256) g.margRow(L, u, Math.min(256, w - u), w, M);
+          return [L, M];
+        };
+        const smp = new Int32Array(m * m);
+        for (let j = 0; j < m; j++) for (let i = 0; i < m; i++) smp[j * m + i] = (j * Z + Z / 2) * n + i * Z + Z / 2;
+        const SM = (yield* at(this, smp))[1], s = Math.min(1, rdfOpt.ess_cap / (rdfOpt.alpha * N)), depth = RDF_NATS / s;
+        let top = -Infinity;
+        for (const v of SM) if (v > top) top = v;
+        // each tile's bound
+        const ub = new Float64Array(T * T), pass = new Float64Array(T * T), x0 = this.e[0] - this.cell / 2, y0 = this.nn[0] - this.cell / 2, tw = B * this.cell, rad = Math.sqrt(near2);
+        for (let q = 0; q < N; q++) {
+          const a0 = Math.max(0, Math.floor((H[3 * q] - rad - x0) / tw)), a1 = Math.min(T - 1, Math.floor((H[3 * q] + rad - x0) / tw));
+          const b0 = Math.max(0, Math.floor((H[3 * q + 1] - rad - y0) / tw)), b1 = Math.min(T - 1, Math.floor((H[3 * q + 1] + rad - y0) / tw));
+          for (let b = b0; b <= b1; b++) for (let a = a0; a <= a1; a++) pass[b * T + a]++;
+        }
+        const pen = -rdfOpt.alpha * Math.log(rdfOpt.eps), sv = (i, j) => SM[Math.max(0, Math.min(m - 1, j)) * m + Math.max(0, Math.min(m - 1, i))];
+        for (let b = 0; b < T; b++)
+          for (let a = 0; a < T; a++) {
+            let hi = -Infinity, gr = 0;
+            for (let j = -1; j <= V; j++)
+              for (let i = -1; i <= V; i++) {
+                const v = sv(a * V + i, b * V + j);
+                hi = Math.max(hi, v);
+                if (i < V) gr = Math.max(gr, Math.abs(v - sv(a * V + i + 1, b * V + j)));
+                if (j < V) gr = Math.max(gr, Math.abs(v - sv(a * V + i, b * V + j + 1)));
+              }
+            ub[b * T + a] = hi + gr + pen * pass[b * T + a];
+          }
+        const L = this.L, Mc = this.mc && this.mc.length === cells ? this.mc : new Float32Array(cells), got = new Uint8Array(T * T);
+        let todo = [];
+        for (let t = 0; t < T * T; t++) if (ub[t] >= top - depth) { got[t] = 1; todo.push(t); }
+        L.fill(RDF_L_NONE);
+        while (todo.length) {
+          const C = new Int32Array(todo.length * B * B);
+          let w = 0;
+          for (const t of todo) { const c0 = ((t / T) | 0) * B * n + (t % T) * B; for (let j = 0; j < B; j++) for (let i = 0; i < B; i++) C[w++] = c0 + j * n + i; }
+          const [l, M] = yield* at(this, C);
+          for (let u = 0; u < w; u++) { Mc[C[u]] = M[u]; if (M[u] > top) top = M[u]; }
+          for (let k = 0; k < K; k++) for (let u = 0, o = k * cells, q = k * w; u < w; u++) L[o + C[u]] = l[q + u];
+          // (a tile lit at its edge: the ones beside it too)
+          const nx = new Set(), lim = top - depth;
+          for (let t = 0; t < T * T; t++) {
+            if (!got[t]) { if (ub[t] >= lim) nx.add(t); continue; }
+            const a = t % T, b = (t / T) | 0, c0 = b * B * n + a * B;
+            for (let q = 0; q < B; q++) {
+              if (a > 0 && !got[t - 1] && Mc[c0 + q * n] >= lim) nx.add(t - 1);
+              if (a < T - 1 && !got[t + 1] && Mc[c0 + q * n + B - 1] >= lim) nx.add(t + 1);
+              if (b > 0 && !got[t - T] && Mc[c0 + q] >= lim) nx.add(t - T);
+              if (b < T - 1 && !got[t + T] && Mc[c0 + (B - 1) * n + q] >= lim) nx.add(t + T);
+            }
+          }
+          todo = [...nx].sort((p, q) => p - q);
+          for (const t of todo) got[t] = 1;
+        }
+        const under = top - depth - 1e-3;
+        let rest = 0;
+        for (let t = 0; t < T * T; t++) {
+          if (got[t]) continue;
+          rest++;
+          const a = t % T, b = (t / T) | 0;
+          for (let j = b * B; j < b * B + B; j++) for (let i = a * B; i < a * B + B; i++) Mc[j * n + i] = Math.min(under, SM[((j / Z) | 0) * m + ((i / Z) | 0)]);
+        }
+        this.records = N;
+        this.ver++;
+        this.mc = Mc;
+        this.mcVer = this.ver;
+        this.held = rest ? recs.slice() : null;
+        this.tiles = [T * T - rest, T * T];   // (tests)
+      }
+      // the cells many() left out made whole: every record in every cell, as add() would have (held: the records in it)
+      whole() { for (const _ of this.fill()); }
+      *fill() {
+        const R = this.held;
+        if (!R) return;
+        const L = new Int32Array(this.L.length), was = this.L;
+        this.L = L;
+        for (let q = 0; q < R.length; q++) { this.addRect(R[q], 0, this.n, 0, this.n); if (q % 8 === 7) { this.L = was; yield; this.L = L; } }
+        this.held = null;
         this.ver++;
       }
       // r into the cells [i0, i1) x [j0, j1) (sg -1: out)
@@ -37854,40 +38002,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         const xoff = rdfOpt.offsets.map(o => (gamma - o) / RBD), INV = RB / (2 * Math.PI);
         const L = this.L, E = this.e, N = this.nn, S = RDF_OFF_STEP, span = S > 0 ? (K - 1) * S : 0, SC = RDF_L_SCALE;
         if (S > 0) {
-          // (offsets S bins apart: row by row the cells' bins and fractions, then each plane's row - plane k reads
-          // S * (K - 1 - k) bins past the last one, at the same fraction; the scratch rows stay in the cache)
-          if (scrI.length < n) { scrI = new Int32Array(n); scrF = new Float64Array(n); }
-          const I = scrI, F = scrF, xo = xoff[K - 1], HP = Math.PI / 2, w = i1 - i0;
-          for (let q = 0; q < RB; q++) { ellE[q] = ell[q] * SC + 1048576.5; ellD[q] = (ell[q + 1] - ell[q]) * SC; }   // (Math.round as an integer's floor)
-          for (let j = j0; j < j1; j++) {
-            const c0 = j * n + i0;
-            for (let u = 0; u < w; u++) {
-              const dx = E[c0 + u] - er, dy = N[c0 + u] - nr;
-              if (dx * dx + dy * dy < near2) { I[u] = -1; continue; }   // near_value 0
-              const ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy, sw = ax > ay, q = sw ? ay / ax : ax / ay, ti = (q * 64 + 0.5) | 0, tc = ti / 64;
-              const z = (q - tc) / (1 + q * tc), z2 = z * z;
-              let a = ATN[ti] + (z - z * z2 * (1 / 3 - z2 * (0.2 - z2 / 7)));   // atan(min / max)
-              if (sw) a = HP - a;
-              if (dy < 0) a = Math.PI - a;
-              if (dx < 0) a = -a;
-              let x = a * INV + xo;
-              x -= RB * Math.floor(x / RB);
-              let i = x | 0;
-              if (i >= RB) i -= RB;
-              I[u] = i; F[u] = x - i;
-            }
-            for (let k = 0, o = c0; k < K; k++, o += cells) {
-              const sh = span - k * S;
-              for (let u = 0; u < w; u++) {
-                let b = I[u];
-                if (b < 0) continue;
-                b += sh;
-                if (b >= RB) b -= RB;
-                const v = ((ellE[b] + F[u] * ellD[b]) | 0) - 1048576;
-                L[o + u] += sg < 0 ? -v : v;
-              }
-            }
-          }
+          // (offsets S bins apart: row by row - rdfRowAdd)
+          rdfRowTab(ell);
+          for (let j = j0; j < j1; j++) rdfRowAdd(E, N, L, j * n + i0, i1 - i0, cells, K, er, nr, near2, xoff[K - 1], sg);
           return;
         }
         for (let j = j0; j < j1; j++)
@@ -37923,6 +38040,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         if (!di && !dj) return;
         // (the fast path: every cell holds every record - the incoming ones too; only the window moves)
         if (this.fp) { this.cx += di * this.cell; this.cy += dj * this.cell; this.place(); this.ver++; return; }
+        if (this.held) this.whole();
         const n = this.n, cells = n * n, all = Math.abs(di) >= n || Math.abs(dj) >= n;
         if (all) this.L.fill(0);
         else {
@@ -37966,35 +38084,37 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
             m[c] = mx + Math.log(s);
           }
         } else {
-          // (row by row, plane by plane; a term under e^-37.5 of the largest adds nothing to a double)
-          const n = this.n;
-          if (scrM.length < n) { scrM = new Float64Array(n); scrS = new Float64Array(n); }
-          const X = scrM, S = scrS;
-          for (let c0 = 0; c0 < cells; c0 += n) {
-            let l = lp[0];
-            for (let u = 0; u < n; u++) { X[u] = L[c0 + u] * RDF_L_INV + l; S[u] = 0; }
-            for (let k = 1, o = c0 + cells; k < K; k++, o += cells) {
-              l = lp[k];
-              for (let u = 0; u < n; u++) { const v = L[o + u] * RDF_L_INV + l; if (v > X[u]) X[u] = v; }
-            }
-            for (let k = 0, o = c0; k < K; k++, o += cells) {
-              l = lp[k];
-              for (let u = 0; u < n; u++) {
-                const d = X[u] - (L[o + u] * RDF_L_INV + l);   // (0 or more: e^-d)
-                if (d > 37.5) continue;
-                const i = (d * 64) | 0, z = i / 64 - d;
-                S[u] += EXN[i] * (1 + z * (1 + z * (0.5 + z * (1 / 6 + z * (1 / 24 + z * (1 / 120 + z / 720))))));
-              }
-            }
-            for (let u = 0; u < n; u++) {
-              const s = S[u], i = ((s - 1) * 64) | 0, v = 1 + i / 64, y = (s - v) / (s + v), y2 = y * y;
-              m[c0 + u] = X[u] + LGN[i] + 2 * y * (1 + y2 * (1 / 3 + y2 * (0.2 + y2 / 7)));
-            }
-          }
+          for (let c0 = 0, n = this.n; c0 < cells; c0 += n) this.margRow(L, c0, n, cells, m);
         }
         this.mc = m;
         this.mcVer = this.ver;
         return m;
+      }
+      // the marginal of the n cells from c0 on (planes stride apart) into m: plane by plane; a term under e^-37.5 of the
+      // largest adds nothing to a double
+      margRow(L, c0, n, stride, m) {
+        const K = this.K, lp = this.lprior;
+        if (scrM.length < n) { scrM = new Float64Array(n); scrS = new Float64Array(n); }
+        const X = scrM, S = scrS;
+        let l = lp[0];
+        for (let u = 0; u < n; u++) { X[u] = L[c0 + u] * RDF_L_INV + l; S[u] = 0; }
+        for (let k = 1, o = c0 + stride; k < K; k++, o += stride) {
+          l = lp[k];
+          for (let u = 0; u < n; u++) { const v = L[o + u] * RDF_L_INV + l; if (v > X[u]) X[u] = v; }
+        }
+        for (let k = 0, o = c0; k < K; k++, o += stride) {
+          l = lp[k];
+          for (let u = 0; u < n; u++) {
+            const d = X[u] - (L[o + u] * RDF_L_INV + l);   // (0 or more: e^-d)
+            if (d > 37.5) continue;
+            const i = (d * 64) | 0, z = i / 64 - d;
+            S[u] += EXN[i] * (1 + z * (1 + z * (0.5 + z * (1 / 6 + z * (1 / 24 + z * (1 / 120 + z / 720))))));
+          }
+        }
+        for (let u = 0; u < n; u++) {
+          const s = S[u], i = ((s - 1) * 64) | 0, v = 1 + i / 64, y = (s - v) / (s + v), y2 = y * y;
+          m[c0 + u] = X[u] + LGN[i] + 2 * y * (1 + y2 * (1 / 3 + y2 * (0.2 + y2 / 7)));
+        }
       }
       estimate(full = true) {
         if (this.fp) return this.fpEstimate(full);
@@ -38325,7 +38445,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     class RdfSolver {
       constructor(halfKm, n, opt) {
         this.halfKm = halfKm; this.n = n || 256; this.recs = []; this.coarse = null; this.fine = null; this.est = {valid: false}; this.pull = null;
-        this.fast = !!(opt && opt.fast); this.partial = !!(opt && opt.partial); this.fp = null;
+        this.fast = !!(opt && opt.fast); this.partial = !!(opt && opt.partial); this.fp = null; this.noFine = !!(opt && opt.noFine);
       }
       // a grid in the frame of the whole degrees nearest (lat, lon) - frame's for the fine one -, its window the whole
       // cells nearest (lat, lon) (Solver::make_grid)
@@ -38398,7 +38518,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       }
       updateFine(force) {
         const c = this.coarse ? this.coarse.estimate(!this.partial) : {valid: false}, ch = this.halfKm * 1000;
-        if (!(c.valid && c.records >= 5 && c.mass > 0.5 && !c.edge && c.r95 < ch / 3)) { this.fine = null; return; }
+        if (this.noFine || !(c.valid && c.records >= 5 && c.mass > 0.5 && !c.edge && c.r95 < ch / 3)) { this.fine = null; return; }
         const want = Math.max(RDF_FINE_MIN_M, Math.min(ch / 3, 4 * c.r95));
         let rebuild = force || !this.fine || this.fine.lat0 !== this.coarse.lat0 || this.fine.lon0 !== this.coarse.lon0;
         if (this.fine) {
@@ -38416,9 +38536,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           }
         }
         // (the ladder's size nearest want, at most the cap)
-        const k = Math.round(2 * Math.log2(want / RDF_FINE_MIN_M));
-        this.fine = this.grid(c.lat, c.lon, Math.min(RDF_FINE_MIN_M * (k % 2 ? Math.SQRT2 : 1) * 2 ** Math.trunc(k / 2), ch / 3), RDF_FINE_N, this.coarse);
+        this.fine = this.fineGrid(c, want);
         for (const r of this.recs) this.fine.add(r);
+      }
+      fineGrid(c, want) {
+        const k = Math.round(2 * Math.log2(want / RDF_FINE_MIN_M));
+        return this.grid(c.lat, c.lon, Math.min(RDF_FINE_MIN_M * (k % 2 ? Math.SQRT2 : 1) * 2 ** Math.trunc(k / 2), this.halfKm * 1000 / 3), RDF_FINE_N, this.coarse);
       }
       add(r) {
         // (full: the oldest out - the newest RDF_MAX_RECS kept, rdf_engine.cpp Solver::add)
@@ -38438,6 +38561,47 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         this.updateFine(false);
         this.refresh();
       }
+      // rs (at most RDF_MAX_RECS) into an empty map, one picture at the end (a click into the past, a range): the window
+      // where following the vehicle leaves it, then each grid at once (RdfGrid.many). A generator, as many()
+      *addMany(rs) {
+        if (rs.every(r => Math.abs(r.lat - rs[0].lat) <= 1e-9 && Math.abs(r.lon - rs[0].lon) <= 1e-9)) { this.addPlace(rs); return; }
+        const l = rs[rs.length - 1], half = this.halfKm * 1000;
+        this.fp = null; this.fpEnded = true; this.recs = rs.slice();
+        // (the frame: the first record's, a new one where the vehicle left it - followCoarse's rule)
+        let A = rdfAnchor(rs[0].lat, rs[0].lon);
+        for (const r of rs) if (Math.abs(r.lat - A[0]) > RDF_ANCHOR_SWITCH_DEG || Math.abs(rdfDlon(r.lon, A[1])) > RDF_ANCHOR_SWITCH_DEG) A = rdfAnchor(r.lat, r.lon);
+        const fr = {lat0: A[0], lon0: A[1]}, sure = e => e.valid && e.mass > 0.5 && !e.edge;
+        // (the window at the vehicle, moved toward an estimate near or past its edge: followCoarse)
+        const at = e => {
+          const g = this.grid(l.lat, l.lon, half, this.n, fr);
+          if (e) { const c = this.recs; this.coarse = g; this.pull = [e.lat, e.lon]; this.recs = []; this.followCoarse(l, 0, false); this.recs = c; this.pull = null; }
+          return e ? this.coarse : g;
+        };
+        const put = function*(S, g) { S.coarse = g; yield* g.many(S.recs); return g.estimate(!S.partial); };
+        let e = yield* put(this, at(null));
+        if (!sure(e)) {
+          // (none within the window: the way there says whether one is kept past it - a quarter of the cells, a part of
+          // the records, each with its estimate)
+          const sc = new RdfSolver(this.halfKm, this.n / 4, {noFine: true}), st = Math.max(1, rs.length / 160);
+          for (let q = 0; Math.floor(q * st) < rs.length; q++) { sc.add(rs[Math.floor(q * st)]); if (q % 8 === 7) yield; }
+          if (sc.pull) e = {lat: sc.pull[0], lon: sc.pull[1], valid: true, mass: 1, edge: false};
+        }
+        if (sure(e)) {
+          const g0 = this.coarse, g = at(e);
+          if (g.cx !== g0.cx || g.cy !== g0.cy) e = yield* put(this, g); else this.coarse = g0;
+        }
+        const c = this.coarse.estimate(!this.partial);
+        this.fine = null;
+        if (!this.noFine && sure(c) && c.records >= 5 && c.r95 < half / 3) {
+          const f = this.fineGrid(c, Math.max(RDF_FINE_MIN_M, Math.min(half / 3, 4 * c.r95)));
+          yield* f.many(this.recs);
+          this.fine = f;
+        }
+        this.refresh();
+      }
+      // cells left out by addMany (a record to come needs them all)
+      get held() { return !!(this.coarse && this.coarse.held || this.fine && this.fine.held); }
+      *fill() { for (const g of [this.coarse, this.fine]) if (g && g.held) yield* g.fill(); }
       // every record older than t (ms) out - the sliding window (Solver::drop_before); true when one went
       dropBefore(t) {
         if (!this.recs.some(r => r.t < t)) return false;
@@ -38911,7 +39075,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // that bearing, hypot(5, heading sigma) wide
     const L = {};    // the loaded log: L.o (lrParse's arrays), L.sigs
     let job = 0;     // the running heat job's id (a newer one / a cancel ends it)
-    const NATS = 12; // the heat colours span 12 nats below the peak (rdf_mapper's NATS_RANGE)
+    const NATS = RDF_NATS; // the heat colours span 12 nats below the peak (rdf_mapper's NATS_RANGE)
     // a grid's window as rdf_mapper.cpp sends it (corners, centre + half-width, rot = its "up"'s true bearing)
     function lrGridJson(g) {
       if (!g || !g.records) return null;
@@ -39514,6 +39678,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       return {kind, n, dirs: out1, rest};
     }
     // ---- (the end of the directions rule) ----
+    const RDF_MANY_MIN = 8;   // (fewer records: one by one)
     function lrHeat(m) {
       const o = L.o, my = m.job;
       job = my;
@@ -39547,6 +39712,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const gated = (fx || fill > 0) && idx.some(i => !(o.pf && o.pf[i] & 2));
       let keep = null;   // the rows of the records before the first image the live map holds then (null: every one)
       let bulk = null;   // of those, a fixed station's older ones: added at once (below)
+      let many = null;   // of those, a drive's - or a range's data points: all at once (RdfSolver.addMany)
+      const manyTo = fx ? +m.fxT : Infinity;
       const rowLobe = i => { const pj = o.pi[i]; return rdfRowToLobe(o.pq.subarray(pj * 360, pj * 360 + 360), o.pm[pj], o.ph[pj]); };
       if (LIVE && fx) {
         let ri = [], pts = true;
@@ -39565,7 +39732,19 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         if (pts && ri.length > 2 * TAIL && ri.every(i => Math.abs(o.lat[i] - o.lat[ri[0]]) <= 1e-9 && Math.abs(o.lon[i] - o.lon[ri[0]]) <= 1e-9)) {
           bulk = ri.slice(0, -TAIL);
           keep = new Set(ri.slice(-TAIL));
+        } else if (pts && ri.length >= RDF_MANY_MIN) { many = ri; keep = new Set(); }
+      }
+      // (a range's: only its end is shown - data points alone, no rows for the gate or the places)
+      if (!LIVE && !fx && !fill && m.last) {
+        const S2 = m.sel && m.sel.length >= 2 ? m.sel : null, ri = [];
+        const inS = t => { for (let q = 0; q < S2.length; q += 2) if (t >= S2[q] && t <= S2[q + 1]) return true; return false; };
+        let pts = true;
+        for (const i of idx) {
+          if (S2 && !inS(o.t[i]) || !Number.isFinite(o.lat[i])) continue;
+          if (!(o.pf && o.pf[i] & 2)) { pts = false; break; }
+          if (o.pf[i] & 4 && o.pi[i] >= 0) ri.push(i);
         }
+        if (pts && ri.length >= RDF_MANY_MIN) { many = ri; keep = new Set(); }
       }
       const solver = new RdfSolver(m.rangeKm, 256, {fast: true, partial: !!m.last || (fx || fill > 0) && !gated}), gate = new RdfGate();
       L.solver = solver;   // (offline tests compare it with the C++ engine)
@@ -39579,6 +39758,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           if (p) rs.push({t: o.t[i], lat: o.lat[i], lon: o.lon[i], conf: Number.isFinite(o.conf[i]) ? o.conf[i] : 0, frames: (o.pf[i] >>> 8) & 1023, p});
         }
         if (rs.length) solver.addPlace(rs);
+      }
+      let pre = null;    // work in steps before the next row (a generator)
+      if (many) {
+        const rs = [];
+        for (let q = many.length - 1; q >= 0 && rs.length < RDF_MAX_RECS; q--) {   // (the newest a map holds)
+          const i = many[q];
+          if (win && o.t[i] < manyTo - win) break;
+          const p = rowLobe(i);
+          if (p) rs.push({t: o.t[i], lat: o.lat[i], lon: o.lon[i], conf: Number.isFinite(o.conf[i]) ? o.conf[i] : 0, frames: (o.pf[i] >>> 8) & 1023, p});
+        }
+        if (rs.length) pre = solver.addMany(rs.reverse());
       }
       const T0 = o.t[idx[0]], T1 = o.t[idx[idx.length - 1]];
       // snapshots of the heat map along the timeline: ~400 at most (64 + 16 KB each); a range's heat map (m.last: shown
@@ -39665,8 +39855,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       let lastRow = null;
       const estRow = b => (lastRow = Object.assign(b, solver.est.part ? {part: 1} : lrEstJson(solver.est)));
       const full = ests => {
-        if (!solver.est.part) return;
-        solver.full();
+        if (!solver.est.part && !(lastRow && lastRow.part)) return;
+        if (solver.est.part) solver.full();
         const x = Object.assign({}, lastRow, lrEstJson(solver.est));
         delete x.part;
         if (ests.length && ests[ests.length - 1] === lastRow) ests[ests.length - 1] = x; else ests.push(x);
@@ -39681,12 +39871,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       };
       // (fx: the images at every boundary up to t (ms) - where a record came, or one left the window, since the one before)
       let snaps = null, ests = null;
+      // (true: cells addMany left out are needed first)
       const fxTo = t => {
         while (fxT <= t) {
-          if (recs !== fxRecs || ages(fxT)) { full(ests); snaps.push(Object.assign(snap(fxT), {at: fxT})); fxRecs = recs; fxT += m.fxDt; }
+          if (recs !== fxRecs || ages(fxT)) { if (solver.held && ages(fxT)) return true; full(ests); snaps.push(Object.assign(snap(fxT), {at: fxT})); fxRecs = recs; fxT += m.fxDt; }
           else if (win) fxT += m.fxDt;
           else fxT += Math.max(1, Math.ceil((t - fxT + 1) / m.fxDt)) * m.fxDt;   // (nothing new meanwhile)
         }
+        return false;
       };
       let evs = [], fRecs = 0, fSec = -Infinity, fK = -Infinity;   // (fill: the records seen, the last one's second, the last image's row)
       const fillAt = t => {
@@ -39702,10 +39894,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         if (job !== my) return;
         const t0 = performance.now(), plc = [];
         snaps = []; ests = []; evs = [];
-        while (k < idx.length && performance.now() - t0 < 80) {
+        while (pre && performance.now() - t0 < 80) if (pre.next().done) pre = null;
+        while (!pre && k < idx.length && performance.now() - t0 < 80) {
           const i = idx[k++], lat = o.lat[i], lon = o.lon[i], hdg = o.hdg[i], mode = o.mode[i];
-          if (fx && o.t[i] >= fxT) fxTo(o.t[i]);
+          const need = fx && o.t[i] >= fxT && fxTo(Math.min(o.t[i], +m.fxEnd > 0 ? Math.max(fxT, +m.fxEnd) : Infinity));
           if (fx && m.fxEnd > 0 && fxT > m.fxEnd) { k = idx.length; break; }   // (every image asked for is made)
+          if (need || solver.held && !(keep && o.t[i] < manyTo)) { k--; pre = solver.fill(); break; }   // (the image first: sent, then the rest)
           if (fill && k > 1) fillAt(o.t[i]);
           if (sel && !inSel(o.t[i])) { why.unsel++; continue; }
           if (!Number.isFinite(lat)) { why.nopos++; continue; }
@@ -39716,7 +39910,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
             if (!(o.pf[i] & 4) || o.pi[i] < 0) { why.offmap++; continue; }
             const pj = o.pi[i], p = rdfRowToLobe(o.pq.subarray(pj * 360, pj * 360 + 360), o.pm[pj], o.ph[pj]);
             if (!p) { why.nolobe++; continue; }
-            if (keep && o.t[i] < m.fxT && !keep.has(i)) { why.used++; why.points++; recs++; continue; }   // (out by then)
+            if (keep && o.t[i] < manyTo && !keep.has(i)) {   // (out by then; or in already - many)
+              why.used++; why.points++; recs++;
+              if (!fx) { lastTc = o.t[i]; ests.push(lastRow = {t: lastTc, recs, rlat: lat, rlon: lon, rb: rdfLobePeak(p), part: 1}); unsnapped = true; }
+              continue;
+            }
             why.used++; why.points++;
             const r = {t: o.t[i], lat, lon, conf: Number.isFinite(o.conf[i]) ? o.conf[i] : 0, frames: (o.pf[i] >>> 8) & 1023, p};
             age(r.t);
@@ -39771,9 +39969,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           if (lastTc - lastSnap >= snapDt) { snaps.push(snap(lastTc)); lastSnap = lastTc; unsnapped = false; }
           else unsnapped = true;
         }
-        const done = k >= idx.length;
-        if (!fx && !fill && unsnapped && (done || (m.last && performance.now() - snapWall >= 300))) { full(ests); snaps.push(snap(lastTc)); unsnapped = false; snapWall = performance.now(); }
-        if (fx && done) fxTo(Math.max(fxT, +m.fxEnd || 0));
+        let done = !pre && k >= idx.length;
+        if (!fx && !fill && unsnapped && (done || (m.last && !many && performance.now() - snapWall >= 300))) { full(ests); snaps.push(snap(lastTc)); unsnapped = false; snapWall = performance.now(); }
+        if (fx && done && fxTo(Math.max(fxT, +m.fxEnd || 0))) { pre = solver.fill(); done = false; }
         if (fill && done) { k++; fK = -Infinity; fillAt(Infinity); k--; }
         const tr = [];
         for (const s of snaps) for (const g of [s.coarse, s.fine]) if (g) tr.push(g.data.buffer);

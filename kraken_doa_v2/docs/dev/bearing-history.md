@@ -7735,6 +7735,24 @@ out (it adds nothing to a double), `Math.round` as an integer's floor. 1500-row 
 identical in every cell, the estimates too. Not done: WebAssembly SIMD (a binary in the page), a worker per part of the
 timeline (the window and the gate depend on the records before). The C++ engine is unchanged.
 
+**A picture at once: coarse to fine (2026-12-23).** A click into the past, a filter or an ID (LIVE too: asked every 5 s),
+a range: one picture of many records. On a drive every record went into every cell (65,536 x 9 offset planes) and got its
+own estimate: ~15 ms a record. Now `RdfSolver.addMany` puts data points in together, with one estimate at the end:
+- `RdfGrid.many`: every 4th cell each way first, then whole only the 8 x 8 tiles that can lie within the colours' span
+  (`RDF_NATS` / s) of the top: the samples in and beside a tile, their steepest change, and `-alpha ln eps` per record
+  passing it (`near_m`: a cell's own zero); then the tiles beside one lit at its edge, until none is left. The sums of
+  those cells are `add()`'s to the bit (the same `rdfRowAdd`), the rest `RDF_L_NONE`, their marginal under the span.
+- The window: at the vehicle, moved toward the estimate as `followCoarse` would. No sure estimate within it: a quarter
+  grid over ~160 of the records, one by one, says whether one is kept past its edge.
+- `held`: the grid lacks cells. A record that comes or goes needs them all (`fill`, in steps; `whole` at once): playing
+  on shows its first image, then fills. The live map, a file's images along its timeline and rows that go through the
+  gate (a CSV, frames: the gate asks for the estimate each time) are as before; a fixed station's: `addPlace`, a range's now too.
+
+Measured (this PC, real lobes laid along a drive, whole jobs): 300 records 4.6 -> 0.54 s, 900 records 13.9 -> 0.89 s, a
+range 13.8 -> 0.79 s; a fixed station's 3 h: click 0.39 -> 0.37, range 1.23 -> 0.27 s. Against the engine record by record:
+149 random drives, every cell, sum and estimate the same; the windows chosen too, 103 drives: every close-up and
+102 main maps the same, one a cell further with the same estimate (the window follows a few cells a record at most).
+
 **Not exact / open.** The live map's latency (a record reaches it 1 - 3 s after its second) makes the live map at
 "now" lack the newest second or two that the past at that second has, and its window's start differs by as much.
 The DF panel's VFO select still decides which VFO's raster the live map draws; the past follows the timeline's lane.
