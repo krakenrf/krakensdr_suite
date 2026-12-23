@@ -6312,6 +6312,9 @@ let bhClkNeed = null;
 // what was drawn last (drawn: {st, key, lat, lon, now: the position is the station's now, brg} - tests), the state's key
 // last seen by the map's check (k), the badge's last html (html)
 let bhMapSt = {k: '', drawn: null, html: '', asks: 0};
+// (the heat map's loading bar, bhHmBar - here: the map open at the start draws its badge before the rest is read)
+const BH_HM_AFTER = 200, BH_HM_BAR = '<span class="mp-bar" role="progressbar" aria-label="Heat map progress" aria-valuemin="0" aria-valuemax="100" hidden><i></i></span>';
+let bhHm = {at: 0, tm: null, key: '', p: -1, row: ''};
 // every popover's popDismiss (BEARING HISTORY: Esc is Bearings' only when none is open)
 const popDismissAll = [];
 // Esc for Bearings (bhEscKey): the page's first keydown listener - added here, while the script
@@ -52092,8 +52095,6 @@ function bhMapBadge() {
 // range, loaded data's playhead - that is not on the map yet: fetched (.ind), then worked out (its job's share). From
 // BH_HM_AFTER ms on (a quick one shows none). Not for what is worked out ahead of a playing playhead, nor LIVE's asking
 // again every BH_PH_LIVE_MS: the map shown is the one asked for
-const BH_HM_AFTER = 200, BH_HM_BAR = '<span class="mp-bar" role="progressbar" aria-label="Heat map progress" aria-valuemin="0" aria-valuemax="100" hidden><i></i></span>';
-let bhHm = {at: 0, tm: null, key: '', p: -1, row: ''};
 // what is on its way: {key: the job, p: 0 - 1 (-1: not known), row: a first range's words}, or null
 function bhHmBusy() {
   if (!bhReady || !bhMapSeen()) return null;
