@@ -2058,7 +2058,7 @@ void WebSocketServer::web_server_main() {
                 sweep::z_set_wake([] {
                     if (loop && !g_z_wake_posted.exchange(true)) loop->defer([] { pump_full_waiting(); });
                 });
-                struct us_loop_t* native_loop = (struct us_loop_t*)loop;
+                struct us_loop_t* native_loop = (struct us_loop_t*)uWS::Loop::get();
                 broadcast_timer = us_create_timer(native_loop, 0, 0);
                 audio_timer = us_create_timer(native_loop, 0, 0);
                 doa_timer = us_create_timer(native_loop, 0, 0);

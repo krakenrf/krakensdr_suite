@@ -242,6 +242,11 @@ void DataReceiver::data_receiver_thread() {
     cout << "Using compiler auto-vectorized simple scalar loop (8.5% faster than NEON)" << endl;
     cout << "Server-side discrete scanner detection enabled" << endl;
 
+    // The web server's loop first (the settings replay below needs it): a first
+    // start makes the HTTPS keys, seconds on a Pi - connected already, the
+    // stream backed up unread and heimdall dropped what didn't fit
+    while (running && !loop) this_thread::sleep_for(milliseconds(20));
+
     while (running) {
         // Debug playback (playback.hpp): the packets come from the test
         // transmission instead, heimdall's stream is disconnected meanwhile
@@ -270,7 +275,7 @@ void DataReceiver::data_receiver_thread() {
             // replay's no-save flag is global). defer() is uWS's only
             // thread-safe call; the web server is normally listening long
             // before heimdall's data port accepts us.
-            while (running && !loop) this_thread::sleep_for(milliseconds(100));
+            // (The loop is up: waited for before connecting.)
             // A previous client instance (crash + supervisor restart) may have
             // left heimdall's discrete scan hopping: only this client drives
             // it, and its scanner starts stopped - make heimdall agree

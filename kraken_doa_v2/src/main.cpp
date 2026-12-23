@@ -165,11 +165,11 @@ std::atomic<bool> manual_steering_enabled{false};      // When true, use manual 
 std::atomic<float> manual_steering_angle{0.0f};        // Manual steering angle in degrees (0-360)
 
 // uWS globals
-uWS::Loop* loop = nullptr;
+PublishedPtr<uWS::Loop> loop;
 struct us_timer_t* broadcast_timer = nullptr;
 struct us_timer_t* audio_timer = nullptr;
 struct us_timer_t* doa_timer = nullptr;
-uWS::SSLApp* global_ssl_app = nullptr;
+PublishedPtr<uWS::SSLApp> global_ssl_app;
 
 // SIGINT/SIGTERM/SIGHUP → clear `running`; worker loops poll it (the data receiver's
 // recv has a 500 ms timeout for exactly this) and main's joins then complete.

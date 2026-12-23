@@ -215,6 +215,12 @@ void SystemStats::print_stats_if_time(size_t thread_idx, seconds interval) {
         return;
     }
 
+    // Threads share an entry (the FFT workers): one of them reports, the others
+    // don't wait
+    static std::mutex report_mutex;
+    std::unique_lock<std::mutex> lk(report_mutex, std::try_to_lock);
+    if (!lk.owns_lock()) return;
+
     auto& stats = thread_stats[thread_idx];
     auto now = steady_clock::now();
 
@@ -223,9 +229,11 @@ void SystemStats::print_stats_if_time(size_t thread_idx, seconds interval) {
         auto errors = stats.errors.load(std::memory_order_relaxed);
         auto bytes = stats.bytes_processed.load(std::memory_order_relaxed);
 
-        cout << stats.name << " Stats: Ops=" << ops
+        std::ostringstream line;   // (cout's own format settings stay as they are)
+        line << stats.name << " Stats: Ops=" << ops
              << ", Errors=" << errors
-             << ", MB=" << fixed << setprecision(2) << (bytes / 1024.0 / 1024.0) << endl;
+             << ", MB=" << fixed << setprecision(2) << (bytes / 1024.0 / 1024.0) << '\n';
+        cout << line.str() << std::flush;
 
         stats.operations.store(0, std::memory_order_relaxed);
         stats.errors.store(0, std::memory_order_relaxed);

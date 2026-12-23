@@ -142,7 +142,7 @@ void tell_if_changed() {
 
 void ensure_timer() {
     if (g_timer || !loop) return;
-    g_timer = us_create_timer(reinterpret_cast<struct us_loop_t*>(loop), 0, 0);
+    g_timer = us_create_timer(reinterpret_cast<struct us_loop_t*>(static_cast<uWS::Loop*>(loop)), 0, 0);
     us_timer_set(g_timer, [](struct us_timer_t*) { tell_if_changed(); }, 500, 500);
 }
 
