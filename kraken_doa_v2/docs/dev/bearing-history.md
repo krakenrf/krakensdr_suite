@@ -5682,7 +5682,7 @@ today's page (`R-old`) the view is mirrored into the old `tk.t1` / `id.t1`; an o
 before (its `tk.t1` / `id.t1` become the view).
 
 **The clock: ONE owner, `bhClockSet(o)`.** `bhClk` (globals block) = {live, t, play, speed}: LIVE (the playhead is
-the present) or PAST (a moment of the recording, paused or playing at 1x / 2x / 4x / 8x). `bhClockSet` alone changes
+the present) or PAST (a moment of the recording, paused or playing at 1x - 50x). `bhClockSet` alone changes
 it - `{live: true}`, `{t}`, `{play}`, `{speed}` - and alone renders the transport (`bhTrRender`), the rail's mark
 (`railSync`), starts / stops the play tick (`bhPlayTick`, 100 ms: t += elapsed x speed, at most 1 s a tick), keeps
 the playhead in view while playing (`bhPlayKeep`: past the right edge the next stretch, a jump centred), asks the
@@ -5813,7 +5813,7 @@ button): Space play / pause, Left / Right one graph column, Shift + Left / Right
 view's start, End or L LIVE. The graph takes the focus on a press (`tabIndex` 0).
 *A file in the window* (the fix round after the reviews, G2 - before, a file played at 10x while the select showed the
 clock's 1x, and the recording's Audio / Skip silence / Mark stayed on screen for a file that has no audio): the speed
-select's choices follow what plays (`bhSpeedOpts`, rebuilt only when the set changes): the clock's 1x / 2x / 4x / 8x
+select's choices follow what plays (`bhSpeedOpts`, rebuilt only when the set changes): the clock's 1x / 2x / 4x / 8x / 20x / 50x
 (`BH_CLK_SPEEDS`, `bhClk.speed`) for the recording, the file's 0.5x ... 500x (`BH_FILE_SPEEDS` = the strip's
 `LR_SPEEDS`, `lrUi.speed`) for a file - the control always shows the speed in force, each keeps its own. `#bh-aud`
 (Audio, Skip silence, Mark) is hidden while a file is shown (`baClkRender`). The window's keys in a file
@@ -12712,3 +12712,20 @@ worked out ahead of a playing playhead, nor LIVE's asking again every 5 s with a
 - How far (`bhHmBusy`): the worker's `pct` - of the rows up to the last image asked for; `addMany`'s own share
   (`solver.prog`, rough: the first grid half of it, the close-up the last fifth). Loaded data: the rows up to the playhead.
 - Never back within a job. A timer (100 ms) runs only while something is on its way.
+
+**The heat map follows a dragged playhead; 50x (2026-12-24).** The user: "If we click and drag the line that indicates
+the current time we are viewing, the heatmap should update as it drags. Also increase the max playback speed to 50x".
+Before, a drag held the heat map until the release.
+- Dragging (`bhPhPump`, `bhScrub`): one job at a time, each run to its end and shown, the next where the playhead is by
+  then; never replaced while it runs (a steady drag would show none). The release: that very second's, as a click. No
+  loading bar for each (only from 1 s on).
+- What the worker holds is used again (`bhPh.have`, `bhPhHave`): the same subject, the whole window, not thinned, fetched
+  within `BH_PH_KEEP_MS`; dropped at a delete and at LIVE. A drag's fetch takes a quarter of the window more on both sides
+  (within the view). The images are those of their own fetch, bit for bit (40 of 40 with a map, three recordings).
+- Measured on the dev PC (up to 4,400 bearings): ~4 maps a second, 16 images of a 4 s drag from one fetch.
+- A file's images are along its whole timeline already: its playhead and its bar as before.
+- 20x and 50x: the moments read ahead stop at `BH_ATS_LEAD` (more than `BH_AT_KEEP` holds let go what was not played
+  yet); the tick's own step is no jump (`bhPlayStep`: 50x moves 5 s a tick); a job works out `BH_PH_AHEAD_MAX` ahead at
+  most (a longer export comes thinned). At 50x the images are 100 s apart, one every 2 s, as at the other speeds.
+- A computer slower than the playing: the job's newest image is shown, and over `BH_PH_LATE_MS` behind a new job starts at
+  the playhead (before: the heat map stood still until the job caught up).

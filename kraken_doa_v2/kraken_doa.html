@@ -5175,7 +5175,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <button class="btn sm" type="button" id="bh-play" onclick="bhPlayToggle()" aria-label="Play" title="Play from the playhead (Space)"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg></button>
               <button class="btn sm" type="button" id="bh-toend" onclick="lrToEnd()" aria-label="To the end" title="To the end of the file (End)" hidden><svg class="ic" aria-hidden="true"><use href="#i-last"/></svg></button>
               <button class="btn sm" type="button" id="bh-nexth" onclick="bhNavGo(1)" aria-label="Next heard" title="Next transmission heard (Shift + Right)" hidden><svg class="ic" aria-hidden="true"><use href="#i-heard-r"/></svg></button>
-              <select id="bh-speed" onchange="bhSpeedSet(this.value)" aria-label="Speed" title="Play speed; recorded audio plays at 1x only"><option value="1">1x</option><option value="2">2x</option><option value="4">4x</option><option value="8">8x</option></select>
+              <select id="bh-speed" onchange="bhSpeedSet(this.value)" aria-label="Speed" title="Play speed; recorded audio plays at 1x only"><option value="1">1x</option><option value="2">2x</option><option value="4">4x</option><option value="8">8x</option><option value="20">20x</option><option value="50">50x</option></select>
               <!-- the recorded audio with the clock (a receiver with brg_hist.audio - 🔊 BEARING AUDIO, baClkRender): Audio, Skip silence, Mark (select by ear) -->
               <span class="bh-aud" id="bh-aud" hidden><button class="btn sm" type="button" id="bh-aud-on" onclick="baClkToggle()" aria-label="Recorded audio" aria-pressed="true" title="Recorded audio: heard while playing at 1x"><svg class="ic" aria-hidden="true"><use href="#i-speaker"/></svg></button><button class="btn sm" type="button" id="bh-skip" onclick="baClkSkip()" aria-label="Skip silence" aria-pressed="true" title="Skip silence"><svg class="ic" aria-hidden="true"><use href="#i-skipsil"/></svg></button><button class="btn sm" type="button" id="bh-mark" onclick="baMark()" aria-label="Mark" aria-disabled="true" title="Mark the last transmission heard as a range (M)"><svg class="ic" aria-hidden="true"><use href="#i-mark"/></svg></button></span>
               <button class="btn sm bh-clk" type="button" id="bh-clk" onclick="bhPopToggle('go')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-gopop" title="Playhead time; press to go to a date and time"><span id="bh-clk-t">--:--:--</span><span class="u" id="bh-clk-ago"></span></button>
@@ -46772,7 +46772,7 @@ function bhLnDelete(track, mhz) {
   uiConfirm({title: 'Delete frequency history?', icon: 'trash', ok: 'Delete', danger: true,
              text: [`Everything kept for ${(+mhz).toFixed(4)} MHz is deleted from the receiver. This cannot be undone.`]}).then(yes => {
     if (!yes) return;
-    send('BRG_HIST_DELETE:T' + track);
+    send('BRG_HIST_DELETE:T' + track); bhPh.have = null;
     bhHist = null; bhNbReset();
     bhAtCache.clear();
     bhIdDeleted();
@@ -47630,13 +47630,13 @@ function bhClockSet(o) {
   bhDrawSoon();
 }
 let bhClkChanges = 0;   // (tests)
-const BH_SPEEDS = [1, 2, 4, 8];
+const BH_SPEEDS = [1, 2, 4, 8, 20, 50];
 // the play tick: the playhead on by the real time passed x the speed (a tick late - a busy page - catches up, at most
 // a second of it)
 // (F4 (7): anchored to WALL time - {w: performance.now(), t, sp} - not a sum of tick lengths: late or throttled ticks
 // (a busy page, a background tab's 1 Hz) lose nothing; the anchor is set again whenever the playhead was moved by
 // anything but the tick, the speed changed, or no tick ran for over 5 s (a sleeping computer: no jump by the sleep))
-let bhPlayAnc = null;
+let bhPlayAnc = null, bhPlayStep = false;   // (bhPlayStep: the clock moved by the tick - at 50x a late one is over 10 s, and no jump)
 function bhPlayTick() {
   const now = performance.now(), gap = now - bhPlayAt;
   bhPlayAt = now;
@@ -47652,7 +47652,8 @@ function bhPlayTick() {
     bhPlayAnc = {w: now - Math.min(1000, Math.max(0, gap)), t: bhClk.t, sp: bhClk.speed, set: bhClk.t};
   }
   const t = bhPlayAnc.t + (now - bhPlayAnc.w) / 1000 * bhPlayAnc.sp;
-  bhClockSet({t});
+  bhPlayStep = true;
+  try { bhClockSet({t}); } finally { bhPlayStep = false; }
   if (bhPlayAnc) bhPlayAnc.set = bhClk.t;   // (what the tick set: another writer's change re-anchors)
 }
 // the playhead kept in view (PAST): playing - when it leaves the view's right edge the next stretch (the playhead near
@@ -47791,10 +47792,10 @@ function bhTrLines(tr) {
   return s.size;
 }
 // the speed select: the recording's clock, or a file's playing
-// The speed's choices follow what plays (G2): the recording's clock 1x-8x (bhClk.speed - the recorded audio is heard
+// The speed's choices follow what plays (G2): the recording's clock 1x-50x (bhClk.speed - the recorded audio is heard
 // at 1x only); a file its own list 0.5x-500x (lrUi.speed, LR_SPEEDS - the file's strip offers the same), so the control
 // always shows the speed in force. Rebuilt only when the set changes
-const BH_CLK_SPEEDS = [1, 2, 4, 8], BH_FILE_SPEEDS = [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500];
+const BH_CLK_SPEEDS = BH_SPEEDS, BH_FILE_SPEEDS = [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500];
 function bhSpeedOpts(file) {
   const sp = $id('bh-speed');
   if (!sp || sp.dataset.set === (file ? 'file' : 'clk')) return;
@@ -51418,11 +51419,11 @@ function bhDelete() {
     if (!yes) return;
     // (an earlier frequency: by its track - an older receiver refuses the form; a VFO: only while it still
     // watches the track asked about - retuned / gone meanwhile is not what was asked about)
-    if (tk) { if (!bhTkCap()) return; send('BRG_HIST_DELETE:T' + track); }
+    if (tk) { if (!bhTkCap()) return; send('BRG_HIST_DELETE:T' + track); bhPh.have = null; }
     else {
       const now = bhVfoStatus(v);
       if (!now || now.track !== track) return;
-      send('BRG_HIST_DELETE:' + v);
+      send('BRG_HIST_DELETE:' + v); bhPh.have = null;
     }
     bhHist = null;
     bhAtCache.clear();
@@ -51670,7 +51671,7 @@ function bhHistPin(p) {
 // (at most every 5 s); a refusal is said and asked again after 5 s.
 let bhClkByPtr = false, bhClkWT = null, bhClkSec = null, bhClkSaid = false, bhScrub = null, bhPinNokT = null;
 const bhAts = {fly: null, have: null, req: 0, off: false, sent: 0, t: null, hold: null};
-const BH_ATS_WIN = 120, BH_ATS_LOST = 4000;
+const BH_ATS_WIN = 120, BH_ATS_LOST = 4000, BH_ATS_LEAD = 160;   // (LEAD: with a window more inside BH_AT_KEEP - what is not played yet is never let go)
 function bhPlayCap() { return bhIdCapKnown() && +bhStatus.play >= 1 && !bhAts.off; }
 // bhClockSet's hook: the moment to the clock
 function bhClockMoment(was) {
@@ -51779,14 +51780,14 @@ function bhClkRefused(f, err) {
   if (bhClkW) { bhClkW.at = performance.now(); bhClkW.n = Math.max(bhClkW.n, 3); bhClkW.refused = true; }
 }
 // Playing with brg_hist.play: the window ahead of the playhead - [s, s + 120) (the receiver's most), the next one asked
-// when the playhead is within 10 s x the speed of the window's end. One out at a time; lost after BH_ATS_LOST.
+// when the playhead is within 10 s x the speed (BH_ATS_LEAD at most) of the window's end. One out at a time; lost after BH_ATS_LOST.
 function bhAtsPump() {
   if (!bhClk.play || bhClk.live || !bhPlayCap() || bhRpView() || !bhClkSeen()) return;
   const s = Math.floor(bhClk.t), now = Math.floor(bhNow()), gs = bhGSubj(), fr = bhLiveFrame();
   if (gs === null || gs === undefined || bhAtsHeld(gs)) return;
   if (bhAts.fly) { if (performance.now() - bhAts.fly.at < BH_ATS_LOST) return; bhAts.fly = null; }
   const H = bhAts.have && bhAts.have.gs === gs && bhAts.have.fr === fr ? bhAts.have : null;
-  const lead = 10 * bhClk.speed;
+  const lead = Math.min(BH_ATS_LEAD, 10 * bhClk.speed);
   let t0;
   if (H && s >= H.t0 && s < H.t1) { if (H.t1 - s > lead) return; t0 = H.t1; }
   else t0 = s;
@@ -52111,6 +52112,7 @@ function bhHmBusy() {
   }
   const J = bhPh.job, sh = bhPh.shown, P = sh && sh.job;
   if (!J || J.done || P === J || !(J.ask || !P || sh.st === 'err' || P.sk !== J.sk || P.rk !== J.rk || P.win !== J.win)) return null;
+  if (bhScrub && performance.now() - J.t < 1000) return null;   // (dragged: one image after the other - no bar for each)
   return {key: 'p' + J.seq, p: J.hq ? (J.pct || 0) / 100 : -1, row: ''};
 }
 function bhHmBar() {
@@ -52377,7 +52379,9 @@ function bhIdHeatOnUnpick() {
 // the job's span starts a new one (the latest only). The image before stays until the new one is there; a scrub asks
 // on release. Remove hides it until LIVE or another subject. Selected ranges: their own heat map instead (bhSelAuto).
 const BH_PH_PLAY_MS = 2000;      // playing: at most one change of the image in this much wall time
-const BH_PH_AHEAD = 600;         // s worked out past the playhead by one job (x the speed)
+const BH_PH_AHEAD = 600, BH_PH_AHEAD_MAX = 4800;   // s worked out past the playhead by one job (x the speed, at most: a longer span comes thinned)
+const BH_PH_LATE_MS = 4000;      // playing, the job this far behind the playhead (a fast speed, a slow computer): a job at the playhead
+const BH_PH_KEEP_MS = 60000;     // the worker's rows used again this long after their fetch (a drag, playing on)
 const BH_PH_STEP = 2;            // s between its images (x the speed)
 const BH_PH_SKIP = 6;            // s past what the running job has worked out: a jump there starts its own
 const BH_PH_NONE_MS = 2000;      // nothing recorded at the playhead this long: the image before goes
@@ -52385,7 +52389,7 @@ const BH_PH_LIVE_MS = 5000;      // LIVE with a frequency filter / an ID: its he
 const BH_PH_MAX_ROWS = 20000;    // the export's &max=: a denser span comes thinned (the most confident of k); below it every row, the engine at most 4000 records (as live)
 // w: the worker; job: the one asked last {seq, S (subject at its start), s0, dt, b (its last second), snaps, until (the
 // last second known), done, st}; shown: what the map shows {job, snap, t (its second), st}
-let bhPh = {w: null, seq: 0, job: null, shown: null, off: '', at: -1e9, shownAt: -1e9, jump: false, wait: false, asks: 0, last: null, cv: null, noneAt: 0, wf: 0, ft: null};
+let bhPh = {w: null, have: null, reuse: 0, seq: 0, job: null, shown: null, off: '', at: -1e9, shownAt: -1e9, jump: false, wait: false, asks: 0, last: null, cv: null, noneAt: 0, wf: 0, ft: null};
 let bhPhDrawn = null;   // what the map drew last (tests)
 // the subject at the playhead second t: {sk (Remove's key), v (a lane's colour), track (the export's: a track, L<vfo>,
 // -1 with idh), idh, name, t0, t1} or null (none, or nothing of it recorded by then)
@@ -52442,7 +52446,7 @@ function bhPhWorker() {
   if (!bhPh.w) {
     bhPh.w = new Worker(URL.createObjectURL(new Blob(['(' + lrWorkerMain.toString() + ')()'], {type: 'text/javascript'})));
     bhPh.w.onmessage = bhPhOnWorker;
-    bhPh.w.onerror = () => { const J = bhPh.job; bhPh.w = null; if (J && !J.done) bhPhFail(J); };
+    bhPh.w.onerror = () => { const J = bhPh.job; bhPh.w = null; bhPh.have = null; if (J && !J.done) bhPhFail(J); };
   }
   return bhPh.w;
 }
@@ -52460,7 +52464,7 @@ function bhPhTakesId() { return bhReady && (!bhClk.live || bhPhWin() > 0) && opM
 // BH_PH_MAX_ROWS rows)
 function bhPhReset() {
   bhPhStop();
-  bhPh.job = null; bhPh.shown = null; bhPh.off = ''; bhPh.cv = null; bhPhDrawn = null;
+  bhPh.job = null; bhPh.shown = null; bhPh.off = ''; bhPh.cv = null; bhPhDrawn = null; bhPh.have = null;
   if (!lrFileBuf) bhPhA = null;
 }
 // Loaded data: its heat maps along the whole timeline, worked out once in the background by the worker that read it
@@ -52510,7 +52514,7 @@ function bhPhOnClock(was) {
     bhIdHt.h = '';
     lrClose();
   }
-  if (!bhClk.play || !was.play || was.live || bhClk.t < was.t || bhClk.t - was.t > 10) bhPh.jump = true;
+  if (!bhClk.play || !was.play || was.live || bhClk.t < was.t || (bhClk.t - was.t > 10 && !bhPlayStep)) bhPh.jump = true;
   setTimeout(bhPhPump, 0);
 }
 // the job covers second t of subject S: its image for t ({snap, t}), null while it has not got there, false: not covered
@@ -52559,8 +52563,22 @@ function bhPhPump() {
       return;
     }
   }
-  if (bhScrub) return;           // (a scrub: on release)
   const now = performance.now(), J = bhPh.job;
+  // (the playhead dragged: one job at a time, each to its end and shown, the next where the playhead is by then - never
+  // replaced while it runs, or a steady drag would show none; the release: that second's own, as a click)
+  if (bhScrub && !S.sel) {
+    if (J && J.sk === S.sk && J.win === bhPhWin() && J.rk === bhPhRange() && J.b === J.s0) {
+      if (!J.done) return;
+      if (J.err) { if (now - J.t < 2000) return; }
+      else {
+        const X1 = bhPhOf(J, J.S, J.s0);
+        if (X1 && !(bhPh.shown && bhPh.shown.job === J)) bhPhShow(J, X1);
+        if (J.s0 === S.t1) return;
+      }
+    }
+    bhPhAsk(S);
+    return;
+  }
   // (loaded data's selected ranges: their heat map, at the end of them)
   if (S.sel) {
     if (J && J.sk === S.sk && J.rk === bhPhRange()) {
@@ -52583,6 +52601,12 @@ function bhPhPump() {
   const X = bhPhOf(J, S, S.t1);
   // (a click or a jump past what the running job has worked out: a job of its own - never the wait for every step between)
   if (bhPh.jump && J && !J.done && (X === null || (X && X.wait)) && S.t1 - Math.max(J.until, J.s0) > BH_PH_SKIP) { bhPhAsk(S); return; }
+  if (X === null && play && !bhPh.jump && J.snaps.length) {   // (playing, the job behind: its newest image meanwhile)
+    const sp = (F ? lrSpeed() : bhClk.speed) || 1, sn = J.snaps[J.snaps.length - 1], sh = bhPh.shown;
+    if (!(sh && sh.job === J && sh.snap === sn) && now - bhPh.shownAt >= BH_PH_PLAY_MS) bhPhShow(J, {snap: sn, t: sn.sec});
+    if (S.t1 - J.until > BH_PH_LATE_MS / 1000 * sp && now - bhPh.at >= BH_PH_LATE_MS) bhPhAsk(S);
+    return;
+  }
   if (X === null || (X && X.wait && !(play && !bhPh.jump))) return;   // (the job gets there)
   if (X && (X.exact || (play && !bhPh.jump))) {   // (a click or a jump: that second's own image - playing: the job's steps)
     const sh = bhPh.shown;
@@ -52619,8 +52643,8 @@ function bhPhAsk(S) {
   bhPhStop();
   const sp = (S.file ? lrSpeed() : bhClk.speed) || 1, end = S.file ? Math.floor(lr.o.t[lr.n - 1] / 1000) : Math.floor(bhNow()) - 1;
   // (paused: the playhead's second alone - playing on asks from there)
-  const play = S.file ? !!(lr && lr.playing) : bhClk.play;
-  const b = S.sel || !play ? S.t1 : Math.max(S.t1, Math.min(S.t1 + BH_PH_AHEAD * sp, end));
+  const play = S.file ? !!(lr && lr.playing) : bhClk.play && !bhScrub, H = S.file || S.sel ? null : bhPhHave(S, play ? 10 * sp : 0);
+  const b = S.sel || !play ? S.t1 : Math.max(S.t1, Math.min(S.t1 + Math.min(BH_PH_AHEAD * sp, S.file ? Infinity : BH_PH_AHEAD_MAX), H ? H.t1 : end));
   const J = {seq: ++bhPh.seq, S, sk: S.sk, ask: bhPh.jump, s0: S.t1, dt: BH_PH_STEP * sp, b, snaps: [], until: S.t1 - 1, done: false, cut: false,
              why: {}, ctl: new AbortController(), t: performance.now(), rk: bhPhRange(), win: bhPhWin()};
   bhPh.job = J; bhPh.at = J.t; bhPh.jump = false; bhPh.asks++;
@@ -52631,21 +52655,32 @@ function bhPhAsk(S) {
     if (bhPh.wf === J.fver && bhPh.w) { bhPhHeatAsk(J); return; }
     const buf = lrFileBuf.buf.slice(0), wal = lrFileBuf.wal ? lrFileBuf.wal.slice(0) : null;
     J.bytes = buf.byteLength;
-    bhPh.wf = 0;
+    bhPh.wf = 0; bhPh.have = null;
     bhPhWorker().postMessage({op: 'load', id: J.seq, name: lr.name, buf, wal}, wal ? [buf, wal] : [buf]);
     return;
   }
-  fetch(`bearing_history/export?t0=${S.t0}&t1=${b + 1}&track=${S.track}&fmt=sqlite&max=${BH_PH_MAX_ROWS}` + (S.idh ? '&id=' + encodeURIComponent(S.idh) : ''),
+  if (H) { bhPh.reuse++; J.tf = J.tl = performance.now(); J.rows = H.rows; bhPhHeatAsk(J); return; }
+  // (a drag: some more on both sides, within the view - the next ones need no fetch)
+  let f0 = S.t0, f1 = b;
+  if (bhScrub) {
+    const W = bhPhWin(), m = Math.min(1800, Math.max(300, W > 0 ? W / 4 : 1800)), V = bhRange();
+    f1 = Math.max(b, Math.floor(Math.min(b + m, V[1], end)));
+    if (W > 0) f0 = Math.min(S.t0, Math.max(S.t0 - m, Math.floor(V[0]) - W, +bhStatus.oldest > 0 ? Math.floor(+bhStatus.oldest) : 0));
+  }
+  J.got = {sk: S.sk, t0: f0, t1: Math.min(f1, Math.floor(bhNow()) - 10), at: J.t};
+  fetch(`bearing_history/export?t0=${f0}&t1=${f1 + 1}&track=${S.track}&fmt=sqlite&max=${BH_PH_MAX_ROWS}` + (S.idh ? '&id=' + encodeURIComponent(S.idh) : ''),
         {cache: 'no-store', headers: bhExportHeaders(), signal: J.ctl.signal}).then(async r => {
     if (bhPh.job !== J || J.done) return;
     if (r.status === 404) { J.done = true; J.until = J.b; bhPhLast(J); bhPhPump(); return; }
     if (!r.ok || (S.idh && r.headers.get('X-Kraken-Id') !== S.idh)) { J.ctl.abort(); bhPhFail(J); return; }   // (an ID's: only an answer naming it)
     J.rows = +r.headers.get('X-Kraken-Rows') || 0;
     J.first = +r.headers.get('X-Kraken-First') || 0;
+    if ((+r.headers.get('X-Kraken-Every') || 1) > 1) J.got = null;   // (thinned: this span's own)
+    else J.got.rows = J.rows;
     const buf = await r.arrayBuffer();
     if (bhPh.job !== J || J.done) return;
     J.tf = performance.now(); J.bytes = buf.byteLength;
-    bhPh.wf = 0;   // (the worker holds this export now, not a file)
+    bhPh.wf = 0; bhPh.have = null;   // (the worker holds this export now, not a file)
     bhPhWorker().postMessage({op: 'load', id: J.seq, name: 'past.sqlite', buf}, [buf]);
   }).catch(e => { if (bhPh.job === J && !J.done && !(e && e.name === 'AbortError')) bhPhFail(J); });
 }
@@ -52657,7 +52692,7 @@ function bhPhOnWorker(ev) {
     const sg = m.info && m.info.sigs || [];
     J.tl = performance.now();
     if (!sg.length) { J.done = true; J.until = J.b; bhPhLast(J); bhPhPump(); return; }
-    if (J.S.file) bhPh.wf = J.fver;
+    if (J.S.file) bhPh.wf = J.fver; else bhPh.have = J.got;
     bhPhHeatAsk(J);
     return;
   }
@@ -52694,6 +52729,11 @@ function bhPhRemove() {
   bhPhStop();
   bhPh.job = null; bhPh.shown = null; bhPh.cv = null;
   bhPhChanged();
+}
+// the rows the worker holds, when they are all of subject S's up to its second (and more s after it), read lately; or null
+function bhPhHave(S, more) {
+  const H = bhPh.have;
+  return H && bhPh.w && H.sk === S.sk && H.t0 <= S.t0 && H.t1 >= S.t1 + more && performance.now() - H.at < BH_PH_KEEP_MS ? H : null;
 }
 // the map's line for it: its words, or null (nothing of it shown or asked)
 function bhPhLine() {
