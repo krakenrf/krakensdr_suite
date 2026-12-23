@@ -455,7 +455,7 @@ def main():
                     help='weight storage quantization for Format 5 exports (default: int8)')
     ap.add_argument('--z-clip', type=float, default=10.0,
                     help='input z-score clamp for Format 5 exports (0 = off; default: 10.0)')
-    ap.add_argument('--exclude-view-classes', default='1:dmr,p25p1,p25p2,nxdn,ysf,dstar,m17,mpt1327,nfm_voice,aprs')
+    ap.add_argument('--exclude-view-classes', default='1:dmr,p25p1,p25p2,nxdn,ysf,dstar,m17,mpt1327,nfm_voice')
     o = ap.parse_args()
 
     os.makedirs(o.out_dir, exist_ok=True)
@@ -471,11 +471,16 @@ def main():
     nseq = sum(int(g['length']) for g in lay['groups'] if g['name'] == 'symseq')
     D = D_full - nseq
     subgroups = train.semantic_subgroups(lay, D)
-    excl = {}
+    excl = {
+        0: set(),
+        1: set(),
+        2: {cid for cid, c in by_id.items() if not c.get('generic') and c.get('bw_hz', 2400000) <= 43200},
+        3: {cid for cid, c in by_id.items() if not c.get('generic') and c.get('bw_hz', 2400000) <= 216000},
+    }
     for part in o.exclude_view_classes.split(';'):
         if ':' in part:
             vv, cs = part.split(':', 1)
-            excl[int(vv)] = set(cs.split(','))
+            excl.setdefault(int(vv), set()).update(cs.split(','))
 
     z = train.load_data(o.data, lab)
     zt = train.load_data(o.test, lab) if o.test else None

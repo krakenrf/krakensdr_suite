@@ -426,15 +426,15 @@ def gen_unk_pulse(rng, seconds):
         while t < seconds - width:
             starts.append(t)
             t += width + rng.exponential(1 / lam)
-    else:       # coded groups: a random pattern of pulses, repeated
-        g = rng.integers(0, 2, int(rng.integers(4, 16)))
-        g[0] = 1
-        slot = width * rng.uniform(1.5, 3.0)
-        pri = rng.uniform(len(g) * slot * 1.5, len(g) * slot * 6 + 0.02)
+    else:       # phase-coded pulse trains (Barker / PN BPSK pulses, distinct from bare OOK keyfobs)
+        width = float(np.exp(rng.uniform(np.log(40e-6), np.log(1.2e-3))))
+        rate = 480000 if width < 200e-6 else 240000
+        n = int(seconds * rate)
+        pri = float(np.exp(rng.uniform(np.log(max(2.5e-3, 4.0 * width)), np.log(50e-3))))
         t = t0
-        while t < seconds - len(g) * slot:
-            starts += [t + i * slot for i in np.nonzero(g)[0]]
-            t += pri
+        while t < seconds - width:
+            starts.append(t)
+            t += pri * (1 + rng.uniform(0, 0.03) * rng.standard_normal())
     rise = min(width / 4, rng.uniform(5e-6, 100e-6))
     x = np.zeros(n, complex)
     L = int(width * rate)
@@ -444,7 +444,13 @@ def gen_unk_pulse(rng, seconds):
     e[:k] = up
     e[-k:] = up[::-1]
     tt = np.arange(L) / rate
-    p = e * (np.exp(1j * np.pi * bwc / width * (tt - width / 2) ** 2) if bwc else 1)
+    if kind == 'coded':
+        nchip = int(rng.choice([7, 11, 13, 15, 21, 31]))
+        chips = rng.choice([-1.0, 1.0], nchip)
+        cidx = np.minimum((np.arange(L) * nchip // max(L, 1)), nchip - 1)
+        p = e * chips[cidx]
+    else:
+        p = e * (np.exp(1j * np.pi * bwc / width * (tt - width / 2) ** 2) if bwc else 1)
     for s in starts:
         i = int(s * rate)
         if i + L <= n:
@@ -981,13 +987,13 @@ def gen_vor(rng, seconds):
 
 
 def gen_sonde_dfm(rng, seconds):
-    """Graw DFM09 / DFM17 radiosonde: continuous 2500 bit/s Manchester-coded 2-FSK
-    (5000 half-bits/s), +-2.2..3.6 kHz deviation, BT 0.5..1.0 or rectangular,
+    """Graw DFM-06 / DFM-09 / DFM-17 radiosonde: continuous 1250 bit/s Manchester-coded
+    2-FSK (2500 half-bits/s), +-2.0..4.5 kHz deviation, BT 0.5..1.0 or rectangular,
     periodic 16-bit sync word every 264 bits, slow oscillator drift."""
     rate = 48000
     n = int(seconds * rate)
-    br = float(rng.uniform(2480.0, 2520.0))
-    dev = float(rng.uniform(2200.0, 3600.0))
+    br = float(rng.uniform(1240.0, 1260.0))      # 1250 bit/s -> 2500 Manchester half-bits/s
+    dev = float(rng.uniform(2000.0, 4500.0))
     bt = float(rng.uniform(0.5, 1.0)) if rng.random() < 0.7 else 0.0
     sync = np.array([0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 1, 1, 1], dtype=int)
     nframes = int(np.ceil(seconds * br / 264.0)) + 2
@@ -996,7 +1002,7 @@ def gen_sonde_dfm(rng, seconds):
         bits.append(sync)
         bits.append(rng.integers(0, 2, 248))
     bits = np.concatenate(bits)
-    # Manchester encoding (each bit -> two opposite half-bits)
+    # Manchester encoding (each bit -> two opposite half-bits -> 2500 symbols/s)
     chips = np.column_stack([bits, 1 - bits]).ravel()
     spb = rate / (2.0 * br)
     idx = np.minimum((np.arange(n) / spb).astype(int), len(chips) - 1)
@@ -1009,7 +1015,71 @@ def gen_sonde_dfm(rng, seconds):
     t = np.arange(n) / rate
     drift = float(rng.uniform(-40.0, 40.0)) * t + float(rng.uniform(-300.0, 300.0))
     ph = 2 * np.pi * np.cumsum(dev * lev + drift) / rate
-    return rate, np.exp(1j * ph), {'type': 'dfm', 'dev_hz': round(dev, 1), 'bt': round(bt, 2), 'synth': 'sonde_dfm'}
+    return rate, np.exp(1j * ph), {'type': 'dfm', 'chip_rate': round(2 * br, 1), 'dev_hz': round(dev, 1), 'bt': round(bt, 2), 'synth': 'sonde_dfm'}
+
+
+def gen_sonde_imet4(rng, seconds):
+    """InterMet iMet-4 radiosonde: continuous 1200 baud Bell 202 AFSK (1200 / 2200 Hz audio
+    tones) FM-modulated at +-2.5..5.5 kHz deviation, 1 Hz telemetry frames."""
+    rate = 48000
+    n = int(seconds * rate)
+    br = float(rng.uniform(1192.0, 1208.0))
+    f_mark = float(rng.uniform(1180.0, 1220.0))
+    f_space = float(rng.uniform(2170.0, 2230.0))
+    dev = float(rng.uniform(2500.0, 5500.0))
+    nb = int(seconds * br) + 32
+    # 1 Hz frame with 0xAA sync preamble + 8N1 telemetry bytes
+    bits = rng.integers(0, 2, nb)
+    step = int(round(br))
+    pre = np.tile([1, 0], 12)
+    for k0 in range(0, nb - len(pre), step):
+        bits[k0:k0 + len(pre)] = pre
+    spb = rate / br
+    idx = np.minimum((np.arange(n) / spb).astype(int), nb - 1)
+    tone = np.where(bits[idx] == 1, f_mark, f_space)
+    audio = np.sin(2 * np.pi * np.cumsum(tone) / rate)
+    t = np.arange(n) / rate
+    drift = float(rng.uniform(-50.0, 50.0)) * t + float(rng.uniform(-300.0, 300.0))
+    ph = 2 * np.pi * np.cumsum(dev * audio + drift) / rate
+    return rate, np.exp(1j * ph), {'type': 'imet4', 'dev_hz': round(dev, 1), 'synth': 'sonde_imet4'}
+
+
+def gen_sonde_imet54(rng, seconds):
+    """Wide-deviation View-1 radiosondes: InterMet iMet-54 (4800 baud GFSK, +-5.5..13 kHz)
+    and Meisei iMS-100 / MTS-01 (1200/2400 baud Manchester FSK, +-6..15 kHz)."""
+    rate = 96000
+    n = int(seconds * rate)
+    sub = 'imet54' if rng.random() < 0.6 else 'mts01'
+    if sub == 'imet54':
+        br = float(rng.uniform(4780.0, 4820.0))
+        dev = float(rng.uniform(5500.0, 13000.0))
+        bt = float(rng.uniform(0.5, 1.0))
+        nb = int(seconds * br) + 32
+        bits = rng.integers(0, 2, nb)
+        pre = np.tile([1, 0], 24)
+        for k0 in range(0, nb - len(pre), int(round(br))):
+            bits[k0:k0 + len(pre)] = pre
+        spb = rate / br
+        idx = np.minimum((np.arange(n) / spb).astype(int), nb - 1)
+        lev = 2.0 * bits[idx].astype(float) - 1.0
+    else:
+        br = float(rng.choice([1200.0, 2400.0])) * float(rng.uniform(0.995, 1.005))
+        dev = float(rng.uniform(6000.0, 15000.0))
+        bt = float(rng.uniform(0.6, 1.2))
+        nb = int(seconds * br) + 32
+        bits = rng.integers(0, 2, nb)
+        chips = np.column_stack([bits, 1 - bits]).ravel()
+        spb = rate / (2.0 * br)
+        idx = np.minimum((np.arange(n) / spb).astype(int), len(chips) - 1)
+        lev = 2.0 * chips[idx].astype(float) - 1.0
+    sg = max(np.sqrt(np.log(2)) / (2 * np.pi * bt) * spb, 0.5)
+    k = int(6 * sg) | 1
+    g = np.exp(-0.5 * ((np.arange(k) - k // 2) / sg) ** 2)
+    lev = np.convolve(lev, g / g.sum(), mode='same')
+    t = np.arange(n) / rate
+    drift = float(rng.uniform(-80.0, 80.0)) * t + float(rng.uniform(-500.0, 500.0))
+    ph = 2 * np.pi * np.cumsum(dev * lev + drift) / rate
+    return rate, np.exp(1j * ph), {'type': sub, 'dev_hz': round(dev, 1), 'bt': round(bt, 2), 'synth': 'sonde_imet54'}
 
 
 def gen_sonde_m10(rng, seconds):
@@ -1199,11 +1269,213 @@ def gen_ism_fsk3(rng, seconds):
                      'gauss': bool(gauss), 'packet_ms': round(plen * 1e3, 1), 'reps': reps, 'synth': 'ism_fsk3'}
 
 
-KINDS = {'wfm': gen_wfm, 'ism_ook': gen_ism_ook, 'ism_fsk': gen_ism_fsk, 'am': gen_am, 'ssb': gen_ssb, 'cw': gen_cw, 'carrier': gen_carrier, 'unk_fsk': gen_unk_fsk,
+def gen_ism_ook4(rng, seconds):
+    """Single/short-burst real-world OOK/ASK devices (DIP-code keyfobs, KeeLoq HCS361,
+    weather sensors): 1-3 short frames (7-66 bits, 15-120 ms total burst) with 0.4-1.8 s
+    silent gaps, covering narrow soft-keyed (3-15 kHz) and sharp-keyed (15-120 kHz) bands."""
+    narrow = rng.random() < 0.4
+    if narrow:
+        te = float(np.exp(rng.uniform(np.log(250e-6), np.log(1800e-6))))
+        rise = float(np.exp(rng.uniform(np.log(15e-6), np.log(140e-6))))
+    else:
+        te = float(np.exp(rng.uniform(np.log(60e-6), np.log(1000e-6))))
+        rise = float(np.exp(rng.uniform(np.log(0.3e-6), np.log(15e-6))))
+    coding = str(rng.choice(['pwm', 'ppm', 'manchester', 'tristate'], p=[0.4, 0.25, 0.2, 0.15]))
+    nbits = int(rng.integers(7, 68))
+    reps = int(rng.choice([1, 1, 2, 3], p=[0.4, 0.2, 0.25, 0.15]))
+    shallow = rng.random() < 0.2
+    depth = float(rng.uniform(8, 22)) if shallow else 80.0
+    low = 10 ** (-depth / 20)
+    rate = pick_rate(max(4.0 / te, 1.0 / max(rise, 2e-6)) + 30e3)
+    n = int(seconds * rate)
+    env = np.zeros(n)
+    k = max(1, int(rise * rate))
+    up = 0.5 - 0.5 * np.cos(np.pi * np.arange(k) / k)
+
+    def key(a, b, lvl=1.0):
+        i, j2 = int(a * rate), min(n, int(b * rate))
+        if j2 - i < 1:
+            return
+        e = np.full(j2 - i, lvl)
+        m = min(k, len(e))
+        e[:m] *= up[:m]
+        e[len(e) - m:] = np.minimum(e[len(e) - m:], lvl * up[:m][::-1])
+        env[i:j2] = np.maximum(env[i:j2], e)
+
+    t = rng.uniform(0.05, 0.45)
+    iv = []
+    while t < seconds - 0.08:
+        bits = rng.integers(0, 2, nbits)
+        t0 = t
+        for _ in range(reps):
+            a = t
+            # KeeLoq-style alternating preamble or single sync pulse
+            if rng.random() < 0.45:
+                for _p in range(int(rng.integers(6, 16))):
+                    key(t, t + te)
+                    t += 2 * te
+                t += te * rng.uniform(4, 12)
+            else:
+                key(t, t + te)
+                t += te * rng.uniform(6, 20)
+            for b in bits:
+                if coding == 'pwm':
+                    key(t, t + te * (2 if b else 1))
+                    t += 3 * te
+                elif coding == 'ppm':
+                    key(t, t + te)
+                    t += te * (3.5 if b else 1.8)
+                elif coding == 'tristate':
+                    key(t, t + te * (3 if b else 1))
+                    t += 4 * te
+                else:
+                    h = te / 2
+                    key(t + (0 if b else h), t + (h if b else te))
+                    t += te
+            t += te * rng.uniform(4, 18)
+            if shallow:
+                i, j2 = int(a * rate), min(n, int(t * rate))
+                env[i:j2] = np.maximum(env[i:j2], low)
+            if t - t0 > 0.14 or t > seconds - 0.04:
+                break
+        iv.append([t0, t])
+        t += rng.uniform(0.4, 1.8)
+    fr = np.zeros(n)
+    for a, b in iv:
+        i, j2 = int(a * rate), min(n, int(b * rate))
+        fr[i:j2] = keyup_drift(rng, j2 - i, rate)
+    ph = 2 * np.pi * np.cumsum(fr) / rate
+    return rate, env * np.exp(1j * ph), {'coding': coding, 'te_us': round(te * 1e6, 1), 'nbits': nbits,
+                                          'reps': reps, 'narrow': narrow, 'synth': 'ism_ook4'}
+
+
+def gen_ism_fsk4(rng, seconds):
+    """Targeted real-world ISM 2-FSK missing regimes:
+    (a) short single-packet View-1 FSK bursts (12-48 kHz BW, 2.4-16 kbps, 6-55 ms, reps=1..2)
+    (b) wideband high-deviation/high-bitrate ISM FSK (120-480 kHz BW, 25-150 kbps, Views 2-3)."""
+    wide = rng.random() < 0.45
+    if wide:
+        br = float(np.exp(rng.uniform(np.log(25e3), np.log(150e3))))
+        sp = float(np.exp(rng.uniform(np.log(100e3), np.log(360e3))))
+        plen = float(np.exp(rng.uniform(np.log(3e-3), np.log(80e-3))))
+        reps = int(rng.choice([1, 2, 3], p=[0.5, 0.3, 0.2]))
+    else:
+        br = float(np.exp(rng.uniform(np.log(2.4e3), np.log(16e3))))
+        sp = float(np.exp(rng.uniform(np.log(10e3), np.log(40e3))))
+        plen = float(np.exp(rng.uniform(np.log(6e-3), np.log(55e-3))))
+        reps = int(rng.choice([1, 1, 2], p=[0.5, 0.2, 0.3]))
+    tb = 1.0 / br
+    coding = str(rng.choice(['nrz', 'manchester', 'nrzi'], p=[0.4, 0.4, 0.2]))
+    gauss = rng.random() < 0.65
+    bt = float(rng.uniform(0.35, 1.0))
+    occ = sp + 3.0 * br + 40e3
+    rate = pick_rate(occ)
+    n = int(seconds * rate)
+    x = np.zeros(n, complex)
+    spb = tb * rate
+    nbits_pkt = max(24, int(plen / tb))
+    t = rng.uniform(0.04, 0.45)
+    while t < seconds - 0.06:
+        pre = int(rng.integers(8, 48))
+        sync = rng.integers(0, 2, int(rng.choice([16, 24, 32])))
+        nb = max(16, nbits_pkt - pre - len(sync))
+        bits = np.concatenate([np.tile([1, 0], pre // 2), sync, rng.integers(0, 2, nb)]).astype(int)
+        if coding == 'manchester':
+            ch = np.column_stack([bits, 1 - bits]).ravel()
+            per = spb / 2
+        elif coding == 'nrzi':
+            ch = np.cumsum(bits) % 2
+            per = spb
+        else:
+            ch, per = bits, spb
+        L = int(len(ch) * per)
+        idx = np.minimum((np.arange(L) / per).astype(int), len(ch) - 1)
+        lev = 2.0 * np.asarray(ch, float)[idx] - 1.0
+        if gauss and per >= 1.5:
+            sg = max(np.sqrt(np.log(2)) / (2 * np.pi * bt) * per, 0.5)
+            k = int(6 * sg) | 1
+            g = np.exp(-0.5 * ((np.arange(k) - k // 2) / sg) ** 2)
+            lev = np.convolve(lev, g / g.sum(), mode='same')
+        off = rng.uniform(-5e3, 5e3)
+        for _r in range(reps):
+            i0 = int(t * rate)
+            if i0 + L >= n:
+                t = seconds
+                break
+            f = 0.5 * sp * lev + off + keyup_drift(rng, L, rate)
+            ph = 2 * np.pi * np.cumsum(f) / rate
+            e = np.ones(L)
+            r = max(2, int(rng.uniform(2e-6, 25e-6) * rate))
+            if 2 * r < L:
+                e[:r] = np.linspace(0, 1, r)
+                e[-r:] = np.linspace(1, 0, r)
+            x[i0:i0 + L] = e * np.exp(1j * ph)
+            t += L / rate + rng.uniform(2e-3, 30e-3)
+        t += rng.uniform(0.35, 1.8)
+    return rate, x, {'br': round(br), 'spacing_khz': round(sp / 1e3, 1), 'wide': wide, 'coding': coding,
+                     'packet_ms': round(plen * 1e3, 1), 'reps': reps, 'synth': 'ism_fsk4'}
+
+
+def gen_am_air(rng, seconds):
+    """Realistic VHF airband / broadcast AM voice with speech pauses, low modulation depth
+    stretches (0.15-0.85), and occasional unmodulated carrier tails."""
+    rate = 48000
+    n = int(seconds * rate)
+    chan = '8.33k' if rng.random() < 0.45 else '25k'
+    hi = 2500 if chan == '8.33k' else rng.uniform(2700, 3400)
+    a = compress(bandpass_audio(speech(n, rate, rng), rate, 300, hi), rng)
+    # Insert realistic 0.15-0.8 s word/phrase pauses inside active transmissions
+    gate = np.ones(n)
+    t = rng.uniform(0.2, 0.8)
+    while t < seconds - 0.2:
+        p = rng.uniform(0.15, 0.75)
+        gate[int(t * rate):min(n, int((t + p) * rate))] = rng.uniform(0.0, 0.08)
+        t += p + rng.uniform(0.3, 1.6)
+    w = np.hanning(int(0.015 * rate) | 1)
+    gate = np.convolve(gate, w / w.sum(), mode='same')
+    depth = float(rng.uniform(0.20, 0.85))
+    cont = rng.random() < 0.35
+    ivals = [[0.0, seconds]] if cont else keyed_intervals(rng, seconds, on=(0.8, 5.0), off=(0.3, 2.5))
+    env = ramp_env(n, rate, ivals, rng.uniform(0.002, 0.01))
+    x = env * (1.0 + depth * a * gate)
+    return rate, x.astype(np.complex128), {'channel': chan, 'depth': round(depth, 2), 'pauses': True, 'synth': 'am_air'}
+
+
+def gen_ssb_real(rng, seconds):
+    """Realistic HF SSB voice with natural pauses, varying syllable density, narrow/wide
+    filter edges (1.8-3.2 kHz), and slight slow frequency drift."""
+    rate = 48000
+    n = int(seconds * rate)
+    side = 'usb' if rng.random() < 0.5 else 'lsb'
+    lo = float(rng.uniform(180, 450))
+    hi = float(rng.uniform(2000, 3100))
+    a = compress(bandpass_audio(speech(n, rate, rng), rate, lo, hi), rng)
+    gate = np.ones(n)
+    t = rng.uniform(0.15, 0.7)
+    while t < seconds - 0.2:
+        p = rng.uniform(0.10, 0.65)
+        gate[int(t * rate):min(n, int((t + p) * rate))] = rng.uniform(0.0, 0.05)
+        t += p + rng.uniform(0.25, 1.4)
+    w = np.hanning(int(0.012 * rate) | 1)
+    gate = np.convolve(gate, w / w.sum(), mode='same')
+    z = hilbert(a * gate)
+    if side == 'lsb':
+        z = np.conj(z)
+    ivals = keyed_intervals(rng, seconds, on=(1.5, 10.0), off=(0.3, 2.5))
+    env = ramp_env(n, rate, ivals, 0.005)
+    drift = float(rng.uniform(-15.0, 15.0)) * np.arange(n) / rate
+    x = env * z * np.exp(1j * 2 * np.pi * np.cumsum(drift) / rate)
+    return rate, x, {'side': side, 'audio_hz': [round(lo), round(hi)], 'pauses': True, 'synth': 'ssb_real'}
+
+
+KINDS = {'wfm': gen_wfm, 'ism_ook': gen_ism_ook, 'ism_fsk': gen_ism_fsk, 'am': gen_am, 'am_air': gen_am_air,
+         'ssb': gen_ssb, 'ssb_real': gen_ssb_real, 'cw': gen_cw, 'carrier': gen_carrier, 'unk_fsk': gen_unk_fsk,
          'unk_psk': gen_unk_psk, 'unk_ofdm': gen_unk_ofdm, 'unk_pulse': gen_unk_pulse, 'unk_noise': gen_unk_noise,
          'p25cc': gen_p25cc, 'p25lsm': gen_p25lsm, 'nxdn48': gen_nxdn48, 'vor': gen_vor, 'dmr_ms': gen_dmr_ms,
          'ism_fsk2': gen_ism_fsk2, 'ism_ook2': gen_ism_ook2, 'ism_fsk3': gen_ism_fsk3, 'ism_ook3': gen_ism_ook3,
-         'sonde_dfm': gen_sonde_dfm, 'sonde_m10': gen_sonde_m10, 'wfm_loud': gen_wfm_loud}
+         'ism_fsk4': gen_ism_fsk4, 'ism_ook4': gen_ism_ook4,
+         'sonde_dfm': gen_sonde_dfm, 'sonde_m10': gen_sonde_m10, 'sonde_imet4': gen_sonde_imet4, 'sonde_imet54': gen_sonde_imet54,
+         'wfm_loud': gen_wfm_loud}
 
 
 def main():

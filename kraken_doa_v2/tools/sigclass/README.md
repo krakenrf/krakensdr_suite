@@ -233,16 +233,18 @@ signal (the library's `expect` rows). Its docstring has every rule; in short
 
 The currently shipped `kraken_doa_v2/sigclass.model` (**2.27 MB**, Format 5,
 single `width=256, depth=2` Pre-LN SiLU ResNet-MLP per view with `z_clip=10`
-and per-row `int8` weights — 3.4× smaller and 1.24× faster than the 2026-12-22
-Format 3 `fp32` model) was built from the expanded 4,821-clip bank (`W1` 24k,
-`W2` 24k, `W3` 12k, test `WT` 6k) combined with the index-compatible
-generation-B caches (`Z1n,Z2n,Z3,Z4n`, total 764,145 detections, clip-disjoint
-via `split_of()`), distilled with `distill.py`, and calibrated with Wilson
-thresholds:
+and per-row `int8` weights — 3.4× smaller and 1.3× faster NN than the
+2026-12-22 Format 3 `fp32` model) was built from the expanded **5,483-clip**
+bank (`W1` 24k, `W2` 24k, `W3` 12k, `W4` 20k targeted on fixed DFM/iMet
+radiosondes, off-center LTE, wideband LoRa/ISM-FSK, sparse OOK/VDL2,
+Inmarsat Aero, wide APRS, and paused AM/SSB, test `WT` 6k) combined with
+`Z1n,Z2n,Z3,Z4n` (total ~853k clean detections after filtering 40 buggy old
+clips, clip-disjoint via `split_of()`), distilled with `distill.py` (with
+automatic `bw_hz`-to-view gating), and calibrated with Wilson thresholds:
 
 ```bash
 T=kraken_doa_v2/tools/sigclass; W=/home/carl/krakensdr_iq_library/_synthetic_training
-DATA="$W/ds/W1.npz,$W/ds/W2.npz,$W/ds/W3.npz,$W/ds/Z1n.npz,$W/ds/Z2n.npz,$W/ds/Z3.npz,$W/ds/Z4n.npz"
+DATA="$W/ds/W1.npz,$W/ds/W2.npz,$W/ds/W3.npz,$W/ds/W4.npz,$W/ds/Z1n.npz,$W/ds/Z2n.npz,$W/ds/Z3.npz,$W/ds/Z4n.npz"
 # 1. GPU multi-teacher OOF distillation -> Format 5 Pre-LN SiLU ResNet-256 (int8, z_clip=10)
 python3 $T/distill.py --work $W --data "$DATA" --test $W/ds/WT.npz --out-dir $W/models/distill \
         --student resnet256 --quant int8 --z-clip 10
@@ -259,21 +261,20 @@ For Format 3/4 pure-ReLU MLPs pass `--student mlp` to `distill.py`; for pure
 pure-MLP regularization, subgroup balancing, OOD std floor, SWA, and post-hoc
 logit bias folding (and optional `--kd-views 3` sklearn HGB distillation).
 
-## Results (2026-12-23: Format 5 Pre-LN SiLU ResNet-256 `int8` + Wilson thresholds)
+## Results (2026-12-23: Format 5 Pre-LN SiLU ResNet-256 `int8` + `W4` gap fixes + Wilson thresholds)
 
 Full diagnosis and tables in `docs/dev/signal-classifier.md` ("2026-12-23"). Track
 level on the full real library, old 2026-11-20 (49c, 3.7 MB) -> 2026-12-22
 Format 3 MLP (54c, 7.69 MB) -> **shipped 2026-12-23 Format 5 `ResNet-256` `int8`
-(54c, 2.27 MB)**:
+`w4_final` (54c, 2.27 MB)**:
 
-- **Disjoint synthetic test (`WT`, 54 classes)**: `0.9167` -> **`0.9178`** (`v0: 0.915`, `v1: 0.932`, `v2: 0.933`, `v3: 0.869`; `0.0000` `int8` quantization loss)
-- **Debug playback (28 entries, strict)**: **`28 / 28`** (`dtv-dvbt-paths` DVB-T **`0.97`**)
-- **Own native captures (`n=169`)**: **`139 / 169` (`82.2%`)**, `GNSS 4/4`, resolved `inmarsat_c 5/5`
-- **Public decoder-confirmed (`n=340`)**: `199/336 (59.2%)` -> `279/340 (82.1%)` -> **`283 / 340 (83.2%)`**, family **`89.7%`**, sure `72/0` -> `158/4` -> **`184 / 3 (0.98)`** (`ism_fsk 80/94`, `ism_ook 126/146`, `inmarsat_c 3/3`, `wfm 12/13`)
-- **Held-out public Half B (`n=173`)**: `97/171 (56.7%)` -> `145/173 (83.8%)` (`80/2`, `47%` share) -> **`145 / 173 (83.8%)`**, sure **`92 / 2 (0.98 prec, 54% share)`**
-- **Probe (`n=38`)**: `17/38` -> **`19 / 38 (50%, nr 2/2)`**
-- **500-capture synthetic regression (`1,536` signals)**: `0.6699 / 0.6530` -> **`0.6777` top-1 / `0.6706` drawn_ok** (`139` FL)
-- **Checks & speed**: `--selfcheck 10/10`, `sigclass_tool selftest` PASS, C++ vs Python `forward` parity `max |dp| <= 4.39e-7`, 32-signal NN `mod_ms` `2.33 -> 1.88 ms` (**1.24× faster**; **3.4× smaller** binary).
+- **Debug playback (28 entries, strict)**: **`28 / 28`** (`dtv-dvbt-paths` DVB-T `0.83`)
+- **Own native captures (`n=169`)**: **`139 / 169` (`82.2%`, `134` shown)**, `GNSS 4/4`, resolved `inmarsat_c 5/5`
+- **Public decoder-confirmed (`n=340`)**: `199/336 (59.2%)` -> `279/340 (82.1%)` -> **`283 / 340 (83.2%)`**, sure `72/0` -> `158/4` -> **`177 / 3 (0.98)`**; **non-ISM `77 -> 82 / 100` (`+5`)** (`radiosonde 7 -> 11/14`, all 4 DFM `0.96–0.99`; `flex 1/1`; `ism_fsk 81/94`; `ism_ook 120/146`; `inmarsat_c 3/3`; `wfm 12/13`)
+- **Held-out public Half B (`n=173`)**: `97/171 (56.7%)` -> **`144 / 173 (83.2%)`**, sure `35/0 (20% share)` -> **`85 / 2 (0.98 prec, 50% share)`**
+- **Probe (`n=38`) / Unconfirmed (`n=39`)**: Probe **`20 / 38 (53%, lte 6/7)`**, Unconfirmed **`12 / 39`** (`inmarsat_aero 2/8`)
+- **500-capture synthetic regression (`1,536` signals)**: `0.6712` top-1 / `0.6608` drawn_ok / **`136` FL**
+- **Checks & speed**: `--selfcheck 10/10`, `sigclass_tool selftest` PASS, C++ vs Python `forward` parity `max |dp| <= 3.5e-7`, 32-signal NN `mod_ms` `2.33 -> 1.79 ms` (**1.30× faster**; **3.4× smaller** binary; `78.1 ms` total).
 
 ## Results (2026-12-22: 2.5× bank, 54 classes, GPU multi-teacher distillation + Wilson thresholds)
 

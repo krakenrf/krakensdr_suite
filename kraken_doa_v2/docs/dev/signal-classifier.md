@@ -5138,3 +5138,54 @@ held-out Half B sure yield (`80/2, 47% -> 92/2, 54%` at `0.98` precision),
 (`dvbt 0.93 -> 0.97`). Per-row `int8` quantization showed `0.0000` disjoint
 `WT` loss on both `ResNet-256` and `ResNet-384` while cutting model size 3.8×
 and speeding up C++ inference ~1.5×.
+
+### Targeted synthetic gap fixes & `Conv1D(Q)` A/B (`W4`, 2026-12-23)
+
+Auditing the remaining real-recording misses of `fmt5_res256_d2_int8_wilson`
+uncovered specific synthetic generator bugs and coverage gaps:
+
+- **`radiosonde` (`7/14 -> 11/14`)**: `gen_sonde_dfm` in `synth.py` ran at
+  `5000` half-bits/s instead of the real Graw DFM-06/09/17 rate of `2500`
+  half-bits/s (`1250` bit/s Manchester), causing all 4 real DFM captures to
+  misclassify as `pocsag`/`unk_fsk`. Fixed `gen_sonde_dfm` and added
+  `gen_sonde_imet4` (1200 Bd Bell 202 AFSK FM) and `gen_sonde_imet54`
+  (wide-deviation View-1 iMet-54 / Meisei MTS-01).
+- **`unk_pulse` / `ism_ook` / `ism_fsk`**: Replaced the 16 `unk_pulse`
+  `coded` clips (which generated bare OOK keyfob pulse trains overlapping
+  `rtl_433` remotes) with phase-coded Barker/PN radar pulses, filtered all
+  2,399 buggy old rows from `W1..Z4n`, and added `ism_ook4` (sparse
+  single/double-frame OOK) and `ism_fsk4` (wideband 120–480 kHz ISM FSK,
+  fixing `elster` 422 kHz and `m-bus` 270 kHz).
+- **`lte` (`3/7 -> 6/7` probe)**: Added `rc_lte_offcenter` with `--lte_off`
+  up to `±7.5 MHz` for 10/20 MHz carriers (so LTE is learned from CRS +
+  15 kHz cyclic prefix even when PSS/SSS falls outside the 2.4 MHz window)
+  plus extra 1.4 MHz (6-RB) clips.
+- **`lora`, `inmarsat_aero`, `aprs`, `vdl2`, `am_voice`, `ssb`**: Expanded
+  bank to **5,483 clips** (0 failures) with wideband sparse 250/500 kHz
+  LoRa, focused Classic Aero modes (`c8400`, `p10500`, `p600`, `p1200`),
+  wide-dev/Doppler APRS (enabled in View 1), sparse VDL2, and paused
+  `am_air` / `ssb_real`; generated `W4.npz` (20,000 targeted scenes, 91,068
+  detections).
+- **Physical bandwidth-to-view gate (`distill.py`)**: Automatically excludes
+  non-generic classes whose `classes.json` `bw_hz` is `<= 43.2 kHz` from
+  View 2 and `<= 216 kHz` from View 3, preventing narrowband fragments from
+  leaking into wideband views (lifted View 3 student val `0.8814 -> 0.9012`).
+- **`Conv1D(Q) + ResNet-256` A/B**: Verified Format 5 `Conv1D(Q, K=24, L=16,
+  pools=2) + ResNet-256 (int8)` C++/Python parity (`max_diff = 2.60e-7`,
+  `2.33 MB`). It reached `83/100` non-ISM confirmed (`lora 3/4`), but
+  dropped `ism_ook` to `109/146` (`272/340` overall) because `Q` is noisy on
+  non-synchronous OOK; pure-DSP `ResNet-256` stays the winner.
+
+**Updated shipped model (`w4_final_res256_d2_int8_wilson`, `2.27 MB`,
+Format 5, `1.79 ms` NN / `78.1 ms` total on 32-sig capture):**
+- **Public confirmed (`340`)**: **`283/340 (83.2%)`**, `sure 177/3 (0.98)`;
+  **non-ISM confirmed `77 -> 82 / 100` (`+5`)** (`radiosonde 11/14`, all 4
+  DFM `0.96–0.99`; `flex 1/1`; `ism_fsk 81/94`; `ism_ook 120/146`).
+- **Held-out Half B (`173`)**: `144/173 (83.2%)`, `sure 85/2 (0.98 prec,
+  50% share)`.
+- **Probe (`38`) / Unconfirmed (`39`) / Own Native (`169`)**: Probe **`20/38`
+  (`53%`, `lte 6/7`)**, Unconfirmed **`12/39`** (`inmarsat_aero 2/8`), Own
+  Native **`139/169`** (`134` shown correct vs `131`).
+- **Checks**: `--selfcheck 10/10`, `sigclass_tool selftest` PASS, 28-entry
+  playback **`28/28`** (`dvbt=0.83`), 500-cap synthetic regression `0.6712 /
+  0.6608` with **`136` FL** (down from `139`).

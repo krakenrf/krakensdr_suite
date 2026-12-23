@@ -1182,7 +1182,7 @@ def main():
     # (2026-11-22) the 12.5 kHz channel classes stay out of view 1 (96 kHz) even when it has
     # enough of them: the analyzer's second look in view 0 takes view 0's answer only for a
     # class view 1's model lacks - the rule was validated with them absent there
-    f.add_argument('--exclude-view-classes', default='1:dmr,p25p1,p25p2,nxdn,ysf,dstar,m17,mpt1327,nfm_voice,aprs',
+    f.add_argument('--exclude-view-classes', default='1:dmr,p25p1,p25p2,nxdn,ysf,dstar,m17,mpt1327,nfm_voice',
                    help="'V:a,b;V:c' - classes kept out of view V's model ('' = none)")
     f.add_argument('--min-cover-t', type=float, default=0.0, help='drop fragment detections covering less of their truth')
     f.add_argument('--precision', type=float, default=0.95)
