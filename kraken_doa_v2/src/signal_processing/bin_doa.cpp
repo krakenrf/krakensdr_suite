@@ -2,6 +2,7 @@
 // docs/dev/bearing-spectrum.md (design, estimator, limits, measurements).
 
 #include "signal_processing/bin_doa.hpp"
+#include "utils/sample_pool.hpp"
 
 #include "config.hpp"
 #include "globals.hpp"
@@ -353,6 +354,7 @@ private:
         Job j = std::move(delay_.front());
         delay_.pop_front();
         process(j);
+        for (auto& c : j.iq) sample_pool::put(std::move(c));
     }
 
     void process(Job& job) {

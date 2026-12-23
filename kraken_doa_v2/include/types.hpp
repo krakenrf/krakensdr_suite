@@ -57,22 +57,18 @@ struct ChannelInfo {
     }
 };
 
-// FFT Work Item Structure (stores complex<float>* to avoid wasteful conversions)
+// FFT Work Item: owns its samples - the packet's own block, moved here once
+// the decimation is done with it (sample_pool.hpp), not a copy
 struct FFTWorkItem {
-    uint32_t channel;
-    const std::complex<float>* data;
-    size_t num_samples;  // Number of complex samples
-    // persistent_data_buffer generation this item's data was written under;
-    // 0 = data not from the shared buffer (no validation possible)
-    uint32_t buffer_generation;
+    uint32_t channel = 0;
+    std::vector<std::complex<float>> data;
     std::chrono::steady_clock::time_point timestamp;
     double freq_hz = 0.0;   // the channel's frequency in the packet's header (0 = not given)
     uint64_t seq = 0;       // the packet's number (RawDataPacket::seq)
 
-    FFTWorkItem() : channel(0), data(nullptr), num_samples(0), buffer_generation(0) {}
-    FFTWorkItem(uint32_t ch, const std::complex<float>* ptr, size_t num, uint32_t gen = 0)
-        : channel(ch), data(ptr), num_samples(num), buffer_generation(gen),
-          timestamp(std::chrono::steady_clock::now()) {}
+    FFTWorkItem() = default;
+    FFTWorkItem(uint32_t ch, std::vector<std::complex<float>>&& x)
+        : channel(ch), data(std::move(x)), timestamp(std::chrono::steady_clock::now()) {}
 };
 
 // Compressed Decimated FFT Structure (uint8 for 4x bandwidth reduction)

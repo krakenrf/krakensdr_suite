@@ -164,24 +164,12 @@ std::atomic<bool> squelch_open{false};
 std::atomic<bool> manual_steering_enabled{false};      // When true, use manual angle instead of DoA
 std::atomic<float> manual_steering_angle{0.0f};        // Manual steering angle in degrees (0-360)
 
-// Persistent data buffer (stores complex<float> to avoid wasteful conversions)
-vector<complex<float>> persistent_data_buffer;
-size_t persistent_buffer_size = 0;
-mutex persistent_buffer_mutex;
-atomic<uint32_t> persistent_buffer_generation{1};
-
 // uWS globals
 uWS::Loop* loop = nullptr;
 struct us_timer_t* broadcast_timer = nullptr;
 struct us_timer_t* audio_timer = nullptr;
 struct us_timer_t* doa_timer = nullptr;
 uWS::SSLApp* global_ssl_app = nullptr;
-
-void initialize_persistent_buffer() {
-    lock_guard<mutex> lock(persistent_buffer_mutex);
-    // Allocate 16 MB worth of complex<float> samples (each is 8 bytes)
-    persistent_data_buffer.resize(16 * 1024 * 1024 / sizeof(std::complex<float>));
-}
 
 // SIGINT/SIGTERM/SIGHUP → clear `running`; worker loops poll it (the data receiver's
 // recv has a 500 ms timeout for exactly this) and main's joins then complete.
@@ -340,7 +328,6 @@ int main(int argc, char* argv[]) {
 
     // Decimator manager initialized in data_receiver_thread
 
-    initialize_persistent_buffer();
 
     // Load the settings file (created with all defaults on first run), then
     // start the debounced writer. The settings are replayed by the data

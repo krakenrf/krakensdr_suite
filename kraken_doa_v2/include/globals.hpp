@@ -205,15 +205,6 @@ extern std::atomic<bool> squelch_open;
 extern std::atomic<bool> manual_steering_enabled;         // When true, use manual angle instead of DoA
 extern std::atomic<float> manual_steering_angle;          // Manual steering angle in degrees (0-360)
 
-// Persistent data buffer (stores complex<float> to avoid wasteful conversions)
-extern std::vector<std::complex<float>> persistent_data_buffer;
-extern size_t persistent_buffer_size;
-extern std::mutex persistent_buffer_mutex;
-// Bumped each time the write position wraps to 0. FFT work items carry the
-// generation they were written under; a worker that observes a different
-// generation after reading discards the (possibly overwritten) frame.
-extern std::atomic<uint32_t> persistent_buffer_generation;
-
 // uWS globals
 extern uWS::Loop* loop;
 extern struct us_timer_t* broadcast_timer;

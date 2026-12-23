@@ -34,6 +34,7 @@
 #include "utils/system_stats.hpp"
 #include "utils/ring_buffer.hpp"
 #include "utils/raw_data_buffer.hpp"
+#include "utils/sample_pool.hpp"
 #include "utils/iq_converter.hpp"
 #include "channel_manager.hpp"
 #include "scanner_manager.hpp"
@@ -757,7 +758,7 @@ void DataReceiver::data_receiver_thread() {
                     // Pre-allocate exact sizes for channels marked for conversion
                     for (int ch = 0; ch < MAX_CHANNELS; ch++) {
                         if (channels_to_convert[ch]) {
-                            raw_packet.channel_iq_data[ch].resize(samples);
+                            raw_packet.channel_iq_data[ch] = sample_pool::get(samples);   // (all of it written below)
                         }
                     }
 
@@ -828,6 +829,11 @@ void DataReceiver::decimation_processor_thread() {
 
     while (running) {
         RawDataPacket raw_packet;
+        // its blocks go back to the pool whichever way this pass ends (those moved on are empty here)
+        struct Recycle {
+            RawDataPacket& p;
+            ~Recycle() { for (auto& c : p.channel_iq_data) sample_pool::put(std::move(c)); }
+        } recycle{raw_packet};
 
         // (the packets the buffer dropped before this one: handed back with it, under its lock - a
         // drop after the pop belongs after this packet)
@@ -1589,7 +1595,8 @@ void DataReceiver::decimation_processor_thread() {
                             int channel_idx = (wideband_enabled || fm_only) ? 0 : current_active;
                             if (channel_idx < static_cast<int>(result.decimated_data.channels.size()) &&
                                 !result.decimated_data.channels[channel_idx].samples.empty()) {
-                                fm_item.decimated_samples = result.decimated_data.channels[channel_idx].samples;
+                                // (its last reader: moved, not copied)
+                                fm_item.decimated_samples = std::move(result.decimated_data.channels[channel_idx].samples);
                             }
                         }
 
@@ -1602,6 +1609,9 @@ void DataReceiver::decimation_processor_thread() {
                     }
                 }
             }
+            // (a full-rate VFO's blocks; smaller ones the pool leaves to the allocator)
+            for (auto& result : results)
+                for (auto& c : result.decimated_data.channels) sample_pool::put(std::move(c.samples));
 
         } else {
             // nothing decimated: no stream position moves and nobody reads one - a loss now is
@@ -1613,6 +1623,15 @@ void DataReceiver::decimation_processor_thread() {
         // Wideband / independent mode: FFT for all channels (stitched, or one
         // spectrum per tuner). Coherent: only the active channel
         bool is_wideband = multi_tuner_mode();
+        // The FFT gets the packet's own block - only the bearing spectrum
+        // still reads it below: a copy then
+        const bool bin_doa_on = bin_doa::enabled();
+        auto fft_block = [bin_doa_on](vector<complex<float>>& x) {
+            if (!bin_doa_on) return std::move(x);
+            vector<complex<float>> c = sample_pool::get(x.size());
+            std::copy(x.begin(), x.end(), c.begin());
+            return c;
+        };
 
         if (is_wideband) {
             // Wideband mode: Process FFT for all channels
@@ -1622,39 +1641,13 @@ void DataReceiver::decimation_processor_thread() {
             for (int ch = 0; ch < channels_to_process; ch++) {
                 if (ch >= static_cast<int>(raw_packet.channel_iq_data.size())) continue;
 
-                const auto& float_data = raw_packet.channel_iq_data[ch];
-                if (float_data.empty()) continue;
-
-                size_t num_samples = float_data.size();
-
-                {
-                    lock_guard<mutex> pb_lock(persistent_buffer_mutex);
-
-                    if (persistent_buffer_size + num_samples > persistent_data_buffer.size() * 0.8) {
-                        persistent_buffer_size = 0;
-                        // New generation: queued items referencing the region
-                        // about to be overwritten will be discarded by workers
-                        persistent_buffer_generation.fetch_add(1, std::memory_order_release);
-                    }
-
-                    if (persistent_buffer_size + num_samples <= persistent_data_buffer.size()) {
-                        // OPTIMIZATION: Direct copy - no conversion! (was float→uint8→float, huge waste)
-                        std::complex<float>* dest = persistent_data_buffer.data() + persistent_buffer_size;
-                        std::memcpy(dest, float_data.data(), num_samples * sizeof(std::complex<float>));
-
-                        FFTWorkItem work_item(ch, dest, num_samples,
-                                              persistent_buffer_generation.load(std::memory_order_relaxed));
-                        work_item.freq_hz = raw_packet.freq_hz[ch];   // the spectrum's place (see process_channel_fft)
-                        work_item.seq = raw_packet.seq;
-
-                        if (fft_work_queue.size_approx() < 100) {
-                            fft_work_queue.enqueue(work_item);
-                            channels_enqueued++;
-                        }
-
-                        persistent_buffer_size += num_samples;
-                    }
-                }
+                auto& float_data = raw_packet.channel_iq_data[ch];
+                if (float_data.empty() || fft_work_queue.size_approx() >= 100) continue;
+                FFTWorkItem work_item(ch, fft_block(float_data));
+                work_item.freq_hz = raw_packet.freq_hz[ch];   // the spectrum's place (see process_channel_fft)
+                work_item.seq = raw_packet.seq;
+                fft_work_queue.enqueue(std::move(work_item));
+                channels_enqueued++;
             }
 
             // After enqueueing work for ALL channels, notify ALL FFT threads at once
@@ -1664,7 +1657,7 @@ void DataReceiver::decimation_processor_thread() {
             }
         } else if (fft_needs_active_channel) {
             // Normal mode: Process FFT only for active channel
-            const auto& float_data = raw_packet.channel_iq_data[current_active];
+            auto& float_data = raw_packet.channel_iq_data[current_active];
 
             // Check if data is still available (might have been moved)
             if (!float_data.empty()) {
@@ -1682,35 +1675,13 @@ void DataReceiver::decimation_processor_thread() {
                     }
                 }
 
-                {
-                    lock_guard<mutex> pb_lock(persistent_buffer_mutex);
-
-                    if (persistent_buffer_size + num_samples > persistent_data_buffer.size() * 0.8) {
-                        persistent_buffer_size = 0;
-                        // New generation: queued items referencing the region
-                        // about to be overwritten will be discarded by workers
-                        persistent_buffer_generation.fetch_add(1, std::memory_order_release);
-                    }
-
-                    if (persistent_buffer_size + num_samples <= persistent_data_buffer.size()) {
-                        // OPTIMIZATION: Direct copy - no conversion! (was float→uint8→float, huge waste)
-                        std::complex<float>* dest = persistent_data_buffer.data() + persistent_buffer_size;
-                        std::memcpy(dest, float_data.data(), num_samples * sizeof(std::complex<float>));
-
-                        FFTWorkItem work_item(current_active, dest, num_samples,
-                                              persistent_buffer_generation.load(std::memory_order_relaxed));
-                        work_item.freq_hz = raw_packet.freq_hz[current_active];   // (where its spectrum is: the search counts frames by it)
-                        work_item.seq = raw_packet.seq;
-
-                        // OPTIMIZATION: ConcurrentQueue is already lock-free, no mutex needed
-                        // Removing mutex reduces contention and improves performance by 10-20%
-                        if (fft_work_queue.size_approx() < 50) {
-                            fft_work_queue.enqueue(work_item);
-                            fft_work_available.notify_one();  // notify_one() is already thread-safe
-                        }
-
-                        persistent_buffer_size += num_samples;
-                    }
+                // OPTIMIZATION: ConcurrentQueue is already lock-free, no mutex needed
+                if (fft_work_queue.size_approx() < 50) {
+                    FFTWorkItem work_item(current_active, fft_block(float_data));
+                    work_item.freq_hz = raw_packet.freq_hz[current_active];   // (where its spectrum is: the search counts frames by it)
+                    work_item.seq = raw_packet.seq;
+                    fft_work_queue.enqueue(std::move(work_item));
+                    fft_work_available.notify_one();  // notify_one() is already thread-safe
                 }
             }
         }
@@ -1718,7 +1689,7 @@ void DataReceiver::decimation_processor_thread() {
         // 🎨 Bearing spectrum (bin_doa.hpp): the packet's antennas, which
         // nothing here reads any more, moved to its worker - with the reason
         // when this packet must not be used (parked like the DoA)
-        if (bin_doa::enabled()) {
+        if (bin_doa_on) {
             const char* park = nullptr;
             const int ne = packet_elements;
             if (wideband_enabled) park = "only in coherent mode";
@@ -1767,8 +1738,9 @@ void DataReceiver::fft_processor_thread() {
         auto age = steady_clock::now() - work_item.timestamp;
         if (age > milliseconds(500)) continue;
 
-        FFTProcessor::process_channel_fft(work_item.data, work_item.num_samples, work_item.channel,
-                                          work_item.buffer_generation, work_item.freq_hz, work_item.seq);
+        FFTProcessor::process_channel_fft(work_item.data.data(), work_item.data.size(), work_item.channel,
+                                          work_item.freq_hz, work_item.seq);
+        sample_pool::put(std::move(work_item.data));
         nfloor::maybe_save();   // noise_floors.json now and then
         global_stats.increment_operations(thread_idx);
         global_stats.print_stats_if_time(thread_idx);
@@ -1854,7 +1826,9 @@ void DataReceiver::fm_processor_thread() {
         demod.setInputSampleRate(work_item.output_rate_hz);
         demod.setDemodulatorMode(vfo_mode);
 
-        demod.process_decimated_samples(std::move(work_item.decimated_samples), audio_samples);
+        if (vfo_mode == DemodulatorMode::DIGITAL) demod.clock_samples(work_item.decimated_samples, audio_samples);
+        else demod.process_decimated_samples(std::move(work_item.decimated_samples), audio_samples);
+        sample_pool::put(std::move(work_item.decimated_samples));   // (a full-rate VFO's block)
         if (audio_samples.empty()) {
             global_stats.print_stats_if_time(thread_idx);
             continue;
@@ -1862,7 +1836,7 @@ void DataReceiver::fm_processor_thread() {
         ch->fed_ms.store(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count(),
                          std::memory_order_relaxed);
 
-        // Digital demod: the FM output only sets how many samples this block
+        // Digital demod: clock_samples() only says how many samples this block
         // is worth; the audio itself is the VFO's decoded digital voice
         // (silence when there is none). Squelch doesn't apply - the decoder
         // only produces audio for valid voice frames.

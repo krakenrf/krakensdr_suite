@@ -1,4 +1,5 @@
 #include "signal_processing/fm_demodulator.hpp"
+#include "signal_processing/fm_discriminator.hpp"
 #include "config.hpp"
 #include <iostream>
 #include <algorithm>
@@ -34,9 +35,12 @@ FMDemodulatorRobust::FMDemodulatorRobust() : audio_ring_buffer(AUDIO_RING_BUFFER
 }
 
 void FMDemodulatorRobust::setDemodulatorMode(DemodulatorMode mode) {
-    // DIGITAL: the audio is the digital decoder's; this path keeps running
-    // (as NBFM) because its output length is what clocks the audio stream
-    if (mode == DemodulatorMode::DIGITAL) mode = DemodulatorMode::NBFM;
+    // DIGITAL: the audio is the digital decoder's, clocked by clock_samples();
+    // kept as NBFM here. Leaving it, the demodulator starts afresh
+    const bool digital = mode == DemodulatorMode::DIGITAL;
+    if (clocked_ && !digital) need_filter_recreation = true;
+    clocked_ = digital;
+    if (digital) mode = DemodulatorMode::NBFM;
     if (mode != current_mode.load()) {
         current_mode = mode;
         need_filter_recreation = true;
@@ -150,7 +154,7 @@ void FMDemodulatorRobust::recreateFilters() {
     am_agc_gain = 1.0f;
 
     // Cleanup existing filters
-    if (rf_agc) agc_crcf_destroy(rf_agc);
+    if (rf_agc) { agc_crcf_destroy(rf_agc); rf_agc = nullptr; }
     if (deemphasis) iirfilt_rrrf_destroy(deemphasis);
     if (dc_blocker) iirfilt_rrrf_destroy(dc_blocker);
     if (audio_resampler) resamp_rrrf_destroy(audio_resampler);
@@ -163,8 +167,8 @@ void FMDemodulatorRobust::recreateFilters() {
     // was ~10 Hz at 12 kHz but ~190 Hz at a 240 kHz VFO, 0.8 Hz at 1 kHz)
     nbfm_dc_alpha = std::exp(-2.0f * static_cast<float>(M_PI) * 10.0f / std::max(current_input_rate, 1000.0f));
 
-    // Initialize RF AGC with mode-dependent settings
-    rf_agc = agc_crcf_create();
+    // RF AGC: AM only (an FM discriminator's angle doesn't depend on the level,
+    // SSB / CW have their own in ssb_demod.cpp)
     if (mode == DemodulatorMode::AM) {
         // AM: the loops' time constants are set in SECONDS and converted to
         // per-sample values for this rate. Fixed per-sample constants (AGC
@@ -175,16 +179,12 @@ void FMDemodulatorRobust::recreateFilters() {
         //  - envelope AGC: tau 0.5 s, level normalization only
         //  - DC blocker: 30 Hz corner
         const float fs = std::max(current_input_rate, 1000.0f);
+        rf_agc = agc_crcf_create();
         agc_crcf_set_bandwidth(rf_agc, std::min(0.1f, 1.0f / (0.05f * fs)));
         agc_crcf_set_gain(rf_agc, 1.0f);
         agc_crcf_set_scale(rf_agc, 0.7f);       // Slightly higher scale for AM
         am_agc_alpha = std::min(0.05f, 1.0f / (0.5f * fs));
         am_dc_alpha = std::exp(-2.0f * static_cast<float>(M_PI) * 30.0f / fs);
-    } else {
-        // FM: Slower AGC to avoid modulation artifacts
-        agc_crcf_set_bandwidth(rf_agc, 0.005f); // Slower AGC response
-        agc_crcf_set_gain(rf_agc, 1.0f);
-        agc_crcf_set_scale(rf_agc, 0.5f);       // Conservative scale to prevent overdriving
     }
 
     const char* mode_name;
@@ -330,6 +330,20 @@ void FMDemodulatorRobust::recreateFilters() {
     dc_blocker = iirfilt_rrrf_create(b_dc, 2, a_dc, 2);
 }
 
+void FMDemodulatorRobust::clock_samples(const std::vector<std::complex<float>>& decimated_samples,
+                                        std::vector<float>& audio_out) {
+    audio_out.clear();
+    const float rate = input_sample_rate.load();
+    if (!processing_enabled.load() || decimated_samples.empty() || !(rate > 0.0f)) return;
+    float sum_power = 0.0f;
+    for (const auto& s : decimated_samples) sum_power += s.real() * s.real() + s.imag() * s.imag();
+    signal_strength = sum_power / decimated_samples.size();
+    clock_frac_ += static_cast<double>(decimated_samples.size()) * AUDIO_SAMPLE_RATE / rate;
+    const size_t want = static_cast<size_t>(clock_frac_);
+    clock_frac_ -= static_cast<double>(want);
+    audio_out.assign(want, 0.0f);
+}
+
 // OPTIMIZATION: Move version - takes ownership of input data
 void FMDemodulatorRobust::process_decimated_samples(
     std::vector<std::complex<float>>&& decimated_samples, std::vector<float>& audio_out) {
@@ -421,45 +435,27 @@ void FMDemodulatorRobust::process_decimated_samples(
             gain = current_rate / (2.0f * M_PI * deviation_hz);
         }
 
-        // Process samples with optimized algorithm (complex multiply method)
-        for (const auto& sample : decimated_samples) {
-            // Apply RF AGC (still using liquid-dsp for RF stage)
-            liquid_float_complex liq_sample{sample.real(), sample.imag()};
-            liquid_float_complex agc_output;
-            agc_crcf_execute(rf_agc, liq_sample, &agc_output);
+        // Quadrature discriminator: the phase step is the angle of
+        // s[n] * conj(s[n-1]), already in (-pi, pi] (no unwrap), to float
+        // precision (fm_discriminator.hpp). A former linear arctangent fit was
+        // off by up to 7.9 deg on each phase step (7% of full deviation), i.e.
+        // 27 dB SINAD of audible distortion. No AGC in front: the angle doesn't
+        // depend on the level.
+        const size_t n = decimated_samples.size();
+        work_demod_audio_.resize(n);
+        fm::discriminate(decimated_samples.data(), n, prev_sample, work_demod_audio_.data());
+        prev_sample = decimated_samples[n - 1];
 
-            // Clamp AGC gain to prevent oscillation after calibration
-            // The liquid-dsp AGC can oscillate between 0 and 1000000 with high-power transients
-            float current_agc_gain = agc_crcf_get_gain(rf_agc);
-            constexpr float MIN_AGC_GAIN = 0.1f;
-            constexpr float MAX_AGC_GAIN = 100.0f;
-            if (current_agc_gain < MIN_AGC_GAIN || current_agc_gain > MAX_AGC_GAIN) {
-                agc_crcf_set_gain(rf_agc, std::clamp(current_agc_gain, MIN_AGC_GAIN, MAX_AGC_GAIN));
-            }
-
-            // Quadrature discriminator: the phase step is the angle of
-            // s[n] * conj(s[n-1]), already in (-pi, pi] (no unwrap), taken
-            // with an exact atan2f. The former linear arctangent fit was off
-            // by up to 4.07 deg per sample angle - up to 7.9 deg on each phase
-            // step (7% of full deviation), i.e. 27 dB SINAD of audible
-            // distortion. atan2f costs ~23 ns/sample on a Pi 4 (0.55% of one
-            // core at the 240 kS/s WBFM rate), so the approximation bought
-            // nothing worth that.
-            const std::complex<float> cur(agc_output.real(), agc_output.imag());
-            const std::complex<float> step = cur * std::conj(prev_sample);
-            const float phase_diff = std::atan2(step.imag(), step.real());
-            prev_sample = cur;
-
-            float fm_output = phase_diff * gain;
-
-            // For NBFM: Apply fast DC removal inline to prevent slow fade
-            // This uses a simple single-pole high-pass filter with fast response
-            if (mode == DemodulatorMode::NBFM) {
+        if (mode == DemodulatorMode::NBFM) {
+            // Fast DC removal inline to prevent slow fade: a single-pole
+            // high-pass filter with fast response
+            for (float& v : work_demod_audio_) {
+                const float fm_output = v * gain;
                 nbfm_dc_state = nbfm_dc_alpha * nbfm_dc_state + (1.0f - nbfm_dc_alpha) * fm_output;
-                fm_output = fm_output - nbfm_dc_state;
+                v = fm_output - nbfm_dc_state;
             }
-
-            work_demod_audio_.push_back(fm_output);
+        } else {
+            for (float& v : work_demod_audio_) v *= gain;
         }
     }
     

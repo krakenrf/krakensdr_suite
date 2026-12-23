@@ -9,6 +9,7 @@
 // ============================================
 
 #include "signal_processing/shared_decimator.hpp"
+#include "utils/sample_pool.hpp"
 #include <iostream>
 #include <algorithm>
 #include <cmath>
@@ -759,7 +760,8 @@ void SharedDecimator::ChannelPass::begin(SharedDecimator& d, const complex<float
     mix_front = w != 0.0 && !st->fold;
     step = complex<float>(static_cast<float>(std::cos(-w)), static_cast<float>(std::sin(-w)));
     if (st->stages.empty()) {
-        result.samples.resize(n);
+        sample_pool::put(std::move(result.samples));
+        result.samples = sample_pool::get(n);   // (chunk() writes all of it)
     } else {
         // The block in chunks of DECIM_CHUNK samples, each through the whole
         // cascade: each stage's outputs straight into the next one's
