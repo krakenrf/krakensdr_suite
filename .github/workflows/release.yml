@@ -83,6 +83,7 @@ jobs:
           path: dist/KrakenSDR-Windows-*.zip*
           compression-level: 0
           if-no-files-found: error
+          retention-days: 3       # the release keeps its own copy; these count as storage
 
   pi-image:
     name: Raspberry Pi 4 / 5 image
@@ -113,6 +114,7 @@ jobs:
           path: dist/KrakenSDR-Pi4-Pi5-*
           compression-level: 0
           if-no-files-found: error
+          retention-days: 3       # the release keeps its own copy; these count as storage
 
   publish:
     name: GitHub release
