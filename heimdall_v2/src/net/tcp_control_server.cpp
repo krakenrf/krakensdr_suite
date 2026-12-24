@@ -34,6 +34,7 @@ constexpr size_t MAX_CONTROL_TX_BACKLOG = 256 * 1024;
 // reach select()'s FD_SETSIZE limit (on Windows: 16 + the listener stay well
 // inside the 64 sockets a Winsock fd_set holds).
 constexpr size_t MAX_CONTROL_CLIENTS = 16;
+constexpr size_t MAX_RX_BUFFER = 65536;   // unprocessed bytes kept per client
 
 // Push as much of the queued output as the socket will take right now. Assumes
 // a non-blocking socket: a full send buffer is normal back-pressure (retry when
@@ -670,7 +671,17 @@ void TcpControlServer::handle_client_data(TcpClient* client) {
         if (client->rx_buffer[start] != '{') {
             // Garbage before any object: drop up to the next newline
             size_t nl = client->rx_buffer.find('\n', start);
-            if (nl == std::string::npos) break;  // wait for more data
+            if (nl == std::string::npos) {
+                // ...of a sane length: an endless one is hung up on, not
+                // dropped piece by piece - the "HTTP/" looked for below could
+                // sit on a cut (a request line as long as the buffer)
+                if (client->rx_buffer.size() - start > MAX_RX_BUFFER) {
+                    client->rx_buffer.clear();
+                    client->active = false;
+                    return;
+                }
+                break;  // wait for more data
+            }
             // ...but an HTTP request is a web page (fetch/form POST to this
             // port): its header lines would be dropped and a JSON body run as
             // a command - a cross-protocol attack around 8070's origin and
@@ -719,7 +730,7 @@ void TcpControlServer::handle_client_data(TcpClient* client) {
 
     client->rx_buffer.erase(0, start);
     // A sender that never completes an object must not grow the buffer forever
-    if (client->rx_buffer.size() > 65536) client->rx_buffer.clear();
+    if (client->rx_buffer.size() > MAX_RX_BUFFER) client->rx_buffer.clear();
 }
 
 std::string TcpControlServer::process_command(const std::string& json_str) {
