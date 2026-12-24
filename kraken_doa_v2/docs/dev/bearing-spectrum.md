@@ -174,8 +174,10 @@ kraken_doa.html "BEARING SPECTRUM":**
   `BIN_DOA_VIEW:0|1`: transport-level like `FFT_VIEW` (websocket_server.cpp,
   per connection, never reaches the control handler): this page takes type
   9; answered with the state. The page sends it on every connect (resent
-  every 3 s until the state comes - nothing passes before AUTH; after 5 tries
-  it says the receiver is older). An older page never sends it and never gets
+  every 3 s until the answer, `"view":true`, comes - nothing passes before
+  AUTH; 5 tries, then without any state it says the receiver is older). Until
+  2026-12-25 any state ended the asking: one broadcast in the 0.9 s before the
+  first try left the page without colours until a reload). An older page never sends it and never gets
   a type 9 frame or the state (it ignores the `BIN_DOA` sync_cmd); an older
   receiver echoes both commands as sync_cmd and sends nothing else - the page
   shows "This receiver can't colour by DoA"

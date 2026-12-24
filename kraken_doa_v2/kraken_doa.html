@@ -17939,7 +17939,7 @@ swpStatus();
 // colours what it covers.
 // ============================================================================
 const BIN_DOA_FRESH_MS = 400;
-let binDoaHelloOk = false, binDoaHelloTries = 0, binDoaHelloTimer = null;
+let binDoaHelloOk = false, binDoaTaken = false, binDoaHelloTries = 0, binDoaHelloTimer = null;
 // hue of a MUSIC azimuth: its bearing from north (360 - az) - N red, E green, S cyan, W violet
 const binDoaLut = (() => {
   const t = new Uint8Array(360 * 3);
@@ -18026,16 +18026,19 @@ function binDoaShowState() {
 }
 function binDoaOnState(s) {
   binDoaHelloOk = true;
+  if (s.view) binDoaTaken = true;
   binDoaState = s;
   if (!!s.on !== binDoaOn) binDoaApply(!!s.on); else binDoaShowState();
   if (s.state !== 'running') binDoaFrame = null;
 }
-// once per connection: this page takes type 9 (resent until the receiver
-// answers - it drops messages before AUTH; an older one never answers)
+// once per connection: this page takes type 9 (resent until the receiver's
+// answer, "view": it drops messages before AUTH, and a state it tells every
+// page is no answer - taken for one, the page never asked and nothing was
+// coloured. An older receiver's answer has no "view", or never comes)
 function binDoaHello(reset) {
-  if (reset) { binDoaHelloOk = false; binDoaHelloTries = 0; binDoaFrame = null; clearTimeout(binDoaHelloTimer); }
+  if (reset) { binDoaHelloOk = binDoaTaken = false; binDoaHelloTries = 0; binDoaFrame = null; clearTimeout(binDoaHelloTimer); }
   binDoaHelloTimer = setTimeout(() => {
-    if (binDoaHelloOk) return;
+    if (binDoaTaken) return;
     if (ws && ws.readyState === 1) { try { ws.send('BIN_DOA_VIEW:1'); } catch (e) {} }
     binDoaHelloTries++;
     binDoaShowState();

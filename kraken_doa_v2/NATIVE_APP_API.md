@@ -613,7 +613,9 @@ Delivered on the always-on control channel:
   mode, calibrating, settling after a retune, calibration stale, array not set
   up), `idle` = nothing to do (no connection takes type 9, no data), `fft` =
   its FFT size, `coverage` = % of the samples used (below 100 when its CPU
-  limit is reached). Sent on every change and in answer to `BIN_DOA_VIEW`.
+  limit is reached). Sent on every change and in answer to `BIN_DOA_VIEW`:
+  only the answer to `BIN_DOA_VIEW:1` has `"view":true` (this connection takes
+  type 9 now); without it, ask again.
 - `{"brg_hist":{on, mb, bytes, file, oldest, sandbox, err, now, interval_ms,
   since, trimmed, export, log, vfos:[{vfo, track, mhz, first, last, live}]}}` —
   the bearing history (when it changed, at least every 5 s; `now` = the

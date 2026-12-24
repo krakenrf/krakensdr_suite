@@ -841,9 +841,11 @@ std::string build_frame(const SpectrumDisplay& d, const SpectrumViewCut& cut, ui
     return out;
 }
 
-std::string state_json() {
+std::string state_json(bool view) {
     std::lock_guard<std::mutex> lk(g_state_mu);
-    return state_json_locked();
+    std::string s = state_json_locked();
+    if (view) s.insert(s.size() - 2, ",\"view\":true");
+    return s;
 }
 
 void shutdown() {

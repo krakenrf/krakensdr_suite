@@ -1932,7 +1932,7 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 ws->getUserData()->bin_doa = on;
                 if (on) g_bin_doa_sockets.insert(ws); else g_bin_doa_sockets.erase(ws);
                 bin_doa::set_viewers(static_cast<int>(g_bin_doa_sockets.size()));
-                ws->send(bin_doa::state_json(), uWS::TEXT);
+                ws->send(bin_doa::state_json(on), uWS::TEXT);
                 return;
             }
 

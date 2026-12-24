@@ -406,6 +406,29 @@ def saving(port):
     nothing_refused('load saving', r)
 
 
+def colours(port):
+    """the bearing spectrum: the page asks for its colours until the receiver's answer - a state the receiver
+    tells every page just before that is no answer (the page never asked, and stayed without colours)"""
+    r = start('colours', port, settings=dict(SETTINGS, bin_doa=True))
+    c = Chrome(r.run, 'colours')
+    c.open(r)
+    p, runs = c.p, "document.getElementById('bin-doa-status').textContent.startsWith('Running')"
+    c.wait(runs, 'the bearing spectrum to run')
+    # as a new connection: the receiver doesn't know the page yet, and says so to every page
+    p.ev("ws.send('BIN_DOA_VIEW:0'); 1")
+    c.wait("document.getElementById('bin-doa-status').textContent.includes('no page shows the spectrum')", 'the receiver to stop it')
+    p.ev("binDoaHello(true); binDoaOnState({on: true, state: 'idle', reason: 'no page shows the spectrum'}); 1")
+    check('the bearing spectrum starts although a state for every page came first', p.wait(runs, 20),
+          p.ev("document.getElementById('bin-doa-status').textContent"))
+    p.ev("{ window.asked = 0; const s = ws.send.bind(ws); ws.send = m => { if (String(m).startsWith('BIN_DOA_VIEW')) asked++; s(m); }; } 1")
+    time.sleep(4)
+    check('and once answered the page asks no more', p.ev('asked') == 0, p.ev('asked'))
+    e = c.new_errors()
+    check('bearing spectrum: no error', not e, e)
+    c.stop()
+    nothing_refused('colours', r)
+
+
 def decoder(port):
     """Debug Playback, by clicks: a decoder's test signal made, played, decoded, and each talker at its bearing"""
     r = start('decoder', port)
@@ -414,8 +437,12 @@ def decoder(port):
     c = Chrome(r.run, 'decoder')
     c.open(r)
     p, one = c.p, '.pb-it[data-id="aprs-three-stations"]'
-    if p.ev("document.querySelector('#pb-section').classList.contains('collapsed')"):
-        p.click('#pb-section .sb-header .sb-title')
+    # (the sidebar still fills after the start: a click can meet a header that has just moved on)
+    shut = "document.querySelector('#pb-section').classList.contains('collapsed')"
+    for _ in range(3):
+        if p.ev(shut):
+            p.click('#pb-section .sb-header .sb-title')
+            p.wait('!' + shut, 5)
     c.wait(SHOWN + "(%s)" % json.dumps(one), 'the list of test signals')
     p.click(one + ' .pb-row button')
     c.wait(SHOWN + "(%s) || !!(pbState.gen && pbState.gen.error)" % json.dumps(one + ' .pb-play'), 'the test signal to be made', 180)
@@ -433,7 +460,7 @@ def decoder(port):
 
 
 OUT, PORT, check = rig.suite()
-GROUPS = {'loads': (loads, 0), 'phone': (phone, 10), 'modes': (modes, 20), 'journeys': (journeys, 40), 'decoder': (decoder, 50), 'early': (early, 60), 'saving': (saving, 70)}
+GROUPS = {'loads': (loads, 0), 'phone': (phone, 10), 'modes': (modes, 20), 'journeys': (journeys, 40), 'decoder': (decoder, 50), 'early': (early, 60), 'saving': (saving, 70), 'colours': (colours, 80)}
 want = sys.argv[1:] or ['commands'] + list(GROUPS)
 if 'commands' in want:
     check.group('commands', commands)
