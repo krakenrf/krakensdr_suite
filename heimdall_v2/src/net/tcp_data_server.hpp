@@ -16,7 +16,12 @@ private:
     std::thread server_thread;
     std::atomic<bool> running{true};
     
+    std::vector<uint8_t> packet_buf;   // the TCP clients' packet, reused (broadcast_data)
+
     void accept_loop();
+    void accept_client();
+    void shm_handshake(TcpClient* client);   // a message from it (accept thread)
+    void shm_expire();                       // offers nobody answered
     
 public:
     TcpDataServer();
@@ -35,4 +40,9 @@ public:
 
     // Live connected-client count for the status dashboard.
     size_t client_count() { std::lock_guard<std::mutex> lk(clients_mutex); return clients.size(); }
+    // ... those of them that read the samples from shared memory
+    size_t shm_client_count() {
+        std::lock_guard<std::mutex> lk(clients_mutex);
+        return static_cast<size_t>(std::count_if(clients.begin(), clients.end(), [](const auto& c) { return c->active && c->shm_active; }));
+    }
 };

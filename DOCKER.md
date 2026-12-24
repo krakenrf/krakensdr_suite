@@ -340,6 +340,8 @@ services:
     rebuild the image to include them.
 - **`docker-compose.yml`**:
   - `network_mode: host`.
+  - `ipc: host`: both containers see the same `/dev/shm`, through which
+    kraken_doa reads heimdall's samples. Without it they use TCP.
   - `/dev/bus/usb` bind-mounted plus the cgroup rule `c 189:* rmw`, rather
     than a fixed device list. A dongle that re-enumerates gets a new
     `/dev/bus/usb/...` node: heimdall resets the USB devices at startup, and

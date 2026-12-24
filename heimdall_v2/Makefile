@@ -30,7 +30,7 @@ endif
 # Source files organized by module
 CORE_SOURCES = src/core/utils.cpp src/core/settings.cpp src/core/forward_comp.cpp src/core/status_dashboard.cpp \
                src/core/platform.cpp src/core/fs_compat.cpp src/core/version_info.cpp src/core/run_capture.cpp \
-               src/core/station_identity.cpp
+               src/core/station_identity.cpp src/core/iq_shm.cpp
 SDR_SOURCES = src/sdr/sdr_device.cpp src/sdr/sdr_init.cpp src/sdr/sdr_pipeline.cpp src/sdr/pipeline_control.cpp src/sdr/downconverter.cpp src/sdr/kerberos_gpio.cpp src/sdr/sweep.cpp
 DSP_SOURCES = src/dsp/fft_plan.cpp src/dsp/correlation.cpp src/dsp/compensation.cpp src/dsp/manual_calibration.cpp src/dsp/lag_shift.cpp src/dsp/per_bin_wls.cpp
 NET_SOURCES = src/net/tcp_common.cpp src/net/tcp_data_server.cpp src/net/tcp_control_server.cpp src/net/rtl_tcp_server.cpp
@@ -232,6 +232,10 @@ CFLAGS += -I$(RTLSDR_DIR)/include   # the fork's headers, never a system rtl-sdr
 # No OpenSSL / zlib: uSockets is built WITH_SSL=0 and uWebSockets with
 # UWS_NO_ZLIB (8070 is plain HTTP; Windows still names them - see WINDOWS)
 LDFLAGS = $(RTLSDR_LIB) $(LIBUSB_LIBS) -lpthread -lm
+# shm_open (src/core/iq_shm.cpp) is in librt before glibc 2.34
+ifeq ($(WINDOWS)$(MACOS),)
+    LDFLAGS += -lrt
+endif
 
 # Add Eigen include path
 ifeq ($(EIGEN_EXISTS),yes)

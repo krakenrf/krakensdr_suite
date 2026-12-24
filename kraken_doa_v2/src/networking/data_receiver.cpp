@@ -36,6 +36,7 @@
 #include "utils/raw_data_buffer.hpp"
 #include "utils/sample_pool.hpp"
 #include "utils/iq_converter.hpp"
+#include "utils/iq_shm.hpp"
 #include "channel_manager.hpp"
 #include "scanner_manager.hpp"
 #include "trunk_follow.hpp"
@@ -188,6 +189,9 @@ static void note_calibration_state(uint32_t phase_state, uint32_t noise_source) 
             ",\"noise_source\":" + (noise_source ? "true" : "false") + "}}");
 }
 
+static std::atomic<bool> via_shm{false};
+bool DataReceiver::samples_via_shm() { return via_shm.load(std::memory_order_relaxed); }
+
 void DataReceiver::data_receiver_thread() {
     // OPTIMIZATION: Register thread and get index for lock-free stats access
     size_t thread_idx = global_stats.register_thread("DataReceiver");
@@ -204,6 +208,16 @@ void DataReceiver::data_receiver_thread() {
     // no packet has carried to the decimation yet (the packets it skips here:
     // retuning ones) - the next packet queued carries them (RawDataPacket::upstream_lost)
     uint64_t upstream_pending = 0;
+    // heimdall on this machine: the samples come through shared memory, the
+    // connection carries the headers (utils/iq_shm.hpp). Asked for on every connect;
+    // nullptr = plain TCP packets (an older heimdall, another machine, playback)
+    std::unique_ptr<iqshm::Ring> iq_ring;
+    bool shm_asked = false;
+    bool slot_held = false;   // the packet being read: its slot is heimdall's again after it
+    auto release_slot = [&]() {
+        if (slot_held) iq_ring->release();
+        slot_held = false;
+    };
     // the connection's first packet is still to come: the count of sets heimdall told missing
     // before it is about a hole from before we connected (a heimdall before 2026-12-17 sent it) -
     // nothing we had, nothing to tell
@@ -251,6 +265,9 @@ void DataReceiver::data_receiver_thread() {
         // Debug playback (playback.hpp): the packets come from the test
         // transmission instead, heimdall's stream is disconnected meanwhile
         const bool pb = playback::active();
+        iq_ring.reset();   // the last connection's
+        via_shm.store(false, std::memory_order_relaxed);
+        slot_held = shm_asked = false;
         if (pb) {
             if (data_client.is_connected()) data_client.disconnect();
             raw_data_buffer.clear();
@@ -262,6 +279,12 @@ void DataReceiver::data_receiver_thread() {
         } else {
             raw_data_buffer.clear();
             cout << "Connected to Heimdall data port" << endl;
+            // (an older heimdall never reads this)
+            if (iqshm::enabled()) {
+                uint8_t ask[iqshm::CLIENT_MSG_BYTES];
+                iqshm::write_client_msg(ask, iqshm::MSG_REQUEST);
+                shm_asked = data_client.send_data(ask, sizeof ask);
+            }
             // sweep mode: the plan again (a restarted heimdall may hold another)
             if (settings_restored && sweep_mode_enabled.load() && loop)
                 loop->defer([] { ControlHandler::send_sweep_plan(); });
@@ -335,8 +358,44 @@ void DataReceiver::data_receiver_thread() {
             
             // Parse complete packets from TCP stream
             size_t offset = 0;
+            bool shm_broken = false;
             while (offset + 32 <= bytes_in_buffer) {  // Minimum header now 32 bytes (added retuning_in_progress)
+                release_slot();
                 uint32_t magic = EndianUtils::read_be32(buffer.data(), offset);
+
+                // Shared memory (utils/iq_shm.hpp): heimdall's offer, once, between two packets
+                if (shm_asked && magic == iqshm::MSG_OFFER) {
+                    if (offset + iqshm::OFFER_BYTES > bytes_in_buffer) break;
+                    iqshm::Offer offer;
+                    if (iqshm::read_offer(buffer.data() + offset, offer)) {
+                        string err;
+                        iq_ring = iqshm::Ring::open(offer, err);
+                        shm_asked = false;
+                        via_shm.store(iq_ring != nullptr, std::memory_order_relaxed);
+                        uint8_t answer[iqshm::CLIENT_MSG_BYTES];
+                        iqshm::write_client_msg(answer, iq_ring ? iqshm::MSG_ACCEPT : iqshm::MSG_DECLINE);
+                        data_client.send_data(answer, sizeof answer);
+                        if (iq_ring) cout << "heimdall's samples come through shared memory" << endl;
+                        else cout << "heimdall's shared memory can't be opened (" << err << ") - staying on TCP" << endl;
+                        offset += iqshm::OFFER_BYTES;
+                        continue;
+                    }
+                }
+                // ... and a packet whose samples are in the ring: PACKET_PREFIX, then the normal header
+                size_t hdr = offset;                // the header's place in `buffer`
+                const uint8_t* shm_iq = nullptr;    // the samples, when they are in the ring
+                if (iq_ring && magic == iqshm::MSG_PACKET) {
+                    if (offset + iqshm::PACKET_PREFIX + 32 > bytes_in_buffer) break;
+                    hdr = offset + iqshm::PACKET_PREFIX;
+                    magic = EndianUtils::read_be32(buffer.data(), hdr);
+                    shm_iq = iq_ring->read_slot(iqshm::get_be64(buffer.data() + offset + 8));
+                    const uint64_t iq_bytes = uint64_t{EndianUtils::read_be32(buffer.data(), hdr + 4)} *
+                                              EndianUtils::read_be32(buffer.data(), hdr + 8) * 2;
+                    if (!shm_iq || magic != TCP_MAGIC || iq_bytes > iq_ring->offer().slot_bytes) {
+                        shm_broken = true;   // never from a working heimdall: start again
+                        break;
+                    }
+                }
 
                 if (magic != TCP_MAGIC) {
                     offset++;
@@ -344,10 +403,10 @@ void DataReceiver::data_receiver_thread() {
                     continue;
                 }
 
-                uint32_t channels = EndianUtils::read_be32(buffer.data(), offset + 4);
-                uint32_t samples = EndianUtils::read_be32(buffer.data(), offset + 8);
-                uint32_t phase_comp_state = EndianUtils::read_be32(buffer.data(), offset + 12);
-                uint32_t noise_source = EndianUtils::read_be32(buffer.data(), offset + 16);
+                uint32_t channels = EndianUtils::read_be32(buffer.data(), hdr + 4);
+                uint32_t samples = EndianUtils::read_be32(buffer.data(), hdr + 8);
+                uint32_t phase_comp_state = EndianUtils::read_be32(buffer.data(), hdr + 12);
+                uint32_t noise_source = EndianUtils::read_be32(buffer.data(), hdr + 16);
 
                 // Only decoded here: nothing is acted on before the gate below.
                 // KerberosSDR support flags piggyback on the phase-state
@@ -372,9 +431,9 @@ void DataReceiver::data_receiver_thread() {
                 const bool new_conn = conn_first;
                 const uint32_t told_sets = conn_first ? 0u : phase_comp_state >> 16;
                 phase_comp_state &= 0xFFu;
-                uint32_t frequency_change_counter = EndianUtils::read_be32(buffer.data(), offset + 20);
-                uint32_t current_group_index = EndianUtils::read_be32(buffer.data(), offset + 24);
-                uint32_t retuning_in_progress = EndianUtils::read_be32(buffer.data(), offset + 28);
+                uint32_t frequency_change_counter = EndianUtils::read_be32(buffer.data(), hdr + 20);
+                uint32_t current_group_index = EndianUtils::read_be32(buffer.data(), hdr + 24);
+                uint32_t retuning_in_progress = EndianUtils::read_be32(buffer.data(), hdr + 28);
 
                 // Sanity-check header fields BEFORE acting on them: a corrupt
                 // or desynced stream must not drive huge allocations
@@ -392,7 +451,8 @@ void DataReceiver::data_receiver_thread() {
                 // Header: magic(4) + channels(4) + samples(4) + phase_state(4) + noise_source(4) +
                 //         freq_change_counter(4) + current_group_index(4) + retuning_in_progress(4) + per-channel(8*N)
                 const size_t header_size = 32 + static_cast<size_t>(channels) * 8;
-                const size_t packet_size = header_size + static_cast<size_t>(channels) * samples * 2;
+                const size_t iq_size = static_cast<size_t>(channels) * samples * 2;
+                const size_t packet_size = hdr - offset + header_size + (shm_iq ? 0 : iq_size);   // on the connection
 
                 // The whole packet first: a header whose packet never completes (the
                 // connection ends in it) changes nothing, and one that comes in over
@@ -402,6 +462,11 @@ void DataReceiver::data_receiver_thread() {
                 }
 
                 // --- the packet is accepted: from here on its header is acted on ---
+                const uint8_t* const iq = shm_iq ? shm_iq : buffer.data() + hdr + header_size;
+                if (shm_iq) {
+                    slot_held = true;
+                    global_stats.add_bytes_processed(thread_idx, iq_size);
+                }
                 server_kerberos_mode.store(kerberos_bit, std::memory_order_relaxed);
                 server_cal_stale.store(cal_stale_bit, std::memory_order_relaxed);
                 server_manual_cal.store(manual_cal_bit, std::memory_order_relaxed);
@@ -548,7 +613,7 @@ void DataReceiver::data_receiver_thread() {
                 // Parse channel metadata (now starts at offset 32 after retuning_in_progress field)
                 std::array<float, MAX_CHANNELS> ch_freq_hz{};
                 for (uint32_t ch = 0; ch < channels && ch < MAX_CHANNELS; ch++) {
-                    size_t ch_info_offset = offset + 32 + ch * 8;
+                    size_t ch_info_offset = hdr + 32 + ch * 8;
 
                     float frequency_hz = EndianUtils::read_le_float(buffer.data(), ch_info_offset);
                     float gain_db = EndianUtils::read_le_float(buffer.data(), ch_info_offset + 4);
@@ -586,7 +651,7 @@ void DataReceiver::data_receiver_thread() {
                     float rf[MAX_CHANNELS], rg[MAX_CHANNELS];
                     for (uint32_t ch = 0; ch < channels && ch < MAX_CHANNELS; ch++) {
                         rf[ch] = ch_freq_hz[ch];
-                        rg[ch] = EndianUtils::read_le_float(buffer.data(), offset + 32 + ch * 8 + 4);
+                        rg[ch] = EndianUtils::read_le_float(buffer.data(), hdr + 32 + ch * 8 + 4);
                     }
                     rec::PacketInfo pi;
                     pi.phase_state = phase_comp_state;
@@ -597,22 +662,22 @@ void DataReceiver::data_receiver_thread() {
                     pi.gain_db = rg;
                     pi.mode = hmode;
                     pi.conn = conn_no;
-                    rec::on_packet(buffer.data() + offset + header_size, channels, samples, pi);
+                    rec::on_packet(iq, channels, samples, pi);
                 }
 
                 // 🤖 the AI assistant's IQ capture (capture_iq): the wanted
                 // channels' bytes, copied for its worker (ai_capture.hpp)
                 // Educational mode's receiver statistics: a block a second while a page asks
-                edustats::on_packet(buffer.data() + offset + header_size, std::min<uint32_t>(channels, MAX_CHANNELS), samples,
+                edustats::on_packet(iq, std::min<uint32_t>(channels, MAX_CHANNELS), samples,
                                     noise_source != 0, is_retuning);
 
                 if (aicap::active()) {
                     float rf[MAX_CHANNELS], rg[MAX_CHANNELS];
                     for (uint32_t ch = 0; ch < channels && ch < MAX_CHANNELS; ch++) {
                         rf[ch] = ch_freq_hz[ch];
-                        rg[ch] = EndianUtils::read_le_float(buffer.data(), offset + 32 + ch * 8 + 4);
+                        rg[ch] = EndianUtils::read_le_float(buffer.data(), hdr + 32 + ch * 8 + 4);
                     }
-                    aicap::on_packet(buffer.data() + offset + header_size, std::min<uint32_t>(channels, MAX_CHANNELS), samples,
+                    aicap::on_packet(iq, std::min<uint32_t>(channels, MAX_CHANNELS), samples,
                                      noise_source != 0, is_retuning, rf, rg,
                                      // a new connection: a hole of unknown length before it (one, at least)
                                      new_conn ? std::max(1u, told_sets) : hmode != 3 ? told_sets : 0u);
@@ -625,7 +690,7 @@ void DataReceiver::data_receiver_thread() {
                 // sweep mode: every tuner of a held round, each into its own buffer -
                 // in front of the sweep branch below)
                 if (sigsvc::armed())
-                    sigsvc::on_packet(buffer.data() + offset + header_size, channels, samples, ch_freq_hz.data(),
+                    sigsvc::on_packet(iq, channels, samples, ch_freq_hz.data(),
                                       noise_source != 0, is_retuning, stream_gap, packet_seq, frequency_change_counter);
                 stream_gap = false;
 
@@ -662,12 +727,12 @@ void DataReceiver::data_receiver_thread() {
                     // the common gain as heimdall runs it: the pages learn a change
                     // (another page's, the assistant's) from the sweep message
                     // (with a gain table a header's gain is that hop's region's, not the common one)
-                    if (!sweep::regions_active() && sweep::note_gain(EndianUtils::read_le_float(buffer.data(), offset + 32 + 4), true) && loop)
+                    if (!sweep::regions_active() && sweep::note_gain(EndianUtils::read_le_float(buffer.data(), hdr + 32 + 4), true) && loop)
                         loop->defer([] { WebSocketServer::broadcast_json_message(sweep::state_json()); });
                     std::array<float, MAX_CHANNELS> ch_gain{};
                     for (uint32_t ch = 0; ch < channels && ch < MAX_CHANNELS; ch++)
-                        ch_gain[ch] = EndianUtils::read_le_float(buffer.data(), offset + 32 + ch * 8 + 4);
-                    sweep::on_packet(buffer.data() + offset + header_size, channels, samples, ch_freq_hz.data(), ch_gain.data(),
+                        ch_gain[ch] = EndianUtils::read_le_float(buffer.data(), hdr + 32 + ch * 8 + 4);
+                    sweep::on_packet(iq, channels, samples, ch_freq_hz.data(), ch_gain.data(),
                                      frequency_change_counter, current_group_index, is_retuning);
                     upstream_pending = 0;   // nothing is decimated in sweep mode
                     num_channels = channels;
@@ -775,7 +840,7 @@ void DataReceiver::data_receiver_thread() {
                     static bool dc_seeded[MAX_CHANNELS] = {};
                     for (int ch = 0; ch < MAX_CHANNELS; ch++) {
                         if (channels_to_convert[ch]) {
-                            const uint8_t* channel_iq_bytes = buffer.data() + offset + header_size + ch * samples * 2;
+                            const uint8_t* channel_iq_bytes = iq + ch * samples * 2;
 
                             IQConverter::convert_uint8_to_complex_float_tracked_dc(
                                 channel_iq_bytes,
@@ -800,6 +865,13 @@ void DataReceiver::data_receiver_thread() {
                 data_ready = true;
 
                 offset += packet_size;
+            }
+
+            release_slot();
+            if (shm_broken) {
+                cerr << "heimdall's shared memory is out of step, reconnecting..." << endl;
+                data_client.disconnect();
+                break;
             }
 
             if (offset > 0) {

@@ -475,7 +475,11 @@ void render() {
     {
         ostringstream o;
         o << label("NETWORK")
-          << dot(data_client.is_connected()) << col::DIM << " data:" << col::RST << net_ports::heimdall_data() << "  "
+          << dot(data_client.is_connected()) << col::DIM << " data:" << col::RST << net_ports::heimdall_data()
+          // how heimdall's samples get here
+          << (!data_client.is_connected() ? string()
+              : DataReceiver::samples_via_shm() ? string(" ") + col::GRN + "shared memory" + col::RST : string(" TCP"))
+          << "  "
           << dot(control_client.is_connected()) << col::DIM << " ctrl:" << col::RST << net_ports::heimdall_control() << "   "
           << col::DIM << "clients " << col::RST << col::BOLD << ws_client_count.load() << col::RST
           << col::DIM << " wss:" << net_ports::web() << " http:" << net_ports::doa_http() << col::RST;

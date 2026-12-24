@@ -118,6 +118,12 @@ directly.
 
 **Networking** (`src/networking/`):
 - `tcp_client.cpp`: Connects to Heimdall server (ports 8091, 8092)
+- `data_receiver.cpp` asks heimdall for shared memory on every connect
+  (`include/utils/iq_shm.hpp`): on the same machine the samples are then read
+  in place from the ring and only the headers come over 8091. A slot is
+  heimdall's again when the next packet is read, so nothing may keep a pointer
+  into a packet. Design: `heimdall_v2/docs/dev/architecture.md` *Shared memory to
+  kraken_doa*
 - `websocket_server.cpp`: Browser UI communication (port 8080, HTTPS).
   `idleTimeout = 30`: a client silent for 30 s is pinged and closed if it
   doesn't pong (browsers pong automatically), so a phone that drops off Wi-Fi
