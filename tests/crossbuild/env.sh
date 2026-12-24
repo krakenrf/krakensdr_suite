@@ -15,14 +15,17 @@ in_arch() {
 
 # copy_tree DEST: this checkout as it is (committed or not, without anything
 # git ignores) plus the fetched sources, so a test build never touches the
-# checkout's own objects
+# checkout's own objects. CROSSBUILD_REV=<commit>: that commit instead
 copy_tree() {
     local dest=$1
     rm -rf "$dest"; mkdir -p "$dest"
-    (cd "$ROOT" && git ls-files -co --exclude-standard -z | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done |
+    if [ -n "${CROSSBUILD_REV:-}" ]; then git -C "$ROOT" archive "$CROSSBUILD_REV" | tar x -C "$dest"
+    else (cd "$ROOT" && git ls-files -co --exclude-standard -z | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done |
         tar c --null -T - ) | tar x -C "$dest"
+    fi
     cp -a "$TC/src/librtlsdr" "$dest/librtlsdr"
     cp -a "$TC/src/uWebSockets" "$dest/heimdall_v2/uWebSockets"
     cp -a "$TC/src/uWebSockets" "$dest/kraken_doa_v2/uWebSockets"
     cp -a "$TC/src/liquid-dsp" "$dest/kraken_doa_v2/liquid-dsp"
+    rm -rf "$dest/librtlsdr/build" "$dest"/kraken_doa_v2/liquid-dsp/build-kraken*
 }

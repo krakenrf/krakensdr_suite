@@ -1,0 +1,4 @@
+#!/bin/bash
+# gcc, g++, cc, c++ as in MSYS2's UCRT64: the cross compiler + /ucrt64's libraries
+case ${0##*/} in *++) c=g++ ;; *) c=gcc ;; esac
+exec ccache /usr/bin/x86_64-w64-mingw32-$c -idirafter /ucrt64/include "$@" -L/ucrt64/lib

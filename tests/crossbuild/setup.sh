@@ -34,6 +34,7 @@ if [ ! -x "$TC/arch/usr/bin/pacman" ]; then
         --unshare-user --uid 0 --gid 0 tar x -C "$TC/arch" --strip-components=1 --no-same-owner --exclude='dev/*' 2>/dev/null || true
     rm -f "$TC/dl/bootstrap.tar.zst"
     [ -x "$TC/arch/usr/bin/pacman" ] || die "could not unpack the Arch archive"
+    chmod u+w "$TC/arch"   # (read-only in the archive; the builds add their mount points)
     in_arch bash -c 'sed -i -e "s/^DownloadUser/#DownloadUser/" -e "s/^CheckSpace/#CheckSpace/" \
         -e "/^\[options\]/a DisableSandbox\nDisableDownloadTimeout\nParallelDownloads = 6" /etc/pacman.conf
         pacman-key --init && pacman-key --populate archlinux' >/dev/null 2>&1
