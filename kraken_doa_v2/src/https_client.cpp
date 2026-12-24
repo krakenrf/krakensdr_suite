@@ -227,7 +227,7 @@ bool request(const Request& req, Response* resp, std::string* err, bool* cancell
             if (le == std::string::npos) { *err = "the answer was cut off"; return false; }
             const size_t len = strtoul(data.substr(q, le - q).c_str(), nullptr, 16);
             if (len == 0) break;
-            if (le + 2 + len > data.size()) { *err = "the answer was cut off"; return false; }
+            if (len > data.size() - le - 2) { *err = "the answer was cut off"; return false; }
             resp->body.append(data, le + 2, len);
             q = le + 2 + len + 2;
         }
