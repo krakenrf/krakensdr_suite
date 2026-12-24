@@ -1549,7 +1549,7 @@ private:
                 break;
             case W_TABLE_KEEP: {
                 const double s = strtod(std::string(p, std::min<size_t>(len, 32)).c_str(), nullptr);
-                if (is_finite_value(s)) report_.table_keep(r.id, static_cast<int64_t>(s * 1000));
+                if (is_finite_value(s)) report_.table_keep(r.id, static_cast<int64_t>(std::clamp(s, 0.0, 1e9) * 1000));
                 break;
             }
             case W_TABLE_DETAIL: {

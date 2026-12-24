@@ -213,7 +213,7 @@ void load() {
                              "calibration (manual is set by kraken_doa's Educational mode)" << std::endl;
         } else if (key == "periodic_recal_minutes") {
             try {
-                const int m = std::max(1, std::stoi(val));
+                const int m = std::clamp(std::stoi(val), 1, 1440);   // (the web UI's range)
                 periodic_recal_minutes.store(m, std::memory_order_release);
                 std::cout << "Settings: periodic_recal_minutes = " << m << std::endl;
             } catch (...) {

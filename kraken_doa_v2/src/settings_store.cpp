@@ -2,7 +2,9 @@
 #include "utils/parse_num.hpp"
 #include "utils/json_escape.hpp"
 #include "utils/fs_compat.hpp"
+#include "geo_address.hpp"
 
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <atomic>
@@ -351,12 +353,24 @@ void load() {
         }
     }
 
+    // Cut short or damaged (a card error, a hand edit): what can still be read
+    // is used, and the file is kept - the save below replaces it, and with it
+    // the keys and the station's position
+    geo::Json whole;
+    if (existed && (!geo::json_parse(json, &whole) || whole.type != geo::Json::OBJ)) {
+        const string bad = string(SETTINGS_FILE) + ".bad";
+        error_code ec;
+        filesystem::copy_file(SETTINGS_FILE, bad, filesystem::copy_options::overwrite_existing, ec);
+        cerr << "SettingsStore: " << SETTINGS_FILE << " is damaged (" << (ec ? "could not be copied" : "kept as " + bad)
+             << ") - settings that can't be read are back at their defaults" << endl;
+    }
+
     bool added_missing = false;
     {
         lock_guard<mutex> lk(g_mtx);
         for (const Setting& s : SCHEMA) {
             string token;
-            if (existed && json_find(json, s.key, token)) {
+            if (existed && json_find(json, s.key, token) && (s.type != VType::NUMBER || is_number(token))) {
                 g_store[s.key] = (s.type == VType::BOOL) ? bool_suffix(token) : token;
             } else {
                 g_store[s.key] = s.def;

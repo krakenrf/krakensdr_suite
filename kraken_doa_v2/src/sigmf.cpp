@@ -156,7 +156,7 @@ void pax_parse(const std::string& rec, std::string* path, uint64_t* size, bool* 
         const size_t sp = rec.find(' ', p);
         if (sp == std::string::npos) break;
         const size_t len = static_cast<size_t>(strtoull(rec.c_str() + p, nullptr, 10));
-        if (len == 0 || p + len > rec.size()) break;
+        if (len == 0 || len > rec.size() - p) break;
         const std::string kv = rec.substr(sp + 1, p + len - sp - 2);   // without the \n
         const size_t eq = kv.find('=');
         if (eq != std::string::npos) {
@@ -308,11 +308,15 @@ bool tar_index(const std::string& path, std::vector<TarMember>* out, std::string
         long_name.clear();
         pax_path.clear();
         pax_have_size = false;
+        // (a member never reaches past the file: a pax size near 2^64 would
+        // wrap the offset and read the same header for ever)
+        const bool past = size > fsize - off - 512;
         if (type == '0' || type == '\0' || type == '7') {
             while (name.rfind("./", 0) == 0) name.erase(0, 2);
-            if (off + 512 + size > fsize) { ok = false; *err = "the archive is cut short (" + name + ")"; break; }
+            if (past) { ok = false; *err = "the archive is cut short (" + name + ")"; break; }
             out->push_back({name, off + 512, size, static_cast<int64_t>(mtime)});
         }
+        if (past) break;
         off += 512 + size + tar_pad(size);
     }
     ::close(fd);
@@ -331,7 +335,7 @@ bool parse_datatype(const std::string& s, Datatype* dt, std::string* err) {
     if (k != 'u' && k != 'i' && k != 'f') return *err = "unknown datatype " + s, false;
     size_t p = 2;
     int bits = 0;
-    while (p < s.size() && isdigit(static_cast<unsigned char>(s[p]))) bits = bits * 10 + (s[p++] - '0');
+    while (p < s.size() && isdigit(static_cast<unsigned char>(s[p]))) bits = std::min(bits * 10 + (s[p++] - '0'), 9999);
     const std::string end = s.substr(p);
     bool big = false;
     if (bits == 8) {
@@ -371,6 +375,14 @@ std::string base_of(const std::string& p) {
 }
 
 double num(const Json* j, double def) { return j && j->type == Json::NUM ? j->n : def; }
+// a whole number of the file in [lo, hi] (any double is valid JSON: 1e300, and
+// 1e999 reads as infinity)
+int64_t whole(const Json* j, int64_t def, int64_t lo, int64_t hi) {
+    const double v = num(j, static_cast<double>(def));
+    if (!(v >= static_cast<double>(lo))) return lo;
+    return v >= static_cast<double>(hi) ? hi : static_cast<int64_t>(v);
+}
+constexpr int64_t MAX_COUNT = 1LL << 53;   // samples / bytes: what a double holds exactly
 std::string str(const Json* j) { return j && j->type == Json::STR ? j->s : ""; }
 
 // the files of a recording: a folder, or the members of an archive
@@ -492,9 +504,9 @@ bool load_stream(const Files& f, const std::string& meta_name, Stream* s, Json* 
     if (!parse_datatype(str(g->get("core:datatype")), &s->dt, err)) return *err = meta_name + ": " + *err, false;
     s->rate = num(g->get("core:sample_rate"), 0);
     if (!(s->rate > 0)) return *err = meta_name + ": no core:sample_rate", false;
-    s->nch = static_cast<int>(num(g->get("core:num_channels"), 1));
+    s->nch = static_cast<int>(whole(g->get("core:num_channels"), 1, 0, 65));
     if (s->nch < 1 || s->nch > 64) return *err = meta_name + ": bad core:num_channels", false;
-    s->index = static_cast<int>(num(g->get("spatial:channel_index"), -1));
+    s->index = static_cast<int>(whole(g->get("spatial:channel_index"), -1, -1, 1 << 20));
     s->iq_scale = num(g->get("krakensdr:iq_scale"), 0);
     s->has_vfo_gain = g->get("krakensdr:vfo_gain") != nullptr;
     s->vfo_gain = num(g->get("krakensdr:vfo_gain"), 0);
@@ -516,7 +528,7 @@ bool load_stream(const Files& f, const std::string& meta_name, Stream* s, Json* 
     s->data_path = f.tar.empty() ? f.folder + "/" + data : f.tar;
     s->data_offset = it->second.first;
     s->data_bytes = it->second.second;
-    uint64_t trailing = static_cast<uint64_t>(num(g->get("core:trailing_bytes"), 0));
+    uint64_t trailing = static_cast<uint64_t>(whole(g->get("core:trailing_bytes"), 0, 0, MAX_COUNT));
     if (trailing > s->data_bytes) trailing = s->data_bytes;
     s->data_bytes -= trailing;
     if (const Json* caps = meta->get("captures"); caps && caps->type == Json::ARR) {
@@ -524,22 +536,23 @@ bool load_stream(const Files& f, const std::string& meta_name, Stream* s, Json* 
         for (const auto& c : caps->a) {
             if (c.type != Json::OBJ) continue;
             Capture cap;
-            cap.sample_start = static_cast<uint64_t>(std::max(0.0, num(c.get("core:sample_start"), 0)));
-            cap.global_index = static_cast<uint64_t>(std::max(0.0, num(c.get("core:global_index"), static_cast<double>(cap.sample_start))));
+            cap.sample_start = static_cast<uint64_t>(whole(c.get("core:sample_start"), 0, 0, MAX_COUNT));
+            cap.global_index = static_cast<uint64_t>(whole(c.get("core:global_index"), static_cast<int64_t>(cap.sample_start), 0, MAX_COUNT));
             cap.freq_hz = num(c.get("core:frequency"), 0);
             if (const std::string dt = str(c.get("core:datetime")); !dt.empty()) parse_iso(dt, &cap.t_ms);
             cap.gain_db = num(c.get("krakensdr:gain_db"), -999);
-            cap.phase_state = static_cast<int>(num(c.get("krakensdr:phase_state"), -1));
+            const int64_t ps = whole(c.get("krakensdr:phase_state"), -1, -1, MAX_COUNT);
+            cap.phase_state = ps > INT32_MAX ? -1 : static_cast<int>(ps);
             const Json* cal = c.get("spatial:calibration");
             const Json* ns = c.get("krakensdr:noise_source");
             cap.calibration = (cal && cal->type == Json::OBJ) || (ns && ns->type == Json::BOOL && ns->b);
             cap.heading = num(c.get("spatial:aperture_azimuth"), -1);
-            hdr += static_cast<uint64_t>(num(c.get("core:header_bytes"), 0));
+            hdr += static_cast<uint64_t>(whole(c.get("core:header_bytes"), 0, 0, MAX_COUNT));
             s->captures.push_back(cap);
         }
         if (hdr) {
             // a header before the samples (only the first capture's is supported)
-            const uint64_t first = static_cast<uint64_t>(num(caps->a.empty() ? nullptr : caps->a[0].get("core:header_bytes"), 0));
+            const uint64_t first = static_cast<uint64_t>(whole(caps->a.empty() ? nullptr : caps->a[0].get("core:header_bytes"), 0, 0, MAX_COUNT));
             if (first != hdr) return *err = meta_name + ": header bytes inside the dataset are not supported", false;
             if (first > s->data_bytes) return *err = meta_name + ": header longer than the dataset", false;
             s->data_offset += first;

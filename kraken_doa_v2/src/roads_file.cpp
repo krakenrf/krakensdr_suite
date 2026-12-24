@@ -173,7 +173,10 @@ bool RoadFile::open(const std::string& path, std::string* why) {
         s[i].off = ld64(t + 8 + 24 * i);
         s[i].bytes = ld64(t + 8 + 24 * i + 8);
         s[i].count = ld64(t + 8 + 24 * i + 16);
-        if (s[i].bytes == 0) continue;
+        if (s[i].bytes == 0) {   // (never read: no offset from the file to add up either)
+            s[i].off = 0;
+            continue;
+        }
         if (s[i].off < SECTIONS_AT || s[i].off > size_ || s[i].bytes > size_ - s[i].off) return fail("damaged");
     }
     auto rec = [&](uint32_t i, uint64_t sz) { return s[i].count <= (UINT64_MAX / sz) && s[i].bytes == s[i].count * sz; };

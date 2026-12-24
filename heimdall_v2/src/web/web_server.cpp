@@ -109,8 +109,15 @@ static bool origin_allowed(uWS::HttpRequest* req) {
 
 template <typename Res>
 static void refuse_cross_origin(Res* res, uWS::HttpRequest* req) {
-    std::cerr << "Web: refused cross-origin / unknown-host request (set KRAKEN_ALLOWED_HOSTS to allow a name) (Origin: " << json_escape(std::string(req->getHeader("origin")))
-              << ", Host: " << json_escape(std::string(req->getHeader("host"))) << ")" << std::endl;
+    // at most one line per 10 s: a page of another site can ask in a loop
+    // (the web server's one thread only)
+    static std::chrono::steady_clock::time_point next_log{};
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= next_log) {
+        next_log = now + std::chrono::seconds(10);
+        std::cerr << "Web: refused cross-origin / unknown-host request (set KRAKEN_ALLOWED_HOSTS to allow a name) (Origin: " << json_escape(std::string(req->getHeader("origin")))
+                  << ", Host: " << json_escape(std::string(req->getHeader("host"))) << ")" << std::endl;
+    }
     res->writeStatus("403 Forbidden")->end("cross-origin request refused");
 }
 
