@@ -96,6 +96,7 @@ std::atomic<bool> g_running{false}, g_restored{false};
 std::atomic<bool> g_have_file{false};        // the store's file is open (its readers may look)
 std::atomic<int64_t> g_final{0};
 std::atomic<uint64_t> g_dropped{0};          // lines
+std::atomic<int64_t> g_deletions{0};
 
 // the playback sandbox, as the audio's (bearing_audio.cpp sandboxed()): from the moment a playback is seen until a
 // settings replay outside one is done
@@ -1420,7 +1421,10 @@ void set_ram(bool on) {
 }
 bool delete_all() {
     if (sandboxed()) return false;
-    push_job([] { if (g_writer) g_writer->delete_everything(); }, true);
+    push_job([] {
+        if (g_writer) g_writer->delete_everything();
+        g_deletions++;
+    }, true);
     return true;
 }
 void set_time_rule(bool by_time, int64_t cut_ms, bool tight) {
@@ -1576,6 +1580,11 @@ int64_t first_ms_from(int64_t floor_ms) {
     if (q) sqlite3_finalize(q);
     return v;
 }
+int64_t oldest_s() {
+    std::lock_guard<std::mutex> lk(s_mu);
+    return g_st.oldest_s;
+}
+int64_t deletions() { return g_deletions.load(); }
 int64_t oldest_ms() { return first_ms_from(0); }
 int64_t final_ms() { return g_final.load(); }
 

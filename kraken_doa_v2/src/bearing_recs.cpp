@@ -14,6 +14,7 @@
 #include "doa_logger.hpp"
 #include "geo_address.hpp"
 #include "playback.hpp"
+#include "timeline_spectrum.hpp"
 #include "utils/fs_compat.hpp"
 #include "utils/json_escape.hpp"
 #include "utils/parse_num.hpp"
@@ -153,7 +154,7 @@ std::thread sv_thr;
 // a recording being saved now (not an export's span)
 bool saving_rec(int64_t id) { return sv_running.load() && !sv_exp.load() && sv.id == id; }
 
-// what each recording holds, about (the list's "bb" / "ab": bytes of bearings and of audio) - figured on a thread of
+// what each recording holds, about (the list's "bb" / "ab" / "sb": bytes of bearings, of audio, of spectrum) - figured on a thread of
 // its own (size_main) with the stores' own read-only connections, never on the uWS loop: list_json asks for the
 // recordings whose figures are missing or stale and sends what it has meanwhile. A figure is for a key - the span's
 // held starts (the limits trim the oldest) and its end - and is stale when the key moved, when it was figured before
@@ -162,7 +163,8 @@ bool saving_rec(int64_t id) { return sv_running.load() && !sv_exp.load() && sv.i
 // with the list open ask again
 struct Size {
     int64_t kb = 0, ka = 0, kend = 0;   // the key: held start of the bearings, of the audio (ms), its end (-1 present)
-    int64_t bb = -1, ab = -1;           // bytes (-1: not known)
+    int64_t ks = 0;                     // ... held start of the spectrum (in 10 minutes - the memory's moves every 10 s - and the deletions of everything)
+    int64_t bb = -1, ab = -1, sb = -1;  // bytes (-1: not known)
     int64_t t_ms = 0;                   // when figured
 };
 constexpr int64_t SIZE_EVERY_MS = 60000;
@@ -892,8 +894,10 @@ struct Hand {
 // the implicit first recording's shown start and its file's name come from the first data at or after it
 constexpr int64_t REAL_FROM_MS = 1577836800000LL;   // 2020-01-01
 int64_t real_start_ms() {
-    const int64_t b = bhist::first_s_from(REAL_FROM_MS / 1000) * 1000, a = baud::first_ms_from(REAL_FROM_MS);
-    return a && b ? std::min(a, b) : std::max(a, b);
+    int64_t v = 0;
+    for (const int64_t t : {bhist::first_s_from(REAL_FROM_MS / 1000) * 1000, baud::first_ms_from(REAL_FROM_MS), tspec::first_ms_from(REAL_FROM_MS)})
+        if (t && (!v || t < v)) v = t;
+    return v;
 }
 
 // (round 4, V4) an audio file's name in the zip: unique by construction - its track and its first second - and true:
@@ -946,6 +950,29 @@ void ogg_open_wait(const baud::Fetch& f, Opened* r, const std::atomic<bool>* can
     }
 }
 
+// the Timeline's spectrum in the zip (docs/dev/timeline-spectrum.md, section 6): its files written one after the other
+struct SpecFile {   // one .ksp file of the zip (the manifest's "spectrum")
+    std::string name;
+    int64_t t0 = 0, t1 = 0, rows = 0, chunks = 0, bytes = 0;
+};
+// a name no entry has: its first second's - a later one when that is taken (two files begun in one second)
+std::string spec_name(int64_t t0_ms, const std::set<std::string>& names) {
+    std::string n = tspec::file_name(t0_ms);
+    for (int k = 1; k < 100000 && names.count(n); k++) n = tspec::file_name(t0_ms + k * 1000LL);
+    return n;
+}
+SpecFile spec_file(const tspec::File& f, std::set<std::string>* names) {
+    SpecFile s;
+    s.name = spec_name(f.t0, *names);
+    names->insert(s.name);
+    s.t0 = f.t0;
+    s.t1 = f.t1;
+    s.rows = f.rows;
+    s.chunks = f.chunks;
+    s.bytes = static_cast<int64_t>(f.data.size());
+    return s;
+}
+
 // a job: a recording saved (BRG_REC_SAVE) or (W17) a span exported (BRG_HIST_EXPORT ...:zip:) - its tracks only
 struct SaveJob {
     int64_t id = 0;              // the recording (0: an export)
@@ -988,9 +1015,10 @@ void save_main(SaveJob job) {
     // 1. the audio's files planned: each track, each OGG_PART_MS of the span that holds its audio (round 4, V7: found
     // through the audio store's index - never a walk of the calendar from a stray old row)
     const int64_t a0 = std::max<int64_t>(a_ms, [] {
-        const int64_t o1 = bhist::oldest_s(), o2 = baud::oldest_s();
-        const int64_t o = o1 && o2 ? std::min(o1, o2) : std::max(o1, o2);
-        return o * 1000;
+        int64_t o = 0;
+        for (const int64_t t : {bhist::oldest_s() * 1000, baud::oldest_s() * 1000, tspec::oldest_ms()})
+            if (t && (!o || t < o)) o = t;
+        return o;
     }());
     // (the implicit first recording: shown from its first real data - held_from in the manifest)
     const int64_t shown0 = a_ms > 0 || a0 >= REAL_FROM_MS ? a0 : std::max(a0, real_start_ms());
@@ -1030,9 +1058,16 @@ void save_main(SaveJob job) {
             parts.push_back(std::move(p));
         }
     }
+    // (the Timeline's spectrum of the span, about: the whole band's, an export of one VFO too)
+    int64_t spec_total = 0;
+    {
+        std::vector<int64_t> v;
+        if (!tspec::span_bytes({{a0, b_ms}}, &v, &sv_cancel)) return fail(sv_cancel.load() ? "" : "the spectrum could not be read", sv_cancel.load());
+        spec_total = v[0];
+    }
     // 2. the free space for the audio first (the bearings' export checks its own)
     {
-        const int64_t fr = free_bytes(dir), need = static_cast<int64_t>(audio_total) + FREE_RESERVE;
+        const int64_t fr = free_bytes(dir), need = static_cast<int64_t>(audio_total) + spec_total + FREE_RESERVE;
         if (fr < need) return fail("not enough disk space: free " + mb_text(need - fr) + " more", false);
     }
     // 3. the bearings: the DoA log of the span (the export's own job; every row - no replay's cap)
@@ -1065,8 +1100,8 @@ void save_main(SaveJob job) {
             rows = r.rows;
         } else if (r.code == 404 || r.code == 410) {
             // (no bearings in the span: an empty DoA log, so the file is the same shape)
-            // (W17: an export of a span with nothing in it - no rows, no audio: refused, nothing written)
-            if (exp && parts.empty()) return fail("nothing recorded in this span", false);
+            // (W17: an export of a span with nothing in it - no rows, no audio, no spectrum: refused, nothing written)
+            if (exp && parts.empty() && spec_total <= 0) return fail("nothing recorded in this span", false);
             bhx = dir + "/bhr-" + (exp ? "x" : "") + std::to_string(id) + "-" + std::to_string(now_ms()) + ".sqlite.tmp";
             DoaFileWriter w;
             std::string e;
@@ -1080,7 +1115,7 @@ void save_main(SaveJob job) {
     const int64_t bsz = static_cast<int64_t>(std::filesystem::file_size(bhx, ec));
     if (ec) return fail("the bearings' file is gone", false);
     {
-        const int64_t fr = free_bytes(dir), need = static_cast<int64_t>(audio_total) + bsz + FREE_RESERVE;
+        const int64_t fr = free_bytes(dir), need = static_cast<int64_t>(audio_total) + spec_total + bsz + FREE_RESERVE;
         if (fr < need) return fail("not enough disk space: free " + mb_text(need - fr) + " more", false);
     }
     // the decimators of the span, from the bearings (the DoA log's decimator / frequency)
@@ -1099,7 +1134,7 @@ void save_main(SaveJob job) {
     const char* f64 = std::getenv("KRAKEN_REC_ZIP64");
     z.force64 = f64 && *f64 == '1';
     if (!z.open(tmp, now_ms())) return fail("cannot write " + file, false);
-    const uint64_t work = static_cast<uint64_t>(bsz) + audio_total;
+    const uint64_t work = static_cast<uint64_t>(bsz) + audio_total + static_cast<uint64_t>(spec_total);
     uint64_t done = 0;
     int64_t last_poke = 0;
     auto progress = [&](uint64_t add) {
@@ -1175,6 +1210,20 @@ void save_main(SaveJob job) {
         kept.push_back(std::move(p));
     }
     parts.swap(kept);
+    // the spectrum: a file at a time (made in memory, at most FILE_BYTES)
+    std::vector<SpecFile> spec;
+    for (int64_t pos = a0; pos < b_ms;) {
+        tspec::File f;
+        std::string e;
+        const bool ok = tspec::next_file(&pos, b_ms, &f, &e, &sv_cancel);
+        if (sv_cancel.load()) return fail("", true);
+        if (!ok) return fail(e, false);
+        if (!f.rows) break;
+        const SpecFile sf = spec_file(f, &names);
+        if (!z.begin(sf.name, 0, f.data.size()) || !z.data(f.data.data(), f.data.size()) || !z.end()) return fail("writing " + file + " failed (disk full?)", false);
+        spec.push_back(sf);
+        progress(f.data.size());
+    }
     {
         std::ostringstream m;
         m << "{\"format\":\"kraken_doa recording\",\"version\":1,\"name\":\"" << json_escape(rec_name) << "\",\"id\":" << id;
@@ -1201,6 +1250,10 @@ void save_main(SaveJob job) {
             for (size_t k = 0; k < p.runs.size(); k++) m << (k ? "," : "") << "[" << p.runs[k].first << "," << p.runs[k].second << "]";
             m << "]}";
         }
+        m << "],\"spectrum\":[";
+        for (size_t i = 0; i < spec.size(); i++)
+            m << (i ? "," : "") << "\n{\"file\":\"" << json_escape(spec[i].name) << "\",\"t0\":" << spec[i].t0 << ",\"t1\":" << spec[i].t1 << ",\"rows\":" << spec[i].rows
+              << ",\"chunks\":" << spec[i].chunks << ",\"bytes\":" << spec[i].bytes << "}";
         m << "],\"runs_note\":\"each run: [the UTC ms of its first packet, its granule position at 48 kHz] - a run starts after a pause\"}\n";
         const std::string s = m.str();
         if (!z.begin("manifest.json", 8, s.size()) || !z.data(s.data(), s.size()) || !z.end()) return fail("writing " + file + " failed (disk full?)", false);
@@ -1227,7 +1280,7 @@ void save_main(SaveJob job) {
     }
     bhist::poke_status();
     bhist::mark_files_changed();   // (the pages' files list sent again: the zip is in it)
-    std::cout << (exp ? "Bearings export: wrote " : "Recordings: saved ") << file << " (" << rows << " rows, " << parts.size() << " audio file(s), " << mb_text(static_cast<int64_t>(z.off)) << ")" << std::endl;
+    std::cout << (exp ? "Bearings export: wrote " : "Recordings: saved ") << file << " (" << rows << " rows, " << parts.size() << " audio file(s), " << (spec.empty() ? std::string() : std::to_string(spec.size()) + " spectrum file(s), ") << mb_text(static_cast<int64_t>(z.off)) << ")" << std::endl;
     sv_running = false;
 }
 
@@ -1247,35 +1300,40 @@ void size_main(std::vector<SizeAsk> asks) {
         s_ms.push_back({q.a, q.b});
         s_sec.push_back({q.a / 1000, (q.b + 999) / 1000});
     }
-    std::vector<int64_t> bb, ab;
+    std::vector<int64_t> bb, ab, sb;
     const bool okb = bhist::span_bytes(s_sec, &bb);
     const bool oka = !sz_stop.load() && baud::span_bytes(s_ms, &ab, &sz_stop);
+    const bool oks = !sz_stop.load() && tspec::span_bytes(s_ms, &sb, &sz_stop);
     const int64_t took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
     {
         std::lock_guard<std::mutex> lk(mu);
         const int64_t now = now_ms();
         for (size_t i = 0; i < asks.size(); i++) {
             Size& z = sz[asks[i].id];
-            const bool same = z.kb == asks[i].key.kb && z.ka == asks[i].key.ka && z.kend == asks[i].key.kend;
-            if (!same) z.bb = z.ab = -1;   // (a figure of another key is not this one's)
+            const bool same = z.kb == asks[i].key.kb && z.ka == asks[i].key.ka && z.ks == asks[i].key.ks && z.kend == asks[i].key.kend;
+            if (!same) z.bb = z.ab = z.sb = -1;   // (a figure of another key is not this one's)
             z.kb = asks[i].key.kb;
             z.ka = asks[i].key.ka;
+            z.ks = asks[i].key.ks;
             z.kend = asks[i].key.kend;
             if (okb) z.bb = bb[i];
             if (oka) z.ab = ab[i];
+            if (oks) z.sb = sb[i];
             z.t_ms = now;   // (a store that could not be read: tried again when stale - not at once)
         }
         sz_took_ms = took;
         sz_end_ms = now;
         changed_locked();
     }
-    if (!okb || !oka) {
+    if (!okb || !oka || !oks) {
         static int64_t said = 0;
         const int64_t n = now_ms();
         if (!sz_stop.load() && n - said > 600000) {
             said = n;
-            std::cerr << "Recordings: what the recordings hold could not be read (" << (okb ? "" : "bearings") << (okb || oka ? "" : ", ")
-                      << (oka ? "" : "audio") << ") - tried again later" << std::endl;
+            std::string what;
+            for (const auto& [ok, name] : {std::pair<bool, const char*>{okb, "bearings"}, {oka, "audio"}, {oks, "spectrum"}})
+                if (!ok) what += (what.empty() ? "" : ", ") + std::string(name);
+            std::cerr << "Recordings: what the recordings hold could not be read (" << what << ") - tried again later" << std::endl;
         }
     }
     bhist::poke_status();
@@ -1283,17 +1341,18 @@ void size_main(std::vector<SizeAsk> asks) {
 }
 
 // (list_json, mu held) a recording's figures asked for when missing or stale; a job started when one is due
-void size_want_locked(std::vector<SizeAsk>& due, int64_t id, int64_t a, int64_t b, int64_t ob_ms, int64_t oa_ms, bool present, int64_t now) {
+void size_want_locked(std::vector<SizeAsk>& due, int64_t id, int64_t a, int64_t b, int64_t ob_ms, int64_t oa_ms, int64_t os_ms, bool present, int64_t now) {
     Size k;
     k.kb = std::max(a, ob_ms);
     k.ka = std::max(a, oa_ms);
+    k.ks = std::max(a, os_ms) / 600000 + tspec::deletions() * 1000000000LL;
     k.kend = present ? -1 : b;
     const auto it = sz.find(id);
-    bool stale = it == sz.end() || it->second.kb != k.kb || it->second.ka != k.ka || it->second.kend != k.kend || it->second.t_ms < sz_epoch;
+    bool stale = it == sz.end() || it->second.kb != k.kb || it->second.ka != k.ka || it->second.ks != k.ks || it->second.kend != k.kend || it->second.t_ms < sz_epoch;
     // (the present one: again after a minute - after 10 s while it held nothing yet, as just after New recording)
     if (!stale && present)
-        stale = now - it->second.t_ms >= std::max<int64_t>(it->second.bb > 0 || it->second.ab > 0 ? SIZE_EVERY_MS : SIZE_EVERY_MS / 6, 20 * sz_took_ms);
-    if (!stale && it->second.t_ms + std::max<int64_t>(SIZE_EVERY_MS, 20 * sz_took_ms) <= now && (it->second.bb < 0 || it->second.ab < 0))
+        stale = now - it->second.t_ms >= std::max<int64_t>(it->second.bb > 0 || it->second.ab > 0 || it->second.sb > 0 ? SIZE_EVERY_MS : SIZE_EVERY_MS / 6, 20 * sz_took_ms);
+    if (!stale && it->second.t_ms + std::max<int64_t>(SIZE_EVERY_MS, 20 * sz_took_ms) <= now && (it->second.bb < 0 || it->second.ab < 0 || it->second.sb < 0))
         stale = true;   // (a store that could not be read: again after a while)
     if (stale) due.push_back({id, k, a, present ? now : b});
 }
@@ -1428,11 +1487,11 @@ int64_t shown_held_locked(int64_t held) {
     return real_ms ? std::max(held, real_ms) : held;
 }
 // (list_json's rule, mu held) a recording is listed while it is the present one or something of it is held
-bool listed(size_t k, int64_t ob, int64_t oa) {
+bool listed(size_t k, int64_t ob, int64_t oa, int64_t os) {
     if (recs[k].del) return false;
     if (k + 1 == recs.size()) return true;
     const int64_t b = span_of(k).second;
-    return (ob > 0 && ob * 1000 < b) || (oa > 0 && oa * 1000 < b);
+    return (ob > 0 && ob * 1000 < b) || (oa > 0 && oa * 1000 < b) || (os > 0 && os * 1000 < b);
 }
 // (W7, mu held) the recordings marked to be deleted
 int waiting_locked() {
@@ -1443,15 +1502,15 @@ int waiting_locked() {
 }  // namespace
 
 std::string status_member() {
-    const int64_t ob = bhist::oldest_s(), oa = baud::oldest_s();
+    const int64_t ob = bhist::oldest_s(), oa = baud::oldest_s(), os = tspec::oldest_s();
     std::lock_guard<std::mutex> lk(mu);
     if (!ensure_locked() || recs.empty()) return "";
     const Rec& c = recs.back();
     int n = 0;   // (the recordings the list holds - "Recordings (n)")
-    for (size_t k = 0; k < recs.size(); k++) n += listed(k, ob, oa);
+    for (size_t k = 0; k < recs.size(); k++) n += listed(k, ob, oa, os);
     std::ostringstream o;
     // (start: the list's - the first recording begins with the oldest data held)
-    const int64_t held = std::min(ob > 0 ? ob * 1000 : INT64_MAX, oa > 0 ? oa * 1000 : INT64_MAX);
+    const int64_t held = std::min({ob > 0 ? ob * 1000 : INT64_MAX, oa > 0 ? oa * 1000 : INT64_MAX, os > 0 ? os * 1000 : INT64_MAX});
     const int64_t start = c.t0 > 0 ? c.t0 : held != INT64_MAX ? shown_held_locked(held) : 0;
     o << ",\"rec\":{\"v\":1,\"ver\":" << ver << ",\"n\":" << n << ",\"cur\":{\"id\":" << c.id << ",\"name\":\"" << json_escape(c.name) << "\",\"t0\":" << c.t0
       << ",\"start\":" << start << "}";
@@ -1468,7 +1527,7 @@ std::string status_member() {
 }
 
 std::string list_json(const std::string& ack_cmd, const std::string& ack_err, bool ack) {
-    const int64_t ob = bhist::oldest_s(), oa = baud::oldest_s(), now = now_ms();
+    const int64_t ob = bhist::oldest_s(), oa = baud::oldest_s(), os = tspec::oldest_s(), now = now_ms();
     std::unique_lock<std::mutex> lk(mu);
     std::ostringstream o;
     o << "{\"brg_rec\":{\"v\":1";
@@ -1483,16 +1542,16 @@ std::string list_json(const std::string& ack_cmd, const std::string& ack_err, bo
     std::vector<SizeAsk> due;
     for (size_t k = recs.size(); k-- > 0;) {
         const Rec& r = recs[k];
-        // what is held: the bearings from ob, the audio from oa - a recording that ended before both: gone (not listed)
-        if (!listed(k, ob, oa)) continue;
+        // what is held: the bearings from ob, the audio from oa, the spectrum from os - a recording that ended before all: gone (not listed)
+        if (!listed(k, ob, oa, os)) continue;
         const auto [a, b] = span_of(k);
         const bool present = k + 1 == recs.size();
-        const bool hb = ob > 0 && ob * 1000 < b, ha = oa > 0 && oa * 1000 < b;
+        const bool hb = ob > 0 && ob * 1000 < b, ha = oa > 0 && oa * 1000 < b, hs = os > 0 && os * 1000 < b;
         if (shown >= LIST_MAX) {
             more++;
             continue;
         }
-        const int64_t held = std::min(hb ? ob * 1000 : INT64_MAX, ha ? oa * 1000 : INT64_MAX);
+        const int64_t held = std::min({hb ? ob * 1000 : INT64_MAX, ha ? oa * 1000 : INT64_MAX, hs ? os * 1000 : INT64_MAX});
         const int64_t start = a > 0 ? a : (held != INT64_MAX ? shown_held_locked(held) : a);
         o << (shown ? "," : "") << "{\"id\":" << r.id << ",\"name\":\"" << json_escape(r.name) << "\",\"t0\":" << a << ",\"start\":" << start;
         if (present) o << ",\"t1\":null,\"present\":true";
@@ -1524,11 +1583,12 @@ std::string list_json(const std::string& ack_cmd, const std::string& ack_err, bo
         if (saving_rec(r.id)) o << ",\"saving\":true";
         // what it holds, about (bytes; absent: not known yet)
         if (pend.id != r.id) {
-            size_want_locked(due, r.id, a, b, ob * 1000, oa * 1000, present, now);
+            size_want_locked(due, r.id, a, b, ob * 1000, oa * 1000, os * 1000, present, now);
             const auto it = sz.find(r.id);
             if (it != sz.end()) {
                 if (it->second.bb >= 0) o << ",\"bb\":" << (hb || present ? it->second.bb : 0);
                 if (it->second.ab >= 0) o << ",\"ab\":" << (ha || present ? it->second.ab : 0);
+                if (it->second.sb >= 0) o << ",\"sb\":" << (hs || present ? it->second.sb : 0);
             }
         }
         o << "}";
@@ -2284,9 +2344,17 @@ void ap_set(const std::function<void(ApState&)>& f) {
     bhist::poke_status();
 }
 
+// the last spectrum file this session wrote into the zip: written again, longer, by the next commit while its first
+// line is still held and it is not full - else it stays, and what was recorded since goes into a further one (the
+// memory alone holds 30 minutes: a file written from it must not shrink with it)
+struct ApSpec {
+    std::string name;
+    int64_t t0 = 0, t1 = 0;
+};
+
 // ---- a zip's commit: the new zip beside it, then put in place. *added: the audio entries it holds of this session
 // (the next commit writes them again, longer); false + *why: nothing changed (the file is the old one)
-bool zip_commit(const std::string& name, int64_t since, int64_t until, std::set<std::string>* added, int64_t deadline, int64_t* rows_out,
+bool zip_commit(const std::string& name, int64_t since, int64_t until, std::set<std::string>* added, ApSpec* aspec, int64_t deadline, int64_t* rows_out,
                 std::string* why) {
     const std::string dir = doa_recordings_dir(), path = dir + "/" + name, tmp = path + ".app.tmp", snap = path + ".app-snap.tmp",
                       work = ap_work(name);
@@ -2366,23 +2434,44 @@ bool zip_commit(const std::string& name, int64_t since, int64_t until, std::set<
             parts.push_back(std::move(p));
         }
     }
+    // (the spectrum: from this session's last file on, or from its end - its first new file made now, to know which)
+    std::string again;   // (the entry written again)
+    int64_t spos = since, spec_total = 0;
+    tspec::File sfirst;
+    {
+        std::string e;
+        if (!aspec->name.empty()) {
+            if (aspec->t1 - aspec->t0 < tspec::FILE_MS * 9 / 10) {
+                spos = aspec->t0;
+                if (!tspec::next_file(&spos, until, &sfirst, &e, &ap_cancel)) return fail(e);
+                if (sfirst.rows && sfirst.t0 <= aspec->t0 && sfirst.t1 >= aspec->t1) again = aspec->name;
+            }
+            if (again.empty()) spos = aspec->t1, sfirst = tspec::File{};
+        }
+        if (again.empty() && !tspec::next_file(&spos, until, &sfirst, &e, &ap_cancel)) return fail(e);
+        std::vector<int64_t> v;
+        if (!tspec::span_bytes({{spos, std::max(until, spos + 1)}}, &v, &ap_cancel)) return fail("the spectrum could not be read");
+        spec_total = static_cast<int64_t>(sfirst.data.size()) + v[0];
+    }
     std::error_code ec;
     const int64_t ssz = static_cast<int64_t>(std::filesystem::file_size(snap, ec));
     if (ec) return fail("the bearings' copy is gone");
     {
-        const int64_t fr = free_bytes(dir), need = static_cast<int64_t>(in.len + audio_total) + ssz + FREE_RESERVE;
+        const int64_t fr = free_bytes(dir), need = static_cast<int64_t>(in.len + audio_total) + spec_total + ssz + FREE_RESERVE;
         if (fr < need) return fail("not enough disk space: free " + mb_text(need - fr) + " more");
     }
     // 4. the new zip: the old entries but the bearings, the manifest and this session's audio as they are
     std::set<std::string> names;
     for (const auto& p : parts) names.insert(p.name);
+    std::set<std::string> held = names;   // (every entry's name: the spectrum files' names are new ones)
     if (!z.open(tmp, now_ms())) return fail("cannot write next to " + name);
     for (const auto& e : in.es) {
         if (late()) return fail("stopped");
-        if (e.name == "bearings.sqlite" || e.name == "manifest.json" || added->count(e.name) || names.count(e.name)) continue;
+        if (e.name == "bearings.sqlite" || e.name == "manifest.json" || added->count(e.name) || names.count(e.name) || (!again.empty() && e.name == again)) continue;
         const int64_t a = in.data_at(e);
         if (a < 0) return fail(name + ": " + e.name + " is damaged");
         if (!z.copy(e.name, e.method, e.crc, e.cs, e.us, in.f, a)) return fail("writing failed (disk full?)");
+        held.insert(e.name);
     }
     {
         FILE* sf = std::fopen(snap.c_str(), "rb");
@@ -2432,6 +2521,16 @@ bool zip_commit(const std::string& name, int64_t since, int64_t until, std::set<
         kept.push_back(std::move(p));
     }
     parts.swap(kept);
+    std::vector<SpecFile> spec;
+    for (tspec::File f = std::move(sfirst); f.rows;) {
+        if (late()) return fail("stopped");
+        const SpecFile sf = spec_file(f, &held);
+        if (!z.begin(sf.name, 0, f.data.size()) || !z.data(f.data.data(), f.data.size()) || !z.end()) return fail("writing failed (disk full?)");
+        spec.push_back(sf);
+        std::string e;
+        f = tspec::File{};
+        if (spos < until && !tspec::next_file(&spos, until, &f, &e, &ap_cancel)) return fail(e);
+    }
     // 5. the manifest: as it was, its audio list without this session's earlier entries and with the new ones, the
     // bearings' rows, and "appended": [{t0, t1, rows}] (this session's member written again)
     {
@@ -2461,6 +2560,19 @@ bool zip_commit(const std::string& name, int64_t since, int64_t until, std::set<
             au.a.push_back(o);
         }
         jset(man, "audio", au);
+        // (a zip of an older receiver has no "spectrum": it gets one)
+        geo::Json sp = jarr();
+        if (geo::Json* old = jget(man, "spectrum"); old && old->type == geo::Json::ARR)
+            for (auto& x : old->a)
+                if (!(x.type == geo::Json::OBJ && !again.empty() && x.str("file") == again)) sp.a.push_back(x);
+        for (const auto& f : spec) {
+            geo::Json o = jobj();
+            jset(o, "file", jstr(f.name));
+            for (const auto& [k, v] : {std::pair<const char*, int64_t>{"t0", f.t0}, {"t1", f.t1}, {"rows", f.rows}, {"chunks", f.chunks}, {"bytes", f.bytes}})
+                jset(o, k, jnum(static_cast<double>(v)));
+            sp.a.push_back(o);
+        }
+        jset(man, "spectrum", sp);
         if (geo::Json* b = jget(man, "bearings"); b && b->type == geo::Json::OBJ) jset(*b, "rows", jnum(static_cast<double>(rows)));
         geo::Json ap2 = jarr();
         if (geo::Json* old = jget(man, "appended"); old && old->type == geo::Json::ARR)
@@ -2483,6 +2595,7 @@ bool zip_commit(const std::string& name, int64_t since, int64_t until, std::set<
     fs_fsync_dir(dir);
     added->clear();
     for (const auto& p : parts) added->insert(p.name);
+    if (!spec.empty()) *aspec = {spec.back().name, spec.back().t0, spec.back().t1};
     *rows_out = rows;
     return true;
 }
@@ -2493,13 +2606,14 @@ void ap_main(uint64_t id, std::string name, std::string kind, int64_t since, uin
     setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 10);
 #endif
     std::set<std::string> added;
+    ApSpec aspec;
     int64_t next = now_ms() + AP_COMMIT_MS, every = AP_COMMIT_MS;
     uint64_t last_syncs = 0;
     auto commit = [&](int64_t deadline) {
         const int64_t t0 = now_ms();
         int64_t rows = 0;
         std::string why;
-        const bool ok = zip_commit(name, since, t0 / 1000 * 1000, &added, deadline, &rows, &why);
+        const bool ok = zip_commit(name, since, t0 / 1000 * 1000, &added, &aspec, deadline, &rows, &why);
         const int64_t took = now_ms() - t0;
         every = std::max(AP_COMMIT_MS, took * AP_DUTY);
         next = now_ms() + every;

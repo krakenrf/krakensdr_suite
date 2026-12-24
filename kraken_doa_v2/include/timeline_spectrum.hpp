@@ -82,6 +82,8 @@ bool next_file(int64_t* pos, int64_t b_ms, File* f, std::string* err, const std:
 std::string file_name(int64_t t0_ms);                 // "spectrum/spectrum_<YYYYMMDDTHHMMSS>Z.ksp"
 // about how many bytes the lines of each span [a, b) (ms) take, stored or (where not) in memory. false: not readable
 bool span_bytes(const std::vector<std::pair<int64_t, int64_t>>& spans, std::vector<int64_t>* bytes, const std::atomic<bool>* stop = nullptr);
+int64_t oldest_s();                                   // (s) as the status says it - cheap, the uWS loop may ask
+int64_t deletions();                                  // how many times everything was deleted since the start
 int64_t oldest_ms();                                  // the oldest line held, stored or in memory (0: none)
 int64_t first_ms_from(int64_t floor_ms);              // ... at or after floor_ms
 int64_t final_ms();                                   // everything up to this wall ms can be asked for
