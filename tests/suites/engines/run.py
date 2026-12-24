@@ -41,7 +41,8 @@ def compile(name, cwd, args):
 ROADS = 'src/roads_file.cpp src/roads_preamble.cpp -lz -pthread'
 SHIPPED = '-O3 -ffast-math -fno-finite-math-only -march=native -Iinclude '   # (kraken_doa's: the engine is judged as it is built)
 PROGRAMS = {
-    'rdf_cmp': (K, SHIPPED + 'tools/rdf_cmp.cpp src/rdf_engine.cpp'),
+    # (-O2: compared with the JavaScript to a cell; -ffast-math rounds a window's step the other way at a tie)
+    'rdf_cmp': (K, '-O2 -Iinclude tools/rdf_cmp.cpp src/rdf_engine.cpp'),
     'rdf_sim': (K, SHIPPED + 'tools/rdf_sim.cpp src/rdf_engine.cpp'),
     'north_seam': (K, SHIPPED + '%s/north_seam.cpp src/rdf_engine.cpp' % HERE),
     'roads_check': (K, '-O2 -Iinclude tools/roads_check.cpp ' + ROADS),

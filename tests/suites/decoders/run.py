@@ -80,8 +80,9 @@ def play(rx, e, folder, to_end=False):
         if folder and not os.path.lexists(p):
             os.symlink(os.path.join(folder, ident + x), p)
     loop_s = e.get('seconds', 10)
-    # two whole loops of the signal and what the decoder needs to lock
-    limit_s = 2 * loop_s + 25
+    # two whole loops of the signal and what the decoder needs to lock; a short loop more often (gnss
+    # finds some of the satellites in each, and loses them all where it starts over)
+    limit_s = max(2 * loop_s + 25, 90)
     t0 = time.time()
     del rx.notices[:]
     rx.send('PLAYBACK_START:' + ident)
