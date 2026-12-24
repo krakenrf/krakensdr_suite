@@ -91,8 +91,7 @@ public:
         frames_ok_ = frames_bad_ = packets_ok_ = packets_lost_ = 0;
         sym_err_ = sym_tot_ = 0;
         egc_msgs_ = egc_complete_ = egc_repeats_ = 0;
-        base_time_ = 0;
-        n_total_ = 0;
+        base_time_ = 0;   // (n_total_ runs on: the demodulator's symbol positions do)
     }
 
     void option(const std::string& key, const std::string& value) override {
