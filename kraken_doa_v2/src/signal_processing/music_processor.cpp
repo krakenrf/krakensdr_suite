@@ -250,13 +250,15 @@ bool MUSICProcessor::processDecimatedIQ(const SharedDecimator::MultiChannelDecim
     last_input_bw_hz_ = decimated_data.bandwidth_hz;
     last_input_offset_hz_ = decimated_data.freq_offset_hz;
 
-    // Copy into the accumulator (input is only read)
-    addToAccumulator(decimated_data);
-    
-    // Try to extract snapshots and process
+    // A frame of this block alone (a wide VFO), else of what the accumulator
+    // has collected (input is only read)
     bool processed = false;
-    if (extractFrame()) {
+    if (frameFromBlock(decimated_data)) {
         processed = processFrame();
+        frame_ = Frame{};   // (the block is the caller's)
+    } else {
+        addToAccumulator(decimated_data);
+        if (extractFrame()) processed = processFrame();
     }
 
     // Stamp each newly published frame so the DoA logger can dedup and pace
@@ -339,9 +341,7 @@ uint64_t MUSICProcessor::streamPosOf(size_t g) const {
     return acc_pos_.empty() ? 0 : acc_pos_.front().pos;
 }
 
-bool MUSICProcessor::extractFrame() {
-    lock_guard<mutex> lock(accumulator_.buffer_mutex);
-
+MUSICProcessor::FramePlan MUSICProcessor::planFrame() const {
     // Effective snapshot length. At narrow bandwidths even MIN_NARROW_SNAPSHOTS
     // configured-length snapshots can exceed the frame cap (4 x 2048 at 1 kHz
     // = 6.6 s per bearing): shorten them so MIN_NARROW_SNAPSHOTS fit in
@@ -357,8 +357,6 @@ bool MUSICProcessor::extractFrame() {
             snap_len = fit_len;
         }
     }
-    eff_snapshot_len_ = snap_len;
-
     size_t step_size = (snap_len > overlap) ? (snap_len - overlap) : snap_len;
 
     // Snapshots per frame. At narrow bandwidths the configured minimum
@@ -377,11 +375,45 @@ bool MUSICProcessor::extractFrame() {
         min_snaps = min(min_snaps, fit);
     }
 
-    size_t samples_needed = min_snaps * snap_len;
-    if (overlap > 0 && min_snaps > 1) {
-        samples_needed -= (min_snaps - 1) * overlap;
+    return {snap_len, step_size, min_snaps};
+}
+
+// A block that holds a full frame: more samples arrive per block than a frame
+// uses (one frame per block), so the accumulator would only fill up, overwrite
+// most of what was copied into it unread, and give frames a buffer length old.
+// The rest of the block goes unused, as it did there.
+bool MUSICProcessor::frameFromBlock(const SharedDecimator::MultiChannelDecimated& decimated_data) {
+    const FramePlan plan = planFrame();
+    const size_t count = config_.num_snapshots;
+    if (plan.len == 0 || count == 0 || count < plan.min_count) return false;
+    const size_t need = (count - 1) * plan.step + plan.len;
+    if (decimated_data.min_samples < need) return false;
+    for (int ch = 0; ch < num_elements_; ch++)
+        if (decimated_data.channels[ch].samples.size() < need) return false;
+
+    clearAccumulatorLocked();   // (what it holds is older than this block)
+    {
+        lock_guard<mutex> lock(accumulator_.buffer_mutex);
+        accumulator_.total_samples += decimated_data.min_samples;
+        accumulator_.global_sample_index += decimated_data.min_samples;
     }
-    
+    eff_snapshot_len_ = plan.len;
+    frame_.count = count;
+    frame_.len = plan.len;
+    frame_.step = plan.step;
+    frame_.block = &decimated_data;
+    frame_a_ = decimated_data.stream_pos;
+    frame_b_ = decimated_data.stream_pos + need;
+    return true;
+}
+
+bool MUSICProcessor::extractFrame() {
+    lock_guard<mutex> lock(accumulator_.buffer_mutex);
+
+    const auto [snap_len, step_size, min_snaps] = planFrame();
+    eff_snapshot_len_ = snap_len;
+    const size_t samples_needed = min_snaps > 0 ? (min_snaps - 1) * step_size + snap_len : 0;
+
     if (snap_len == 0 || accumulator_.samples_available < samples_needed) {
         return false;
     }
@@ -440,7 +472,7 @@ bool MUSICProcessor::processFrame() {
     return true;
 }
 
-// R of the frame's windows, straight from the accumulator (a sample two windows
+// R of the frame's windows, straight from the accumulator or the block (a sample two windows
 // share counts twice, as when the windows were copied out one by one)
 void MUSICProcessor::computeCorrelationMatrix() {
     const int M = num_elements_;
@@ -454,7 +486,11 @@ void MUSICProcessor::computeCorrelationMatrix() {
     if (!simulateCovarianceLocked(static_cast<int>(total))) {   // (Educational mode's simulated source: no received sample is used)
         cov::Sum sum;
         const std::complex<float>* x[cov::COV_MAX];
-        for (size_t w = 0; w < frame_.count; w++) {
+        for (size_t w = 0; frame_.block && w < frame_.count; w++) {
+            for (int ch = 0; ch < M; ch++) x[ch] = frame_.block->channels[ch].samples.data() + w * frame_.step;
+            cov::add(x, M, frame_.len, sum);
+        }
+        for (size_t w = 0; !frame_.block && w < frame_.count; w++) {
             const size_t at = (frame_.start + w * frame_.step) & accumulator_.buffer_size_mask;
             const size_t first = min(frame_.len, accumulator_.buffer_size - at);
             for (int ch = 0; ch < M; ch++) x[ch] = accumulator_.channel(ch) + at;

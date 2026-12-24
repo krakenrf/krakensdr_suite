@@ -709,6 +709,7 @@ struct SharedDecimator::ChannelPass {
     size_t n = 0;
     bool mix_front = false;                   // the mixer in front of the first stage
     bool direct = false;                      // the first stage filters straight from the block
+    vector<complex<float>>* own = nullptr;    // the input's vector, if this pass may borrow it
     complex<float> step{1.0f, 0.0f};          // the mixer's step per input sample
 
     void begin(SharedDecimator& d, const complex<float>* iq_data, size_t num_samples, int channel_id,
@@ -759,7 +760,10 @@ void SharedDecimator::ChannelPass::begin(SharedDecimator& d, const complex<float
     const double w = mixer_w(freq_offset_hz);
     mix_front = w != 0.0 && !st->fold;
     step = complex<float>(static_cast<float>(std::cos(-w)), static_cast<float>(std::sin(-w)));
-    if (st->stages.empty()) {
+    if (st->stages.empty() && !mix_front && own && own->size() == n) {
+        result.samples.swap(*own);   // (`in` stays valid: the other VFOs read on)
+        result.lender = own;
+    } else if (st->stages.empty()) {
         sample_pool::put(std::move(result.samples));
         result.samples = sample_pool::get(n);   // (chunk() writes all of it)
     } else {
@@ -792,6 +796,7 @@ void SharedDecimator::ChannelPass::begin(SharedDecimator& d, const complex<float
 void SharedDecimator::ChannelPass::chunk(size_t at) {
     if (!st || at >= n) return;
     const size_t c = std::min(DECIM_CHUNK, n - at);
+    if (out->lender) return;
     std::vector<complex<float>>& res = out->samples;
     if (st->stages.empty()) {
         const Dst dst{res.data() + at, nullptr};
@@ -930,6 +935,11 @@ void SharedDecimator::decimateVfos(VfoBlock* vfos, size_t count) {
             e.bw = bw;
             e.in = b.ptrs[ch];
             e.len = min_samples;
+            // lent once: to the first VFO that takes it unchanged
+            if (decimation_factor == 1 && b.own[ch] && mixer_w(b.freq_offset_hz) == 0.0 &&
+                std::none_of(entries.begin(), entries.end() - 1,
+                             [&](const Entry& o) { return o.pass.own == b.own[ch]; }))
+                e.pass.own = b.own[ch];
         }
     }
 

@@ -551,8 +551,17 @@ private:
     
     // The current frame: `count` windows of `len` samples, `step` apart, the first at
     // buffer index `start` (extractFrame -> processFrame, under config_mutex_, which
-    // everything that writes the buffer holds). count 0: none
-    struct Frame { size_t count = 0, len = 0, step = 0, start = 0; } frame_;
+    // everything that writes the buffer holds). count 0: none. `block` set: the
+    // windows lie in that input block instead, from its first sample on (frameFromBlock)
+    struct Frame {
+        size_t count = 0, len = 0, step = 0, start = 0;
+        const SharedDecimator::MultiChannelDecimated* block = nullptr;
+    } frame_;
+    // How a frame is cut from the stream at the current settings and rate
+    struct FramePlan { size_t len = 0, step = 0, min_count = 0; };
+    FramePlan planFrame() const;
+    // The whole frame from this block alone, read in place. false: too short
+    bool frameFromBlock(const SharedDecimator::MultiChannelDecimated& decimated_data);
 
     // Pre-allocated working matrices to avoid repeated allocations
     Eigen::MatrixXcd correlation_matrix_;            // Pre-allocated correlation matrix

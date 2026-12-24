@@ -1007,6 +1007,7 @@ void DataReceiver::decimation_processor_thread() {
                     if (ch >= 0 && ch < static_cast<int>(raw_packet.channel_iq_data.size())) {
                         b.ptrs[b.num_channels] = raw_packet.channel_iq_data[ch].data();
                         b.lens[b.num_channels] = raw_packet.channel_iq_data[ch].size();
+                        b.own[b.num_channels] = &raw_packet.channel_iq_data[ch];
                     }
                     b.num_channels++;
                 };
@@ -1600,8 +1601,15 @@ void DataReceiver::decimation_processor_thread() {
                             int channel_idx = (wideband_enabled || fm_only) ? 0 : current_active;
                             if (channel_idx < static_cast<int>(result.decimated_data.channels.size()) &&
                                 !result.decimated_data.channels[channel_idx].samples.empty()) {
-                                // (its last reader: moved, not copied)
-                                fm_item.decimated_samples = std::move(result.decimated_data.channels[channel_idx].samples);
+                                // (its last reader: moved, not copied - unless it is the
+                                // packet's own block, which the spectrum reads next)
+                                auto& c = result.decimated_data.channels[channel_idx];
+                                if (c.lender) {
+                                    fm_item.decimated_samples = sample_pool::get(c.samples.size());
+                                    std::copy(c.samples.begin(), c.samples.end(), fm_item.decimated_samples.begin());
+                                } else {
+                                    fm_item.decimated_samples = std::move(c.samples);
+                                }
                             }
                         }
 
@@ -1615,8 +1623,12 @@ void DataReceiver::decimation_processor_thread() {
                 }
             }
             // (a full-rate VFO's blocks; smaller ones the pool leaves to the allocator)
+            // - the packet's own ones back to it
             for (auto& result : results)
-                for (auto& c : result.decimated_data.channels) sample_pool::put(std::move(c.samples));
+                for (auto& c : result.decimated_data.channels) {
+                    if (c.lender) c.samples.swap(*std::exchange(c.lender, nullptr));
+                    else sample_pool::put(std::move(c.samples));
+                }
 
         } else {
             // nothing decimated: no stream position moves and nobody reads one - a loss now is

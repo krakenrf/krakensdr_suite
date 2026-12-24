@@ -24,6 +24,9 @@ public:
         int decimation_used;
         float output_rate_hz;
         float freq_offset_hz;
+        // `samples` is the packet's own block, on loan (VfoBlock::own): only read
+        // it, and swap it back into *lender when done
+        std::vector<std::complex<float>>* lender = nullptr;
         
         DecimatedData() : num_samples(0), channel_id(0), frequency_hz(100e6f), 
                           decimation_used(1), output_rate_hz(SAMPLE_RATE), freq_offset_hz(0.0f) {}
@@ -273,6 +276,9 @@ public:
         SharedDecimator* decimator = nullptr;
         const std::complex<float>* ptrs[MAX_CHANNELS] = {};
         size_t lens[MAX_CHANNELS] = {};
+        // the vectors behind ptrs, or null. A VFO on the whole band (nothing to
+        // filter or mix) gets them lent instead of copied (DecimatedData::lender)
+        std::vector<std::complex<float>>* own[MAX_CHANNELS] = {};
         size_t num_channels = 0;
         int bandwidth_hz = -1;
         float freq_offset_hz = 0.0f;
