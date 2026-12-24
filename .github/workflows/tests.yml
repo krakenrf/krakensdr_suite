@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: MIT
+#
+# Regression tests (tests/README.md) on a GitHub machine: the quick ones for
+# every push to main and every pull request, all of them (every decoder
+# signal, heimdall on simulated dongles, the page in a browser) every night
+# main has changed. No KrakenSDR, nothing published, no secret used; the logs
+# of a failed run are kept for a week.
+#
+# The Windows, macOS and Raspberry Pi builds are not here: build.yml makes
+# them on real systems. Before a push, `tests/run.py final` makes them on a
+# Linux PC.
+# Pull requests run on the pull_request event with a read-only token, as in
+# build.yml, NOT pull_request_target.
+
+name: Tests
+
+on:
+  schedule:
+    - cron: "41 14 * * *"        # nightly in New Zealand
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**", "**/docs/**", "LICENSE*", "**/LICENSE*"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**", "**/docs/**", "LICENSE*", "**/LICENSE*"]
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: "Which tests"
+        type: choice
+        options: [full, quick]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: ${{ github.event_name == 'schedule' && 'full' || inputs.tier || 'quick' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      JOBS: 4
+      TIER: ${{ github.event_name == 'schedule' && 'full' || inputs.tier || 'quick' }}
+      PAGETEST_GPU: 0            # (no graphics card: Chrome draws on the CPU)
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0         # the version stamp counts commits (scripts/version.sh)
+      - name: Has main changed since last night?
+        id: changed
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ -z "$(git log -1 --since='25 hours ago' --format=%h)" ]; then
+            echo "run=no" >> "$GITHUB_OUTPUT"; echo "No commit in the last day"
+          else
+            echo "run=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Only the distro's apt sources   # (see build.yml)
+        if: steps.changed.outputs.run == 'yes'
+        run: |
+          { grep -lr 'packages\.microsoft\.com' /etc/apt/sources.list.d/ 2>/dev/null || true; } | xargs -r sudo rm -fv
+      - name: install.sh
+        if: steps.changed.outputs.run == 'yes'
+        run: ./install.sh
+      - name: What the tests need besides
+        if: steps.changed.outputs.run == 'yes'
+        run: |
+          sudo apt-get install -y python3-numpy nodejs npm bubblewrap
+          npx --yes playwright install --only-shell chromium
+      - name: tests/run.py
+        if: steps.changed.outputs.run == 'yes'
+        run: tests/run.py "$TIER" --no-build
+      - name: Keep the logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs
+          path: |
+            tests/out/**/*.txt
+            tests/out/**/*.log
+          retention-days: 7
