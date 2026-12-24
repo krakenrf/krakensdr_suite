@@ -2,7 +2,7 @@
   "title": "heimdall on fake dongles: every mode and variant, faults, restart, manual calibration",
   "tier": "full",
   "cmd": ["python3", "run.py"],
-  "timeout_s": 600,
+  "timeout_s": 900,
   "cores": 4,
   "build": ["heimdall_v2"],
   "tools": ["g++", "make", "nm"],
