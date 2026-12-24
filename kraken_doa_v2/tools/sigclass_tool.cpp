@@ -67,8 +67,8 @@ struct Opts {
     // (rule parameters for experiments; < 0 = the core's default)
     double second_view_max = -1.0, image_share = -1.0, min_channel = -1.0, core_ratio = -1.0, lobe_widths = -1.0;
     int hump_guard = -1;
-    int snr_weight = -1, linear_pool = -1, ood_gate = -1;
-    double ood_energy = -1.0, ood_js = -1.0, ood_damp = -1.0;
+    int snr_weight = -1, linear_pool = -1, ood_gate = -1, drop_wide_hump = -1;
+    double ood_energy = -1.0, ood_js = -1.0, ood_maha = -1.0, ood_damp = -1.0;
     int settled = 0;
     int tone_merge = -1;
     bool track = false, requant = false;
@@ -337,6 +337,7 @@ sigclass::Config cfg_of(const Opts& o) {
     if (o.image_share >= 0.0) c.image_share = float(o.image_share);
     if (o.tone_merge >= 0) c.tone_merge = o.tone_merge != 0;
     if (o.lobe_widths >= 0.0) c.sidelobe_widths = float(o.lobe_widths);
+    if (o.drop_wide_hump >= 0) c.drop_weak_wide_burst = o.drop_wide_hump != 0;
     return c;
 }
 
@@ -390,6 +391,7 @@ int mode_classify(const Opts& o) {
     if (o.ood_gate == 0) tcfg.ood_max_damp = 0.0f;
     if (o.ood_energy >= 0.0) tcfg.ood_energy_min = float(o.ood_energy);
     if (o.ood_js >= 0.0) tcfg.ood_js_thresh = float(o.ood_js);
+    if (o.ood_maha >= 0.0) tcfg.ood_maha_thresh = float(o.ood_maha);
     if (o.ood_damp >= 0.0) tcfg.ood_max_damp = float(o.ood_damp);
     sigclass::Tracker tr(tcfg);
     std::string cur;
@@ -805,8 +807,20 @@ int mode_selftest() {
         const bool e_ok = tr_hi.tracks()[0].best == 0 && std::fabs(tr_hi.tracks()[0].best_p - 0.85f) < 1e-4f &&
                           tr_lo.tracks()[0].best == 0 && tr_lo.tracks()[0].best_p < 0.70f &&
                           tr_lo.tracks()[0].best_p < tr_hi.tracks()[0].best_p - 0.15f;
-        check(snr_ok && js_ok && e_ok, "tracker SNR weighting, JS + energy OOD gate",
-              "snr=" + std::to_string(snr_ok) + " js=" + std::to_string(js_ok) + " e=" + std::to_string(e_ok));
+        // (4) Penultimate diagonal Mahalanobis OOD gate damps distant tracks while preserving argmax
+        sigclass::Tracker tr_near, tr_far;
+        auto s_near = mk(20.0f, {0.86f, 0.09f, 0.05f}, 3.5f, true);
+        s_near.ood_dist = 1.1f; s_near.has_ood = true;
+        auto s_far = mk(20.0f, {0.86f, 0.09f, 0.05f}, 3.5f, true);
+        s_far.ood_dist = 2.75f; s_far.has_ood = true;
+        tr_near.update({s_near}, 446e6, 0.0);
+        tr_far.update({s_far}, 446e6, 0.0);
+        const bool m_ok = tr_near.tracks()[0].best == 0 && std::fabs(tr_near.tracks()[0].best_p - 0.86f) < 1e-4f &&
+                          tr_far.tracks()[0].best == 0 && tr_far.tracks()[0].best_p < 0.70f &&
+                          tr_far.tracks()[0].best_p < tr_near.tracks()[0].best_p - 0.15f;
+        check(snr_ok && js_ok && e_ok && m_ok, "tracker SNR weighting, JS + energy + Mahalanobis OOD gate",
+              "snr=" + std::to_string(snr_ok) + " js=" + std::to_string(js_ok) +
+              " e=" + std::to_string(e_ok) + " maha=" + std::to_string(m_ok));
     }
     // ---- detector: noise only, and a carrier + an FSK-like block
     {
@@ -878,7 +892,9 @@ int main(int argc, char** argv) {
         else if (a == "--ood-gate") o.ood_gate = std::atoi(val().c_str());
         else if (a == "--ood-energy") o.ood_energy = std::atof(val().c_str());
         else if (a == "--ood-js") o.ood_js = std::atof(val().c_str());
+        else if (a == "--ood-maha") o.ood_maha = std::atof(val().c_str());
         else if (a == "--ood-damp") o.ood_damp = std::atof(val().c_str());
+        else if (a == "--drop-wide-hump") o.drop_wide_hump = std::atoi(val().c_str());
         else if (a == "--settled") o.settled = std::atoi(val().c_str());
         else if (a == "--track") o.track = true;
         else if (a == "--requant") o.requant = true;

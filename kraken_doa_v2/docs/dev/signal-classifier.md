@@ -5237,3 +5237,32 @@ Added inference-only tracker calibration in `include/sigclass/sigclass.hpp`,
 | Held-out Half B (`173` scored) | `144/173` (83.2%), `85/2 (0.98)` | `144/173` (83.2%), `83/2 (0.98)` | Matched top-1 & prec |
 | 500-cap Synthetic Regression | `0.6712` top-1, `136` FL | **`0.6738` top-1**, **`134` FL** | **+4 signals, -2 FL** |
 | 28-entry Playback / `--selfcheck` / `selftest` | `28/28` / `10/10` / PASS | **`28/28`** (`dvbt=0.83`) / **`10/10`** / **PASS** | All green |
+
+### Detector Hump Filter, Bit-Exact `features.cpp` Speedup & Format 5 `OOD1` Mahalanobis Gate (2026-12-24)
+
+Implemented the top 3 highest-ROI follow-up improvements with zero model retraining:
+
+1. **Spurious ultra-wide weak burst hump filter (`detector.cpp`, `Config::drop_weak_wide_burst = true`)**:
+   - Drops non-band-filling burst candidates with `bw_hz >= 500 kHz` and `snr_db < 0 dB` (wideband noise-floor ripples that previously swallowed or matched weak narrowband channels, e.g. L-band Inmarsat-C/Aero).
+   - Recovers **`+6` native `inmarsat_c` (`5/12 -> 11/12`, `15/16` across tiers)** and **`+2` unconfirmed `inmarsat_aero` (`2/8 -> 4/8`)** while improving 500-cap synthetic top-1 (`0.6738 -> 0.6745`).
+2. **Bit-exact `features.cpp` speedup (`sc_util.hpp`, `features.cpp`)**:
+   - **Linearity of IFFT (`feat.acf_frame`, `-26%`)**: Accumulates `|FFT|^2` across all 6 segments and executes **3** inverse 4096-pt FFTs instead of **18**.
+   - **Unordered PFFFT overlap-save (`feat.sym_filter`, `-32%`)**: Replaces time-domain FIR convolution with 1024-pt `pffft_transform` + `pffft_zconvolve_accumulate`.
+   - **Fused segment-only `sq_quad` (`-44%`) & `lagprod` (`-45%`)** + **hoisted Welch loops (`feat.psd`, `-39%`)**: Eliminates full-`N` intermediate `pw` passes and per-segment window/zeroing overhead.
+   - Cuts `features.cpp` wall time by **`-23%`** (`39.7 -> 30.5 ms`) and total snapshot latency by **`-17%`** (`62.1 -> 51.8 ms`) on a 23-signal capture with `<= 8.6e-6` spectral/ACF numerical parity.
+3. **Penultimate-layer Diagonal Mahalanobis OOD gate (Format 5 optional `"OOD1"` trailer)**:
+   - Extended Format 5 (`model.cpp`, `model_io.py`, `distill.py`) with a 100% backward-compatible optional `"OOD1"` trailer storing per-view penultimate `f32 inv_var[H]` and `f16 mu[K * H]` prototypes (`+43.1 KB` total in `kraken_doa_v2/sigclass.model`, `2.423 MB`; C++/Python parity `probs 3.51e-7`, `ood_dist 4.77e-7`).
+   - Prototypes fit strictly on synthetic data (`W1..W4 + WT`, covering 31/32 `v0`, 17/17 `v1`, 10/10 `v2`, 20/20 `v3` non-generic classes; `ID_OK p95 = 1.515`).
+   - Wired into `Model::predict(..., float* ood_dist)`, `Analyzer`, and `Tracker` (`ood_maha_thresh = 1.55`, `ood_maha_slope = 0.65`, monotonic damping `<= 0.34`), demoting distant OOD signals (`cdma2000 0.86 -> 0.65`, `tetrapol 0.86 -> 0.57`) without altering `argmax`.
+
+**End-to-end A/B benchmark (`5d0164cb` -> 2026-12-24):**
+
+| Benchmark | Previous (`5d0164cb`) | New (Items 1 + 2 + 3) | Delta |
+|---|---:|---:|---:|
+| **Own Native (`169` scored)** | `140/169` (82.8%), `134` shown, `131/8` sure | **`147/169` (87.0%)**, **`135` shown**, **`132/5` sure (0.96)** | **+7 top-1 (+4.2 pp), -3 sure wrong** |
+| **Open-set (`48` det / `50` scored)** | `37/48` (77%), `11` sure wrong | **`39/48` (81%)**, **`9` sure wrong** | **+2 (+4 pp), -2 sure wrong** |
+| **Unconfirmed (`39` scored)** | `12/39`, `8/3` sure (0.73) | **`14/39`**, **`9/2` sure (0.82)** | **+2 top-1, +9 pp sure prec** |
+| **Probe (`38` scored)** | `19/38` (`lte 5/7`) | **`20/38`** (**`lte 6/7`**) | **+1 top-1** |
+| **Public Confirmed (`340` scored)** | `284/340` (83.5%), `174/3` (0.98) | `283/340` (83.2%), `173/3` (**0.98**) | Matched prec (`Half B 49%` share) |
+| **500-cap Synthetic Regression** | `0.6738` top-1, `134` FL | **`0.6745` top-1**, **`124` FL** | **+1 signal, -10 FL** |
+| **28-entry Playback / `--selfcheck` / `selftest`** | `28/28` / `10/10` / PASS | **`28/28`** (`dvbt=0.83`) / **`10/10`** / **PASS** | All green |

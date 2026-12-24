@@ -108,6 +108,11 @@ struct Net {
     float z_clip = 0.0f;   // format 5: clamp standardised input to [-z_clip, +z_clip] (0 = off)
     std::vector<float> mean, inv_std;
     std::vector<Layer> layers;
+    // optional Format 5 OOD1 extension: penultimate diagonal Mahalanobis prototypes
+    bool has_ood = false;
+    int ood_k = 0, ood_dim = 0;
+    std::vector<float> ood_inv_var;   // [ood_dim]
+    std::vector<float> ood_mu;        // [ood_k * ood_dim], row-major
 };
 
 struct ViewModel {
@@ -497,6 +502,30 @@ bool Model::load_from_memory(const void* data, size_t size, std::string* err) {
         }
         impl->has_rf = true;
     }
+    // optional Format 5 OOD1 trailer: penultimate diagonal Mahalanobis prototypes
+    if (fv >= 5 && r.ok && r.i < size - 4) {
+        const std::string tag = r.str(4);
+        if (tag != "OOD1") return fail("unknown trailing block in model file");
+        const uint32_t ne = r.u32();
+        if (!r.ok || ne > uint32_t(NUM_VIEWS) * MEMBERS_MAX) return fail("bad OOD1 entry count");
+        for (uint32_t e = 0; e < ne; e++) {
+            const uint32_t v = r.u32(), mi = r.u32(), K = r.u32(), H = r.u32();
+            if (!r.ok || v >= uint32_t(NUM_VIEWS) || !impl->views[v].present || mi >= impl->views[v].nets.size())
+                return fail("bad OOD1 target");
+            Net& nt = impl->views[v].nets[mi];
+            if (nt.layers.empty() || K == 0 || K > 256 || int(H) != nt.layers.back().in)
+                return fail("bad OOD1 shape");
+            if (!r.floats(nt.ood_inv_var, size_t(H)) || !r.f16s(nt.ood_mu, size_t(K) * size_t(H)))
+                return fail("truncated OOD1 table");
+            for (float& iv : nt.ood_inv_var)
+                if (!finite32(iv) || !(iv >= 0.0f)) return fail("bad OOD1 inv_var");
+            for (float& m : nt.ood_mu)
+                if (!finite32(m)) return fail("non-finite OOD1 prototype");
+            nt.ood_k = int(K);
+            nt.ood_dim = int(H);
+            nt.has_ood = true;
+        }
+    }
     if (!r.ok || r.i != size - 4) return fail("trailing or missing bytes in model file");
     impl_ = impl;
     return true;
@@ -540,6 +569,14 @@ bool Model::rf_mask(int view, double lo_hz, double hi_hz, std::vector<float>& pr
 bool Model::has_view(int view) const {
     return impl_ && view >= 0 && view < NUM_VIEWS && impl_->views[view].present;
 }
+bool Model::has_ood(int view) const {
+    if (!has_view(view)) return false;
+    const ViewModel& vm = impl_->views[view];
+    if (vm.nets.empty()) return false;
+    for (const Net& n : vm.nets)
+        if (!n.has_ood) return false;
+    return true;
+}
 int Model::classes(int view) const { return has_view(view) ? int(impl_->views[view].classes.size()) : 0; }
 const ClassInfo& Model::class_info(int view, int cls) const {
     if (!has_view(view) || cls < 0 || cls >= classes(view)) return no_class();
@@ -573,7 +610,8 @@ void apply_ln(const float* in, float* out, int n, const std::vector<float>& g, c
 }
 
 // one network's probabilities (softmax of its last layer / its temperature)
-void net_forward(const Net& nt, const float* x, std::vector<float>& probs, float* excess_energy = nullptr) {
+void net_forward(const Net& nt, const float* x, std::vector<float>& probs, float* excess_energy = nullptr,
+                 float* ood_dist = nullptr) {
     const int D = feature_dim();
     std::vector<float> a, b, pre;
     const Conv& cv = nt.conv;
@@ -632,7 +670,8 @@ void net_forward(const Net& nt, const float* x, std::vector<float>& probs, float
         saved.reserve(nt.layers.size() + 1);
         saved.push_back(a);
     }
-    for (const Layer& L : nt.layers) {
+    for (size_t li = 0; li < nt.layers.size(); li++) {
+        const Layer& L = nt.layers[li];
         const float* x_in = a.data();
         if (L.flags & (LAYER_FLAG_PRE_LN | LAYER_FLAG_PRE_SILU)) {
             pre.resize(size_t(L.in));
@@ -645,6 +684,22 @@ void net_forward(const Net& nt, const float* x, std::vector<float>& probs, float
                 for (int i = 0; i < L.in; i++) pre[size_t(i)] = apply_act(pre[size_t(i)], 2);
             }
             x_in = pre.data();
+        }
+        if (ood_dist && nt.has_ood && li + 1 == nt.layers.size() && nt.ood_dim == L.in) {
+            double best_d2 = 1e30;
+            const int H = nt.ood_dim;
+            const float* iv = nt.ood_inv_var.data();
+            for (int k = 0; k < nt.ood_k; k++) {
+                const float* mu = nt.ood_mu.data() + size_t(k) * size_t(H);
+                double d2 = 0.0;
+                for (int d = 0; d < H; d++) {
+                    const float diff = x_in[size_t(d)] - mu[d];
+                    d2 += double(diff * diff * iv[d]);
+                }
+                if (d2 < best_d2) best_d2 = d2;
+            }
+            const double dist = std::sqrt(std::max(best_d2 / double(H), 0.0));
+            *ood_dist = finite32(float(dist)) ? float(dist) : 0.0f;
         }
         b.resize(size_t(L.out));
         if (L.flags & LAYER_FLAG_INT8) {
@@ -696,29 +751,34 @@ void net_forward(const Net& nt, const float* x, std::vector<float>& probs, float
 
 }  // namespace
 
-bool Model::predict(int view, const float* x, std::vector<float>& probs, float* excess_energy) const {
+bool Model::predict(int view, const float* x, std::vector<float>& probs, float* excess_energy,
+                    float* ood_dist) const {
     SC_PROF("model.predict");
     probs.clear();
     if (excess_energy) *excess_energy = 0.0f;
+    if (ood_dist) *ood_dist = 0.0f;
     if (!has_view(view) || !x) return false;
     const ViewModel& vm = impl_->views[view];
     if (vm.nets.size() == 1) {
-        net_forward(vm.nets[0], x, probs, excess_energy);
+        net_forward(vm.nets[0], x, probs, excess_energy, (ood_dist && vm.nets[0].has_ood) ? ood_dist : nullptr);
         return true;
     }
-    // an ensemble (format 4/5): the mean of its members' probabilities (and excess energy)
+    // an ensemble (format 4/5): the mean of its members' probabilities (and excess energy / OOD distance)
     std::vector<double> acc(vm.classes.size(), 0.0);
     std::vector<float> p;
-    double ee_sum = 0.0;
+    double ee_sum = 0.0, od_sum = 0.0;
+    const bool want_od = ood_dist != nullptr && has_ood(view);
     for (const Net& n : vm.nets) {
-        float ee = 0.0f;
-        net_forward(n, x, p, excess_energy ? &ee : nullptr);
+        float ee = 0.0f, od = 0.0f;
+        net_forward(n, x, p, excess_energy ? &ee : nullptr, want_od ? &od : nullptr);
         ee_sum += double(ee);
+        od_sum += double(od);
         for (size_t i = 0; i < acc.size() && i < p.size(); i++) acc[i] += p[i];
     }
     probs.resize(acc.size());
     for (size_t i = 0; i < acc.size(); i++) probs[i] = float(acc[i] / double(vm.nets.size()));
     if (excess_energy) *excess_energy = float(ee_sum / double(vm.nets.size()));
+    if (want_od) *ood_dist = float(od_sum / double(vm.nets.size()));
     return true;
 }
 

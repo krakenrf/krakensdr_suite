@@ -253,6 +253,8 @@ const std::vector<Track>& Tracker::update(const std::vector<Scored>& results, do
                 ev.mean_ent[v] = 0.0;
                 ev.mean_energy[v] = 0.0;
                 ev.has_energy[v] = false;
+                ev.mean_ood[v] = 0.0;
+                ev.has_ood[v] = false;
             }
             // SNR-weighted mean over the first ~1 / alpha equivalent full-SNR looks,
             // then an EWMA with step w * alpha (with equal weights w = 1 this reduces
@@ -272,6 +274,10 @@ const std::vector<Track>& Tracker::update(const std::vector<Scored>& results, do
             if (s.has_energy) {
                 ev.mean_energy[v] = !ev.has_energy[v] ? double(s.energy) : (1.0 - an) * ev.mean_energy[v] + an * double(s.energy);
                 ev.has_energy[v] = true;
+            }
+            if (s.has_ood) {
+                ev.mean_ood[v] = !ev.has_ood[v] ? double(s.ood_dist) : (1.0 - an) * ev.mean_ood[v] + an * double(s.ood_dist);
+                ev.has_ood[v] = true;
             }
         }
     }
@@ -356,6 +362,8 @@ const std::vector<Track>& Tracker::update(const std::vector<Scored>& results, do
                                 K.mean_ent[v] = G.mean_ent[v];
                                 K.mean_energy[v] = G.mean_energy[v];
                                 K.has_energy[v] = G.has_energy[v];
+                                K.mean_ood[v] = G.mean_ood[v];
+                                K.has_ood[v] = G.has_ood[v];
                                 K.view_w[v] = G.view_w[v];
                                 K.prob_hits[v] = G.prob_hits[v];
                             } else {
@@ -371,6 +379,12 @@ const std::vector<Track>& Tracker::update(const std::vector<Scored>& results, do
                                 } else if (G.has_energy[v]) {
                                     K.mean_energy[v] = G.mean_energy[v];
                                     K.has_energy[v] = true;
+                                }
+                                if (K.has_ood[v] && G.has_ood[v]) {
+                                    K.mean_ood[v] = (wk * K.mean_ood[v] + wg * G.mean_ood[v]) * inv;
+                                } else if (G.has_ood[v]) {
+                                    K.mean_ood[v] = G.mean_ood[v];
+                                    K.has_ood[v] = true;
                                 }
                                 K.view_w[v] = std::min(wk + wg, w_cap);
                                 K.prob_hits[v] += G.prob_hits[v];
@@ -447,7 +461,11 @@ const std::vector<Track>& Tracker::update(const std::vector<Scored>& results, do
                 if (cfg_.ood_energy_slope > 0.0f && ev.has_energy[bv]) {
                     s_e = std::max(0.0, (double(cfg_.ood_energy_min) - ev.mean_energy[bv]) * double(cfg_.ood_energy_slope));
                 }
-                const double damp = std::clamp(std::max(s_js, s_e), 0.0, double(cfg_.ood_max_damp));
+                double s_maha = 0.0;
+                if (cfg_.ood_maha_slope > 0.0f && ev.has_ood[bv]) {
+                    s_maha = std::max(0.0, (ev.mean_ood[bv] - double(cfg_.ood_maha_thresh)) * double(cfg_.ood_maha_slope));
+                }
+                const double damp = std::clamp(std::max({s_js, s_e, s_maha}), 0.0, double(cfg_.ood_max_damp));
                 if (damp > 0.0) {
                     const double inv_c = 1.0 / double(tr.probs.size());
                     for (float& p : tr.probs) p = float((1.0 - damp) * double(p) + damp * inv_c);
