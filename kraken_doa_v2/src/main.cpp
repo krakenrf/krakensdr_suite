@@ -290,6 +290,12 @@ int main(int argc, char* argv[]) {
     // (glibc only - the Windows C runtime's heap has no arenas to tune)
 #ifdef __GLIBC__
     mallopt(M_ARENA_MAX, 32);  // Allow up to 32 malloc arenas
+    // Big blocks (a packet's antenna is 128 KB) get their own pages, given back when freed.
+    // Unset, glibc raises this limit with every big block freed, and a decoder's backlog
+    // (67 MB for a second of 2.4 MHz and five antennas) stays in the threads' arenas for good:
+    // 464 MB held for nothing after hours on a Pi 4, malloc_trim hardly returns any
+    mallopt(M_MMAP_THRESHOLD, 128 * 1024);
+    mallopt(M_TRIM_THRESHOLD, 1024 * 1024);
 #endif
 
     // Take over the terminal for the live dashboard BEFORE the heavy init below,
