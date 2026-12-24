@@ -178,11 +178,21 @@ bool request_allowed(uWS::HttpRequest* req) {
            });
 }
 
-template <typename Res>
-void refuse_request(Res* res, uWS::HttpRequest* req) {
+// at most one line per 10 s: a page of another site can ask in a loop
+void log_refused(uWS::HttpRequest* req) {
+    static std::atomic<int64_t> next_log_ms{0};
+    const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (now < next_log_ms.load(std::memory_order_relaxed)) return;
+    next_log_ms.store(now + 10000, std::memory_order_relaxed);
     std::cerr << "[WS] Refused cross-origin / unknown-host request (Host: "
               << req->getHeader("host") << ", Origin: " << req->getHeader("origin")
               << ") - set KRAKEN_ALLOWED_HOSTS to allow a name" << std::endl;
+}
+
+template <typename Res>
+void refuse_request(Res* res, uWS::HttpRequest* req) {
+    log_refused(req);
     res->writeStatus("403 Forbidden")->end("request refused");
 }
 
@@ -986,8 +996,7 @@ bool om_allowed(Res* res, uWS::HttpRequest* req) {
         return false;
     }
     if (!request_allowed(req)) {
-        std::cerr << "[WS] Refused cross-origin / unknown-host request (Host: " << req->getHeader("host")
-                  << ", Origin: " << req->getHeader("origin") << ") - set KRAKEN_ALLOWED_HOSTS to allow a name" << std::endl;
+        log_refused(req);
         om_send(res, offmap::Reply{403, "request refused", "", false});
         return false;
     }
