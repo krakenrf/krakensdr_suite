@@ -147,7 +147,7 @@ the covariance, *now* = everything. Pi 4 (1.8 GHz) with a calibrated KrakenSDR,
 |---|---|---|---|---|
 | 2.4 MHz, narrow FM | 190 / 103 | 88 / 66 | 60 / 65 | 57 / 62 |
 | 2.4 MHz, DIGITAL, no decoder | 190 / 103 | 65 / 65 | 39 / 67 | 35 / 62 |
-| 2.4 MHz, ADS-B plugin (its own CPU not counted) | - | 64 / - | - | 36 / - |
+| 2.4 MHz, ADS-B plugin (kraken_doa / the plugin; 2 runs of 20 s) | - | 122-187 / 46-69 | - | 75-76 / 31 |
 | narrow FM | 50 / 65 | 44 / 66 | 43 / 65 | 41 / 63 |
 | wideband FM | 69 / 65 | 50 / 64 | 51 / 65 | 48 / 64 |
 | three VFOs | - | 58 / 65 | 58 / 65 | 56 / 62 |
