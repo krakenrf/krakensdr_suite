@@ -95,6 +95,22 @@ void LoraRx::reset() {
     pending_ = false;
 }
 
+// The preamble symbol at a, dechirped, at `tone` (bins): its energy per sample over the part of the
+// window a symbol that begins t0 chips into it (t0 < 0: before it) fills
+double LoraRx::tone_energy(int64_t a, double tone, double t0) const {
+    const int i0 = std::clamp(static_cast<int>(t0 * os_), 0, L_ - 1), i1 = std::clamp(L_ + static_cast<int>(std::min(0.0, t0) * os_), i0 + 1, L_);
+    const float qs = invert_ ? -1.f : 1.f;
+    const std::complex<double> st = std::polar(1.0, -2.0 * M_PI * tone / L_);
+    std::complex<double> ph(1, 0), sum(0, 0);
+    for (int i = i0; i < i1; i++) {
+        const cf x = ring_->buf[static_cast<size_t>((a + i) & ring_->mask)];
+        const cf v = cf(x.real(), qs * x.imag()) * down_[static_cast<size_t>(i)];
+        sum += std::complex<double>(v) * ph;
+        ph *= st;
+    }
+    return std::norm(sum) / (i1 - i0);
+}
+
 int LoraRx::demod_bin(int64_t a, bool use_up, float* pk, float* mean, float* frac, double derot_bins) {
     const cf* ref = use_up ? up_.data() : down_.data();
     const cf* rb = ring_->buf;
@@ -287,10 +303,25 @@ int LoraRx::decode_from(int64_t preamble_start, std::vector<Frame>& out) {
     // timing error and the frequency offset are equal and opposite in CSS) -
     // so the data needs NO further bin subtraction. b_up ~= 0 and b_down ~= 2*cfo.
     const int64_t data_start = sfd + static_cast<int64_t>(std::llround(2.25 * L_));
-    // report the carrier offset: half the SFD down-peak (relative to b_up),
-    // wrapped to +-N/2, plus the sub-bin part (inverted IQ: mirrored).
-    int d2 = cmod(b_down - b_up);
-    double cfo_val = 0.5 * (d2 > N_ / 2 ? d2 - N_ : d2) + 0.5 * (bdown_f - bup_f);
+    // The symbols begin t0 chips into the window: a preamble symbol peaks at bin cfo - t0, a down-chirp
+    // of the SFD at cfo + t0. So 2 t0 is known modulo N, t0 modulo N / 2 - and the carrier with it modulo
+    // half the bandwidth (a search probe can sit more than a quarter of it beside the signal). The
+    // preamble tells which: its symbols fill the window from t0 on, or up to N + t0 (t0 < 0).
+    const int d2 = cmod(b_down - b_up);
+    const double tone = (b_up > N_ / 2 ? b_up - N_ : b_up) + bup_f;
+    double t0 = 0.5 * (d2 > N_ / 2 ? d2 - N_ : d2) + 0.5 * (bdown_f - bup_f);
+    {
+        const double other = t0 + (t0 > 0 ? -0.5 : 0.5) * N_;
+        double e_this = 0, e_other = 0;
+        for (int k = 3; k <= 5; k++) {
+            const int64_t a = sfd - static_cast<int64_t>(k) * L_;
+            if (a < oldest || (k > 3 && a < astart)) break;
+            e_this += tone_energy(a, tone, t0);
+            e_other += tone_energy(a, tone, other);
+        }
+        if (e_other > 1.4 * e_this) t0 = other;
+    }
+    const double cfo_val = std::remainder(t0 + tone, N_);   // (inverted IQ: mirrored)
     const double cfo_hz = (invert_ ? -1.0 : 1.0) * cfo_val / N_ * bw_;
 
     const bool ldro = ldro_auto_ && ((double)N_ / bw_ >= 0.016);   // symbol time >= 16 ms
