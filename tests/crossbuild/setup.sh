@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# tests/crossbuild/setup.sh - what the Windows and macOS test builds need, on a
-# Linux x86_64 PC, without root: about 6 GB in ~/.cache/kraken_toolchains
+# tests/crossbuild/setup.sh - what the Windows, macOS and other Linux test builds need, on a
+# Linux x86_64 PC, without root: about 8 GB in ~/.cache/kraken_toolchains
 # (KRAKEN_TOOLCHAINS names another folder). Run it again to update; delete the
 # folder to undo it. Nothing outside that folder is changed.
 #
 #   arch/     a small Arch Linux in a folder (entered with bubblewrap): its
 #             mingw-w64 GCC is the same release as MSYS2's, and Wine runs the result
 #   ucrt64/   MSYS2's own UCRT64 libraries, the packages windows/build.sh installs
+#   debian/   Debian stable: its arm64 cross compiler, the arm64 libraries that
+#             install.sh installs on a Raspberry Pi, and qemu to run the result
 #   zig/      clang + the macOS libc headers, for the macOS build
 #   brew/     Homebrew's arm64 libraries, the packages install.sh installs
 #   src/      the sources both builds fetch (librtlsdr fork, uWebSockets, liquid-dsp)
@@ -43,11 +45,13 @@ say "Compilers and Wine (pacman)"
 in_arch bash -c "
 printf 'Server = %s/\$repo/os/\$arch\nServer = https://geo.mirror.pkgbuild.com/\$repo/os/\$arch\n' '$MIRROR' > /etc/pacman.d/mirrorlist
 rm -f /var/lib/pacman/db.lck
-for i in 1 2 3; do pacman -Syu --noconfirm --needed base-devel git cmake ninja mingw-w64-gcc wine python python-numpy ccache rsync nodejs && break; done
+for i in 1 2 3; do pacman -Syu --noconfirm --needed base-devel git cmake ninja libusb eigen openssl opus libjpeg-turbo zlib sqlite mingw-w64-gcc wine python python-numpy ccache rsync nodejs && break; done
 yes | pacman -Scc >/dev/null 2>&1; x86_64-w64-mingw32-g++ --version | head -1" | tail -1
 
 say "MSYS2 UCRT64 libraries"
 python3 -I "$HERE/fetch_packages.py" msys2 "$TC/ucrt64" "$ROOT/windows/build.sh"
+say "Debian arm64 libraries and cross compiler"
+python3 -I "$HERE/fetch_packages.py" debian "$TC/debian" "$ROOT/install.sh"
 say "zig"
 python3 -I "$HERE/fetch_packages.py" zig "$TC/zig"
 say "Homebrew libraries (arm64)"

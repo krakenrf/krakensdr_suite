@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""fetch_packages.py msys2 DEST windows/build.sh | zig DEST | brew DEST
+"""fetch_packages.py msys2 DEST windows/build.sh | zig DEST | brew DEST | debian DEST install.sh
 
 The newest libraries the builds use, each checked against the checksum its
 publisher lists. msys2 reads the package list from windows/build.sh itself,
-so a package added there is fetched here too.
+debian from install.sh, so a package added there is fetched here too.
 """
 import concurrent.futures
 import hashlib
 import io
 import json
+import lzma
 import os
 import re
 import shutil
@@ -22,6 +23,11 @@ PRE = 'mingw-w64-ucrt-x86_64-'
 # the toolchain itself: the Arch folder's
 MSYS_OWN = {'gcc', 'cmake', 'ninja', 'pkgconf'}
 BREW = ['opus', 'openssl@3', 'sqlite', 'libusb', 'eigen', 'jpeg-turbo', 'zlib']
+
+DEB = 'https://deb.debian.org/debian/'
+# this PC's programs in the Debian folder: Debian's own arm64 cross compiler, and qemu to run the result
+DEB_TOOLS = ('base-files bash dash coreutils sed grep gawk findutils diffutils tar gzip xz-utils file hostname procps '
+             'make cmake pkgconf git python3 python3-numpy ccache qemu-user g++-aarch64-linux-gnu').split()
 
 
 def get(url, headers=None):
@@ -129,5 +135,75 @@ def brew(dest):
     put(tmp, dest)
 
 
+def deb_index(arch, release):
+    path = 'main/binary-%s/Packages.xz' % arch
+    data = get(DEB + 'dists/stable/' + path)
+    check(data, re.search(r'^ ([0-9a-f]{64}) +\d+ %s$' % re.escape(path), release, re.M).group(1), path)
+    pkgs, virtual = {}, {}
+    for part in lzma.decompress(data).decode().split('\n\n'):
+        d = dict(x.split(': ', 1) for x in part.split('\n') if ': ' in x and x[0] != ' ')
+        if d:
+            pkgs[d['Package']] = d
+            for v in d.get('Provides', '').split(','):
+                virtual.setdefault(re.split(r'[ (]', v.strip())[0], d['Package'])
+    return pkgs, virtual
+
+
+def deb_closure(want, pkgs, virtual, needed=True):
+    """want and all they depend on (no version solving: one release fits together)"""
+    out, todo = {}, list(want)
+    while todo:
+        alts = [re.split(r'[ (:]', a.strip())[0] for a in todo.pop().split('|')]
+        n = next((a for a in alts if a in pkgs), None) or next((virtual[a] for a in alts if a in virtual), None)
+        if not n:
+            if needed:
+                sys.exit('Debian stable has no package %s' % alts[0])
+            continue
+        if n not in out:
+            out[n] = pkgs[n]
+            todo += [x for k in ('Pre-Depends', 'Depends') for x in pkgs[n].get(k, '').split(',') if x.strip()]
+    return out
+
+
+def debian(dest, install_sh):
+    """a folder with this PC's compiler and tools plus the arm64 libraries that
+    install.sh asks apt for (its -dev packages): unpacked only, no package's
+    install script runs"""
+    with open(install_sh) as f:
+        listed = f.read().split('\nPACKAGES=(')[1].split('\n)')[0]
+    libs = [w for w in re.sub('#.*', '', listed).split() if w.endswith('-dev')]
+    release = get(DEB + 'dists/stable/Release').decode()
+    host, target = deb_index('amd64', release), deb_index('arm64', release)
+    todo = list(deb_closure(libs + ['libstdc++6', 'libgcc-s1'], *target).values()) + list(deb_closure(DEB_TOOLS, *host).values())
+    print('   Debian %s: %d packages' % (re.search('^Version: (.*)$', release, re.M).group(1), len(todo)))
+    tmp = fresh(dest)
+    # (base-files first: /bin, /lib ... are links into /usr, which the others unpack through)
+    todo.sort(key=lambda d: (d['Package'] != 'base-files', d['Architecture'] != 'arm64'))
+    with concurrent.futures.ThreadPoolExecutor(8) as ex:
+        for d, data in zip(todo, ex.map(lambda d: get(DEB + d['Filename']), todo)):
+            check(data, d['SHA256'], d['Package'])
+            pos = 8                              # an ar archive: 60-byte headers, even offsets
+            while data[pos:pos + 8] != b'data.tar':
+                pos += 60 + (int(data[pos + 48:pos + 58]) + 1) // 2 * 2
+            size, name = int(data[pos + 48:pos + 58]), data[pos:pos + 16].decode().strip(' /')
+            body = data[pos + 60:pos + 60 + size]
+            if name.endswith('.xz'):
+                body = lzma.decompress(body)
+            deb_unpack(body, tmp, name.endswith('.zst'))
+    for link, to in (('usr/bin/awk', 'gawk'), ('usr/bin/sh', 'dash')):
+        if not os.path.lexists(os.path.join(tmp, link)):
+            os.symlink(to, os.path.join(tmp, link))
+    put(tmp, dest)
+
+
+def deb_unpack(data, dest, zst):
+    if zst:
+        data = subprocess.run(['zstd', '-dc'], input=data, stdout=subprocess.PIPE, check=True).stdout
+    # GNU tar: it keeps to DEST through the links of base-files (--keep-directory-symlink)
+    subprocess.run(['tar', 'x', '-C', dest, '--no-same-owner', '--no-same-permissions', '--keep-directory-symlink',
+                    '--exclude=./dev/*', '--exclude=./usr/share/doc', '--exclude=./usr/share/man', '--exclude=./usr/share/locale'],
+                   input=data, check=True)
+
+
 if __name__ == '__main__':
-    {'msys2': msys2, 'zig': zig, 'brew': brew}[sys.argv[1]](*sys.argv[2:])
+    {'msys2': msys2, 'zig': zig, 'brew': brew, 'debian': debian}[sys.argv[1]](*sys.argv[2:])

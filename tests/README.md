@@ -13,6 +13,23 @@ suites side by side. Logs and scratch files: `tests/out/<suite>/`. A suite
 that can't run here is reported as SKIPPED with the reason, never as passed.
 No test uses a KrakenSDR, the live ports (8070 - 8092) or the live settings.
 
+## The other systems' builds (`final`)
+
+Once, and again to update them: `tests/crossbuild/setup.sh` (8 GB in
+`~/.cache/kraken_toolchains`, no root; delete the folder to undo it).
+
+| Suite | Build | Its programs run |
+|---|---|---|
+| `build-linux-arm64` | Raspberry Pi: Debian stable's compiler and arm64 libraries, for a Pi 4 (`KT_CPU` names another CPU) | under qemu |
+| `build-linux-arch` | Arch Linux: the newest compiler and libraries | yes |
+| `build-windows` | `windows/build.sh` with MSYS2's libraries and its GCC release | under Wine |
+
+Each starts every program and has the receiver find a known bearing. The
+first run takes 10 - 20 minutes a system, later ones 1 - 6 (ccache). Another
+commit than the checkout: `CROSSBUILD_REV=<commit> tests/crossbuild/windows.sh
+WORK_DIR` (or `linux.sh arm64 WORK_DIR`). Not covered: real USB, drivers,
+speed on a Pi, Windows' own console and firewall.
+
 ## Writing a suite
 
 `tests/suites/<name>/suite.json`:
