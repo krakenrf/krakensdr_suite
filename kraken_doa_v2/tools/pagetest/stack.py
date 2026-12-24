@@ -222,16 +222,27 @@ class Stack:
                 'KRAKEN_DOA_VERBOSE_LOG': '1', 'KRAKEN_DOA_NO_TUI': '1',
             })
             env.update(self.env)
-            rx_log = open(os.path.join(run, 'rx.log'), 'ab')
-            p = subprocess.Popen([exe_link] + self.args, stdin=subprocess.DEVNULL, stdout=rx_log, stderr=rx_log,
-                                 start_new_session=True, cwd=cwd, env=env)
-            pids['receiver'] = p.pid
-            self._save(base, pids)
-            self._wait_listen(p, [ports['web']], sec, 'receiver', os.path.join(run, 'rx.log'))
+            self._rx = ([exe_link] + self.args, cwd, env)
+            self._run_receiver(sec)
         except Exception:
             self.stop()
             raise
         return self
+
+    def _run_receiver(self, sec):
+        cmd, cwd, env = self._rx
+        log = os.path.join(self.scratch, 'run', 'rx.log')
+        with open(log, 'ab') as f:
+            p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=f, stderr=f, start_new_session=True, cwd=cwd, env=env)
+        self.state['pids']['receiver'] = p.pid
+        self._save(self.state['base'], self.state['pids'])
+        self._wait_listen(p, [self.state['ports']['web']], sec, 'receiver', log)
+
+    def restart_receiver(self, sec=60):
+        """the receiver alone stopped and started again in its folder: what it saved is there again"""
+        if not stop_pid(self.state['pids'].get('receiver'), self.name):
+            raise RuntimeError('the receiver does not stop')
+        self._run_receiver(sec)
 
     def _save(self, base, pids):
         with open(self.state_file, 'w') as f:

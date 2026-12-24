@@ -92,6 +92,10 @@ class Receiver:
                 raise rig.Died('the %s ended by itself. The end of its log:\n%s' % (
                     self.name if who == 'receiver' else 'fake heimdall', rig.tail(os.path.join(self.run, 'run', log))))
 
+    def restart(self):
+        """the receiver alone, in its folder; heimdall goes on"""
+        self.st.restart_receiver()
+
     def ask_stop(self):
         for pid in self.st.state.get('pids', {}).values():
             if alive(pid) and (self.name in stack.cmdline(pid) or 'fake_heimdall.py' in stack.cmdline(pid)):

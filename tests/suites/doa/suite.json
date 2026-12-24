@@ -1,0 +1,10 @@
+{
+  "title": "Bearings end to end: fake dongles, the real heimdall, the real kraken_doa",
+  "tier": "full",
+  "cmd": ["python3", "run.py"],
+  "timeout_s": 900,
+  "cores": 5,
+  "build": ["heimdall_v2", "kraken_doa_v2"],
+  "python": ["numpy"],
+  "tools": ["g++", "make", "ss"]
+}

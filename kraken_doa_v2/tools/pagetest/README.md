@@ -41,7 +41,7 @@ finally:
 
 | File | What |
 |---|---|
-| `stack.py` | `Stack(...).start()` / `.stop()`, or `stack.py start / stop / info <scratch>`: the fake heimdall + the TEST receiver, a free port block, pid files, `stack.json` |
+| `stack.py` | `Stack(...).start()` / `.stop()` / `.restart_receiver()`, or `stack.py start / stop / info <scratch>`: the fake heimdall + the TEST receiver, a free port block, pid files, `stack.json` |
 | `fake_heimdall.py` | 8091 MCHQ packets of a coherent array scene in real time (CW / AM / FM / NBFM / WBFM / band signals at given bearings, noise source flag, calibration stale flag, multipath, array errors; the scene file is re-read when it changes) and 8092 (status at 2 Hz, `set_frequency` followed); every command logged to `fh_cmds.jsonl` |
 | `cdp.py` | `Browser` / `Page`: DevTools over a pipe (no port), real mouse / touch / key input, `ev` / `wait`, screenshots, downloads, tooltips, WebSocket frames and page errors collected |
 | `selftest.py` | the kit's check and a worked example |
