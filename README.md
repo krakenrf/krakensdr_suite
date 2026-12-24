@@ -1265,7 +1265,7 @@ The suite is made of separate programs under different licences (details:
   [GNU General Public License v3 or later](heimdall_v2/LICENSE).
 - The **plugin SDK** (`kraken_doa_v2/plugins/sdk/`, `plugins/SDK.md`, the
   Windows / macOS helpers in `win/` and `mac/`) and the build, install and
-  run scripts: MIT.
+  run scripts and the tests (`tests/`): MIT.
 - A **decoder plugin with its own `LICENSE` file** is a separate program
   under that licence: the ISM device decoder (`kraken_doa_v2/plugins/ism/`,
   following rtl_433's decoders) is under the

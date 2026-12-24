@@ -12,6 +12,7 @@ It builds both apps first (`--no-build` tests what is there), then runs the
 suites side by side. Logs and scratch files: `tests/out/<suite>/`. A suite
 that can't run here is reported as SKIPPED with the reason, never as passed.
 No test uses a KrakenSDR, the live ports (8070 - 8092) or the live settings.
+Licence: MIT.
 
 ## The other systems' builds (`final`)
 

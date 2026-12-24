@@ -231,7 +231,7 @@ once). Every consumer masks the low byte.
   app's `THIRD_PARTY_NOTICES.md`; a compiled-in dependency also goes into
   `scripts/collect-licenses.sh`.
 - `heimdall_v2/`, `gr-krakensdr_v2/`: GPL-3.0-or-later. `plugins/sdk/`,
-  `win/`, root scripts, `docker/`, `windows/`, `pi-image/`, `scripts/`, `.githooks/`,
+  `win/`, root scripts, `docker/`, `windows/`, `pi-image/`, `scripts/`, `tests/`, `.githooks/`,
   `.github/`: MIT. `kraken_doa_v2/web_vendor/`: third-party files, each
   under its own licence (and everything bundled in them: rows + texts in
   `THIRD_PARTY_NOTICES.md`).
