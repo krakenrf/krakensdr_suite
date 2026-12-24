@@ -1,0 +1,3 @@
+#!/bin/sh
+# the oldest macOS the suite supports (docs/dev/macos.md)
+echo "$KM_MACOS"

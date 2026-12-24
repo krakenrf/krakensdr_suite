@@ -22,9 +22,10 @@ Once, and again to update them: `tests/crossbuild/setup.sh` (8 GB in
 |---|---|---|
 | `build-linux-arm64` | Raspberry Pi: Debian stable's compiler and arm64 libraries, for a Pi 4 (`KT_CPU` names another CPU) | under qemu |
 | `build-linux-arch` | Arch Linux: the newest compiler and libraries | yes |
+| `build-macos` | `install.sh` for Apple Silicon, macOS 12 and later; every file again with the oldest compiler supported, the platform code for Intel | no: there is no way to run them here |
 | `build-windows` | `windows/build.sh` with MSYS2's libraries and its GCC release | under Wine |
 
-Each starts every program and has the receiver find a known bearing. The
+Where they run, every program is started and the receiver has to find a known bearing. The
 first run takes 10 - 20 minutes a system, later ones 1 - 6 (ccache). Another
 commit than the checkout: `CROSSBUILD_REV=<commit> tests/crossbuild/windows.sh
 WORK_DIR` (or `linux.sh arm64 WORK_DIR`). Not covered: real USB, drivers,

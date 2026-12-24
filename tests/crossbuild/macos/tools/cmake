@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# cmake as on a Mac: only the configure step needs the cross-compile settings
+case ${1:-} in
+    --build|-E|-P|--install|--version|'') exec /usr/bin/cmake "$@" ;;
+esac
+exec /usr/bin/cmake -DCMAKE_TOOLCHAIN_FILE="$KM_HERE/toolchain.cmake" "$@"
