@@ -251,6 +251,51 @@ def silent():
     h.stop()
 
 
+def again(h, what):
+    """calibrated within 45 s, and in step"""
+    try:
+        time.sleep(1)
+        h.wait_calibrated(5, sec=45)
+    except (AssertionError, rig.Died) as e:
+        check(what + ': calibrated again within 45 s', False, str(e)[:300])
+        return False
+    rig.aligned(h, what, check, 5)
+    return True
+
+
+def left():
+    """coherent mode left as the recovery starts, the silent dongle back in the other mode, coherent mode again"""
+    h = heimdall('left', 10).start()
+    h.do('set_stability_delay', delay_ms=200)
+    h.wait_calibrated(5)
+    for mode, dev, away in (('independent', 4, 1.5), ('wideband', 2, 1.5)):
+        h.ctl(stall=[dev])
+        h.wait(lambda s: s['recovering'], 60, 'heimdall to notice the silent dongle')
+        h.do('set_operating_mode', mode=mode)
+        time.sleep(away)
+        h.ctl(stall=[])
+        time.sleep(1.5)
+        h.do('set_operating_mode', mode='coherent')
+        if not again(h, 'dongle %d silent as coherent mode is left for %s' % (dev, mode)):
+            break
+    h.stop()
+
+
+def slip():
+    """a packet lost that nothing counts, right after a recalibration has paired the streams (a flush on a
+    busy computer does the same): no correlation peak, and no servo pulls a whole packet in"""
+    h = heimdall('slip', 11).start()
+    h.wait_calibrated(5)
+    for dev in (2, 0):
+        n = h.log_text().count('servo engaged')
+        h.do('reset_lag_compensation')
+        h.until(lambda: h.log_text().count('servo engaged') >= n + 4, 20, 'the servos to start')
+        h.once(dev, lose=1)
+        if not again(h, 'a packet of dongle %d lost during the recalibration' % dev):
+            break
+    h.stop()
+
+
 def generic():
     """dongles without a KrakenSDR's serials: independent receivers, and no GPIO is ever written"""
     h = heimdall('generic', 2, args=(), devices=2, serials='00000001,77771111').start()
@@ -497,7 +542,7 @@ def main():
         check('the rig builds', False, e)
         check.exit()
     only = sys.argv[1:]
-    todo = [f for f in (modes, faults, silent, generic, ext_noise, settings, manual, scanner, kerberos) if not only or f.__name__ in only]
+    todo = [f for f in (modes, faults, silent, left, slip, generic, ext_noise, settings, manual, scanner, kerberos) if not only or f.__name__ in only]
     check.side_by_side([(f.__name__, f) for f in todo])
     check.exit()
 

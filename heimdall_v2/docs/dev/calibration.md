@@ -44,7 +44,9 @@ the **register-only** actuator `rtlsdr_set_sample_freq_correction_f()`
   in ~25 s; −10,635 under full CPU load converged monotonically, zero
   coherence events.
 
-**No-peak warning (added 2026-11-13; warning only)**: the correlator sees
+**No-peak warning (added 2026-11-13; since 2026-12-25 the watchdog also pairs
+the streams again after ~1 s without a peak, `longest_without_peak` in
+`coherence-recovery.md`)**: the correlator sees
 lags within ±`NUM_SAMPLES` (16384) and the peak shrinks with the block
 overlap. If the dongles' streams are paired further apart than that, there is
 no peak at all: the servo chases noise (readings jump by thousands of samples,

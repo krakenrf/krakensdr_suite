@@ -670,6 +670,35 @@ static bool streams_delivering() {
     return true;
 }
 
+// The longest a channel has been acquiring its lag without any correlation peak
+// (seconds of servoing; 0 = every acquiring channel sees one): its stream is a
+// packet or more off, and no servo pulls that in. The median of the last
+// NO_PEAK_RECENT readings, so neither a stale set nor one bad reading counts.
+static constexpr int NO_PEAK_RECENT = 12;
+static_assert(NO_PEAK_RECENT <= LAG_NO_PEAK_READINGS);
+
+static float longest_without_peak(int* channel) {
+    const auto now = std::chrono::steady_clock::now();
+    const int n = std::min(active_num_elements.load(), static_cast<int>(devices.size()));
+    float longest = 0.0f;
+    for (int i = 0; i < n; i++) {
+        if (!devices[i] || i == REF_CHANNEL) continue;
+        std::lock_guard<std::mutex> lock(devices[i]->compensation_mutex);
+        const auto& comp = devices[i]->compensation;
+        if (comp.state != LagCompensatorState::SERVOING || comp.peak_ring_count < NO_PEAK_RECENT ||
+            now - comp.acq_last_reading > std::chrono::seconds(1)) continue;   // (FFT off, noise off: no reading)
+        float r[NO_PEAK_RECENT];
+        for (int k = 0; k < NO_PEAK_RECENT; k++)
+            r[k] = comp.peak_ratio_ring[(comp.peak_ring_count - 1 - k) % LAG_NO_PEAK_READINGS];
+        std::nth_element(r, r + NO_PEAK_RECENT / 2, r + NO_PEAK_RECENT);
+        if (r[NO_PEAK_RECENT / 2] < LAG_NO_PEAK_RATIO && comp.acq_active_s > longest) {
+            longest = comp.acq_active_s;
+            *channel = i;
+        }
+    }
+    return longest;
+}
+
 // Watchdog thread: drives coherence recovery off the coherence_lost flag.
 // Debounced so it runs only one recovery at a time, but an event that fires
 // DURING a recovery is NOT lost - it is peeked (not consumed) and acted on once
@@ -677,7 +706,11 @@ static bool streams_delivering() {
 // have paired the streams - a dongle silent during it, or a loss since it began:
 // the silent dongle comes back whole packets off, no lag servo can pull that in,
 // and the recovery would only end at its cap. It starts over as soon as every
-// dongle has delivered for RECOVERY_RESTART_STEADY. A recovery that never converges is force-aborted
+// dongle has delivered for RECOVERY_RESTART_STEADY. So does one that coherent mode
+// was left during (a dongle silent at its flush may have come back meanwhile), once
+// the mode is back, and - after 1 s, then 2, 4 ... s of servoing, within the same
+// 120 s cap - one with a channel that has no correlation peak: a flush on a busy
+// computer can cut the streams a packet apart. A recovery that never converges is force-aborted
 // after a cap, with the noise source switched back off so a wedged recal can't
 // leave it energized on the good channels.
 void coherence_watchdog() {
@@ -686,6 +719,7 @@ void coherence_watchdog() {
     bool recovery_forced = false;    // the running recovery's trigger (recover_coherence's argument)
     bool recovery_unpaired = false;  // its flush can't have paired the streams
     std::chrono::steady_clock::time_point last_silent{};
+    float no_peak_patience = 1.0f;   // s of servoing without a peak before the streams are paired again
     constexpr auto RECOVERY_RESTART_STEADY = std::chrono::milliseconds(200);   // soon: a servo on noise walks its channel off
 
     while (global_running) {
@@ -753,22 +787,45 @@ void coherence_watchdog() {
             forced = force_recalibration.exchange(false, std::memory_order_acq_rel);
         }
 
+        // (never on a calibration the user runs step by step: a manual step says so itself)
+        const bool calibrates = operating_mode.load() == OperatingMode::COHERENT && !discrete_scanner.enabled.load() &&
+                                !calibration_held() && !manual_calibration_mode() &&
+                                bias_tee_enabled.load(std::memory_order_acquire);   // (off after the abort above)
+        int peakless = -1;
+        const bool no_peak = calibrates && longest_without_peak(&peakless) >= no_peak_patience;
         if (!recovering) {
             recovery_unpaired = false;
-        } else if (operating_mode.load() == OperatingMode::COHERENT && !discrete_scanner.enabled.load() &&
-                   !calibration_held()) {
+            no_peak_patience = 1.0f;
+            if (no_peak && !coh && !forced && !kerberos_manual_cal_only()) {
+                // (the acquisition at the start or after an element-count change)
+                signal_coherence_lost(("channel " + std::to_string(peakless) + " has no correlation peak: its stream is a packet or more off").c_str());
+                coh = coherence_lost.exchange(false, std::memory_order_acq_rel);
+            }
+        } else if (operating_mode.load() != OperatingMode::COHERENT) {
+            recovery_unpaired = true;
+            last_silent = now;
+        } else if (!discrete_scanner.enabled.load() && !calibration_held()) {
             if (!streams_delivering()) {
                 recovery_unpaired = true;
                 last_silent = now;
             }
             if ((recovery_unpaired || coh) && now - last_silent >= RECOVERY_RESTART_STEADY) {
-                std::cerr << "Coherence watchdog: a dongle was silent or lost samples during the recovery - "
-                             "every stream delivers again, starting over" << std::endl;
+                std::cerr << "Coherence watchdog: a dongle was silent or lost samples, or coherent mode was left, during the recovery - "
+                             "every stream delivers now, starting over" << std::endl;
                 // (consumed first: a loss from here on is a new one)
                 coherence_lost.store(false, std::memory_order_release);
                 recovery_started = now;
+                no_peak_patience = 1.0f;
                 recover_coherence(recovery_forced);
                 recovery_unpaired = !streams_delivering();
+                last_silent = std::chrono::steady_clock::now();
+                continue;
+            }
+            if (no_peak && !recovery_unpaired) {
+                std::cerr << "Coherence watchdog: channel " << peakless << " has no correlation peak after "
+                          << no_peak_patience << " s - its stream is a packet or more off, pairing the streams again" << std::endl;
+                no_peak_patience *= 2.0f;   // (recovery_started stays: the 120 s cap ends a channel that never has one)
+                recover_coherence(recovery_forced);
                 last_silent = std::chrono::steady_clock::now();
                 continue;
             }
