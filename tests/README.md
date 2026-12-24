@@ -13,6 +13,13 @@ suites side by side. Logs and scratch files: `tests/out/<suite>/`. A suite
 that can't run here is reported as SKIPPED with the reason, never as passed.
 No test uses a KrakenSDR, the live ports (8070 - 8092) or the live settings.
 
+The decoder suites keep the signals they generated in
+`~/.cache/kraken_tests/signals` (~26 GB; `KT_SIGNAL_CACHE` = another folder,
+`KT_SIGNAL_CACHE_GB` = its limit, 40): the first `full` run makes them all and
+takes far longer. A signal is made again when its generator or its entry in
+`testsignals.json` changes. Decoders run in real time: on an overloaded
+machine a miss is tried again alone, and the result says so.
+
 ## Writing a suite
 
 `tests/suites/<name>/suite.json`:

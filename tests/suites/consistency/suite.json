@@ -1,0 +1,1 @@
+{"title": "Things kept equal in two places, page scripts parse, settings list, Docker lists", "tier": "quick", "cmd": ["python3", "run.py"], "build": ["kraken_doa_v2"]}
