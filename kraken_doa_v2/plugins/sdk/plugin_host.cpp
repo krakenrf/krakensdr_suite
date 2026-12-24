@@ -2112,6 +2112,13 @@ struct ByteSource {
     }
 };
 
+// A float recording can hold NaN / inf (another program's mark for a gap): one
+// would stay in every filter and average for good. 0 instead, as kraken_doa's
+// own playback does (what --serve gets is finite)
+inline kp::cf finite_iq(const float* iq) {
+    return {std::isfinite(iq[0]) ? iq[0] : 0.0f, std::isfinite(iq[1]) ? iq[1] : 0.0f};
+}
+
 // A one-antenna recording (cf32, cu8, cs16, 16 / 24-bit or float IQ WAV) as
 // complex float, read block by block where asked (the selected range
 // [s0, s1) of --start / --seconds). The checks and messages are the ones the
@@ -2196,7 +2203,7 @@ struct IqFile {
             if (kind == 0) {
                 float iq[2];
                 memcpy(iq, d + k * 8, 8);
-                v = {iq[0], iq[1]};
+                v = finite_iq(iq);
             } else if (kind == 1) {
                 int16_t iq[2];
                 memcpy(iq, d + k * 4, 4);
@@ -2274,7 +2281,7 @@ struct McReader {
                 if (kind == 0) {
                     float iq[2];
                     memcpy(iq, d, 8);
-                    o[i] = {iq[0], iq[1]};
+                    o[i] = finite_iq(iq);
                 } else if (kind == 1) {
                     int16_t iq[2];
                     memcpy(iq, d, 4);
@@ -2612,7 +2619,7 @@ int test_array(const std::string& path, std::string fmt, double rate, int channe
             if (fmt == "cf32") {
                 float iq[2];
                 memcpy(iq, raw.data() + i * 8, 8);
-                x[i] = {iq[0], iq[1]};
+                x[i] = finite_iq(iq);
             } else if (fmt == "cs16") {
                 int16_t iq[2];
                 memcpy(iq, raw.data() + i * 4, 4);

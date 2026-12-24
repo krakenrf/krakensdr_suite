@@ -374,7 +374,8 @@ private:
             host.event(std::string("[") + CH_NAME[f.ch] + "] type " + std::to_string(type) + " " + std::to_string(mmsi) +
                        (v.name.empty() ? "" : " " + v.name) + (what.empty() ? "" : ": " + what), 0.0);
         if (host.raw_wanted())
-            host.raw(ais::nmea(bits, CH_NAME[f.ch], static_cast<int>(nmea_seq_++)) + fmt(" %.1f", lvl));
+            host.raw(ais::nmea(bits, CH_NAME[f.ch], static_cast<int>(nmea_seq_++)) +
+                     (std::isfinite(lvl) ? fmt(" %.1f", lvl) : std::string()));
         host.fact("Last message", std::to_string(mmsi) + (v.name.empty() ? "" : " " + v.name) + " (type " +
                                       std::to_string(type) + ", channel " + CH_NAME[f.ch] + ")");
         update_outputs(v);
@@ -480,7 +481,7 @@ private:
                 if (v.cls.empty()) v.cls = "Class A";
                 v.status = static_cast<int>(m.u(40, 4));
                 v.sog = m.u(79, 6) < 63 ? static_cast<float>(m.u(79, 6)) : NAN;
-                v.cog = m.u(85, 9) < 511 ? static_cast<float>(m.u(85, 9)) : NAN;
+                v.cog = m.u(85, 9) < 360 ? static_cast<float>(m.u(85, 9)) : NAN;
                 if (ais::position(m, 44, 62, &lat, &lon, 18, 17, 600.0)) set_pos(v, lat, lon);
                 return "long-range position";
             default:

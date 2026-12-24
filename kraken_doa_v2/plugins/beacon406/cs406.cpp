@@ -109,7 +109,7 @@ bool offset(const Bits& m, int a, int min_bits, double* deg) {
     return true;
 }
 void set_pos(Message& g, bool south, double lat, bool west, double lon) {
-    g.has_pos = true;
+    g.has_pos = lat <= 90 && lon <= 180;   // (the fields reach further)
     g.lat = south ? -lat : lat;
     g.lon = west ? -lon : lon;
 }

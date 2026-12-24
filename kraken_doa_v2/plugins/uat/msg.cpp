@@ -90,7 +90,7 @@ bool decode_adsb(const uint8_t* f, int len, AdsbMsg& m) {
             if (rv & 0x200) m.vrate_fpm = -m.vrate_fpm;
         }
     } else if (m.ag == 2) {
-        if (r1) {
+        if (r1 & 0x3FF) {
             m.speed_ok = true;
             m.speed_kt = (r1 & 0x3FF) - 1;
         }

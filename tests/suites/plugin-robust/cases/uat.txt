@@ -1,0 +1,2 @@
+# NAME HEX: inputs that once broke this plugin's parsers (fuzz/<id>.cpp says what the bytes are)
+ground-speed 25010163b0b0b0b0b0b0b00247b0
