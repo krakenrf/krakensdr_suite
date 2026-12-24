@@ -85,15 +85,15 @@ static void proceed_after_scalar_convergence_locked() {
 // |f| <= FIT_BAND, CH0 a delta at DELAY (the conversion runs it as a plain
 // delay). Runs once, on a lag-compensation thread, after the measurement window
 // completes (single reader; the correlation thread has stopped writing). Writes
-// eq_coeff only - the caller publishes it (generation, then the single `ready`
-// flag, under state_mutex after verifying no recalibration intervened) and
+// `out` only - the caller publishes it (PerBinCalibration::publish, under
+// state_mutex after verifying no recalibration intervened) and
 // re-measures the band-average phase on the equalized stream (fold_after_eq).
 // The logged band-average phase per channel is the fit's own (pairwise)
 // prediction of how far the EQ moves it; the eigenvector reading moved by
 // more (the clipped noise source), hence the fold. Returns false when the
 // design refuses (logged with the reason; e.g. too few frequency groups above
 // the gate): the calibration then finishes without the EQ.
-static bool design_per_bin_equalizers() {
+static bool design_per_bin_equalizers(PerBinCalibration::Taps& out) {
     constexpr int L = PerBinCalibration::FIR_LEN;
     const int nch = std::min(per_bin_cal.num_channels, static_cast<int>(devices.size()));
     if (nch <= 0 || per_bin_cal.num_bins != CORRELATION_SIZE) return false;
@@ -110,7 +110,7 @@ static bool design_per_bin_equalizers() {
             if (!dev) continue;
             std::complex<double> dc(0.0, 0.0);
             for (int n = 0; n < L; n++) {
-                dev->eq_coeff[n] = Complex(static_cast<float>(taps[ch][n].real()), static_cast<float>(taps[ch][n].imag()));
+                out[ch][n] = Complex(static_cast<float>(taps[ch][n].real()), static_cast<float>(taps[ch][n].imag()));
                 dc += taps[ch][n];
             }
             const double off = ch < static_cast<int>(info.band_phase_deg.size()) ? info.band_phase_deg[ch] : 0.0;
@@ -1767,7 +1767,8 @@ void channel_lag_compensation_processor(int channel, CorrelationResult& correlat
 
                             const bool can_design = enabled && fft_on &&
                                 snaps >= PerBinCalibration::REQUIRED_SNAPSHOTS;
-                            const bool design_ok = can_design && design_per_bin_equalizers();
+                            PerBinCalibration::Taps taps{};
+                            const bool design_ok = can_design && design_per_bin_equalizers(taps);
 
                             std::lock_guard<std::mutex> lock(phase_compensation->state_mutex);
                             if (phase_compensation->state != PhaseCompensatorState::MEASURING_PER_BIN)
@@ -1780,10 +1781,7 @@ void channel_lag_compensation_processor(int channel, CorrelationResult& correlat
                             // a refused design is final: the same snapshots would be refused again
                             const bool refused = can_design && !design_ok;
                             if (design_ok) {
-                                // the taps are written; a new generation makes every conversion
-                                // thread restart its EQ history, then publish
-                                per_bin_cal.generation.fetch_add(1, std::memory_order_release);
-                                per_bin_cal.ready.store(true, std::memory_order_release);
+                                per_bin_cal.publish(taps);
                                 // the band-average phase again, on the equalized stream: fold the
                                 // next readings in, then verify as after the scalar calibration
                                 // (converged -> complete_phase_calibration_locked: per_bin_measured)

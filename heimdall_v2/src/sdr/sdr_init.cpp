@@ -1429,7 +1429,7 @@ static bool return_to_coherent_locked(const std::vector<std::unique_ptr<SDRDevic
                                tuners_changed_outside_coherent.load(std::memory_order_acquire);
             // The per-bin equalizer was dropped on the way out; with the tuners
             // back where it was measured, it goes back with the calibration (its
-            // taps are still in eq_coeff - no design runs outside coherent; a new
+            // taps are still the last published - no design runs outside coherent; a new
             // generation restarts the FIR history). Turned off meanwhile, or the
             // element count changed: the phasor holds the equalized stream's
             // band-average phase (fold_after_eq), so the calibration is STALE.
@@ -1443,8 +1443,7 @@ static bool return_to_coherent_locked(const std::vector<std::unique_ptr<SDRDevic
                               per_bin_cal.num_channels != active_num_elements.load();
                     if (!moved && !eq_lost) {
                         phase_compensation->per_bin_measured = true;
-                        per_bin_cal.generation.fetch_add(1, std::memory_order_release);
-                        per_bin_cal.ready.store(true, std::memory_order_release);
+                        per_bin_cal.publish_again();
                     }
                 }
             }

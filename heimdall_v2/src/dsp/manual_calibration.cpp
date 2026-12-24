@@ -74,7 +74,7 @@ struct Measurement {
     int channels = 0;
     std::array<Complex, NUM_DEVICES> phasor{};
     bool eq = false;
-    std::array<std::array<Complex, PerBinCalibration::FIR_LEN>, NUM_DEVICES> taps{};
+    PerBinCalibration::Taps taps{};
 };
 Measurement meas;                        // under manual_mutex
 bool meas_applied = false;               // under manual_mutex: the applied correction is `meas`
@@ -164,10 +164,7 @@ Measurement applied_now_locked() {
     m.channels = active_num_elements.load();
     for (int i = 0; i < NUM_DEVICES; i++) m.phasor[i] = phase_compensation->compensation_vector.load(i);
     m.eq = per_bin_cal.ready.load(std::memory_order_acquire);
-    if (m.eq) {
-        for (int i = 0; i < NUM_DEVICES && i < static_cast<int>(devices.size()); i++)
-            if (devices[i]) m.taps[i] = devices[i]->eq_coeff;
-    }
+    if (m.eq) m.taps = per_bin_cal.taps();
     return m;
 }
 
@@ -177,12 +174,7 @@ bool put_on_locked(const Measurement& m, bool& stale) {
     bool eq_used = false;
     for (int i = 0; i < NUM_DEVICES; i++) phase_compensation->compensation_vector.store(i, m.phasor[i]);
     if (m.eq && per_bin_cal.enabled.load(std::memory_order_acquire)) {
-        // the taps first, then a new generation (every conversion thread
-        // restarts its EQ history), then the single publish flag
-        for (int i = 0; i < NUM_DEVICES && i < static_cast<int>(devices.size()); i++)
-            if (devices[i]) devices[i]->eq_coeff = m.taps[i];
-        per_bin_cal.generation.fetch_add(1, std::memory_order_release);
-        per_bin_cal.ready.store(true, std::memory_order_release);
+        per_bin_cal.publish(m.taps);   // (every conversion thread restarts its EQ history)
         phase_compensation->per_bin_measured = true;
         eq_used = true;
     } else {

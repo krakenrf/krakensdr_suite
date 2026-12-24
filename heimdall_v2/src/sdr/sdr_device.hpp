@@ -100,11 +100,9 @@ struct SDRDevice {
     // values clipped at another gain)
     uint32_t frac_tail_epoch = ~0u;
 
-    // Optional per-bin phase-equalizer FIR (complex taps). Designed once at the
-    // end of calibration when per-bin mode is on; applied as the final hot-path
-    // stage only while per_bin_cal.enabled && per_bin_cal.ready (a single shared
-    // publish flag, so the whole channel set switches in/out atomically).
-    std::array<Complex, PerBinCalibration::FIR_LEN> eq_coeff{};
+    // The per-bin equalizer's history (its taps: PerBinCalibration::publish).
+    // The final hot-path stage, only while per_bin_cal.enabled &&
+    // per_bin_cal.ready.
     std::array<Complex, PerBinCalibration::FIR_LEN - 1> eq_tail{};
     // conversion thread only: the flush epoch and the design generation eq_tail
     // belongs to - another one restarts the EQ history (convblk::PlanarEq::fill)
