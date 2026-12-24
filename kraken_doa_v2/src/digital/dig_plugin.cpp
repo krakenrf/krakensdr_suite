@@ -136,24 +136,30 @@ void PluginRegistry::scan() {
                     pi.error = "--info failed (rebuild the plugin)";
                 } else {
                     std::string v;
+                    // a number in [lo, hi]; NaN (atof reads "nan") = lo: one in
+                    // the plugin list makes all of it unreadable for the pages
+                    auto num = [&v](double lo, double hi) {
+                        const double d = atof(v.c_str());
+                        return d >= lo ? std::min(d, hi) : lo;
+                    };
                     if (json_find(js, "id", v) && v != id) pi.error = "id mismatch: the source says \"" + v + "\"";
                     if (json_find(js, "name", v) && !v.empty()) pi.name = v;
                     if (json_find(js, "category", v)) pi.category = v;
                     if (json_find(js, "description", v)) pi.description = v;
                     if (json_find(js, "version", v)) pi.version = v;
                     if (json_find(js, "author", v)) pi.author = v;
-                    if (json_find(js, "sample_rate", v)) pi.sample_rate = atof(v.c_str());
-                    if (json_find(js, "min_vfo_rate", v)) pi.min_vfo_rate = atof(v.c_str());
+                    if (json_find(js, "sample_rate", v)) pi.sample_rate = num(-1, 1e9);   // (checked below)
+                    if (json_find(js, "min_vfo_rate", v)) pi.min_vfo_rate = num(0, 1e8);
                     if (json_find(js, "map", v)) pi.map = v == "true";
                     if (json_find(js, "manual_only", v)) pi.manual_only = v == "true";
                     if (json_find(js, "voice", v)) pi.voice = v == "true";
                     if (json_find(js, "messages", v)) pi.messages = v == "true";
                     if (json_find(js, "talkers", v)) pi.talkers = v == "true";
                     if (json_find(js, "array", v)) pi.array = v == "true";
-                    if (json_find(js, "array_burst_s", v)) pi.array_burst_s = std::clamp(atof(v.c_str()), 0.01, 60.0);
-                    if (json_find(js, "array_period_s", v)) pi.array_period_s = std::clamp(atof(v.c_str()), 0.01, 600.0);
+                    if (json_find(js, "array_burst_s", v)) pi.array_burst_s = num(0.01, 60.0);
+                    if (json_find(js, "array_period_s", v)) pi.array_period_s = num(0.01, 600.0);
                     if (pi.array) pi.manual_only = true;   // never in Auto detect (all antennas, wide VFOs)
-                    if (json_find(js, "fixed_freq_hz", v)) pi.fixed_freq_hz = std::max(0.0, atof(v.c_str()));
+                    if (json_find(js, "fixed_freq_hz", v)) pi.fixed_freq_hz = num(0, 1e12);
                     if (json_find(js, "lock_vfo", v)) pi.lock_vfo = v == "true";
                     // "whole_band": the same lock, as cells / dtv builds from before the merge call it
                     if (json_find(js, "whole_band", v) && v == "true") pi.lock_vfo = true;
@@ -163,7 +169,7 @@ void PluginRegistry::scan() {
                     if (json_find(js, "trunking", v)) pi.trunking = v == "true";
                     if (json_find(js, "gaps", v)) pi.gaps = v == "true";
                     if (json_find(js, "presence_only", v)) pi.presence_only = v == "true";
-                    if (json_find(js, "squelch_hold_s", v)) pi.squelch_hold_s = std::clamp(atof(v.c_str()), 0.0, 10.0);
+                    if (json_find(js, "squelch_hold_s", v)) pi.squelch_hold_s = num(0, 10.0);
                     // options: one per line, tab-separated key/label/default/choices/help
                     // [/hidden "1" - kp::Option::hidden; plugins from before have five]
                     // [/secret "1" - kp::Option::secret, written hidden too]
