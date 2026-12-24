@@ -38,7 +38,7 @@ Unknown command → `{"status":"error","message":"Unknown command"}`.
 - Missing/garbled field: `{"status":"error","message":"Invalid frequency format"}`
 
 **Side effects (coherent mode):**
-1. `update_sdr_settings(frequency, -999, devices)` retunes all tuners in parallel (gain `-999` = "don't touch gain"). Returns `changed=true` only if `|new−old| > 1000` Hz — a retune of ≤ 1 kHz does NOT trigger recalibration (and in the wideband variant, only if the LO reprogram succeeded).
+1. `update_sdr_settings(frequency, -999, devices)` retunes all tuners in parallel (gain `-999` = "don't touch gain"). Returns `changed=true` for any frequency other than the current one (an old 1 kHz dead band is gone); the current frequency again writes nothing and does NOT trigger recalibration (in the wideband variant: `true` only if the LO reprogram succeeded).
 2. If `changed` and **not** `recovery_in_progress`:
    - `set_bias_tee_all_devices(false, ...)` — **noise source OFF** (GPIO0; "bias tee" here = the calibration noise source, not antenna bias tees).
    - Under `phase_compensation->state_mutex`: `last_frequency_change = now`, `cooldown_active = true`, `state = PhaseCompensatorState::WAITING_FOR_STABILITY` (numeric **5**), `compensation_applied=false`, counters zeroed, `per_bin_measured=false`, `per_bin_cal.ready=false`, and the compensation vector reset to identity `Complex(1,0)` for every channel except `REF_CHANNEL`.

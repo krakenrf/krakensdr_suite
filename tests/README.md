@@ -47,7 +47,7 @@ speed on a Pi, Windows' own console and firewall.
 | `after` | suites that must have ended before it starts |
 
 The command gets `KT_ROOT` (the checkout), `KT_OUT` (its scratch folder, empty
-at the start), `KT_JOBS`, `KT_PORT` (the first of 100 free ports of its own)
+at the start), `KT_JOBS`, `KT_PORT` (the first of 99 free ports of its own)
 and `KT_PYTHON`. It prints one line per check:
 
 ```
@@ -66,3 +66,5 @@ Rules:
 - Show that a new check can fail: break the code it watches once and see it
   go red before you commit it.
 - Wait for a state with a time limit, never a fixed sleep.
+- Whole-system tests: `tests/rig/` runs the real heimdall on simulated dongles
+  and a real kraken_doa behind it, on any ports (`tests/rig/README.md`).

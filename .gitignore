@@ -94,3 +94,4 @@ mbelib/
 kraken_doa_v2/secrets/
 *[Dd]ecoder_[Ss]ecrets*.[Jj][Ss][Oo][Nn]*
 tests/out/
+tests/**/__pycache__/
