@@ -79,6 +79,9 @@ struct Config {
     // a burst's keying sidelobes are part of it out to this many of its widths (the
     // 1 / (pi f Tp)^2 envelope test, detector.cpp; 0 = only the near splatter rule)
     float sidelobe_widths = 8.0f;
+    // drop spurious ultra-wide (>= 500 kHz) burst humps whose in-band SNR is < 0 dB
+    // (prevents wideband noise-floor humps from swallowing weak narrowband channels, e.g. L-band Inmarsat)
+    bool drop_weak_wide_burst = true;
 };
 
 struct Detection {
@@ -99,6 +102,8 @@ struct Scored {
     float best_p = 0.0f;
     float energy = 0.0f;        // pre-mask excess free energy T * log(mean_c exp(z_c / T))
     bool has_energy = false;    // true when energy was computed by Model::predict()
+    float ood_dist = 0.0f;      // min penultimate diagonal Mahalanobis distance (when model carries OOD1)
+    bool has_ood = false;       // true when ood_dist was computed by Model::predict()
 };
 
 struct ClassInfo {
@@ -125,7 +130,11 @@ public:
     // without a model for the view. Thread-safe.
     // excess_energy (optional): class-count-invariant excess free energy
     // T * log(mean_c exp(z_c / T)) before any RF mask (averaged across ensemble).
-    bool predict(int view, const float* features, std::vector<float>& probs, float* excess_energy = nullptr) const;
+    // ood_dist (optional): min penultimate diagonal Mahalanobis distance when the
+    // view carries an OOD1 prototype table (unchanged / 0 when absent; check has_ood).
+    bool predict(int view, const float* features, std::vector<float>& probs, float* excess_energy = nullptr,
+                 float* ood_dist = nullptr) const;
+    bool has_ood(int view) const;
     // the RF plausibility mask (model format 3: per class where it can exist,
     // exclusive bands): probabilities of the classes a detection at [lo_hz,
     // hi_hz] (absolute RF) cannot be set to 0, the rest renormalised; all
@@ -241,6 +250,8 @@ struct TrackerConfig {
     float ood_energy_slope = 0.45f;  // damping per unit of energy deficit
     float ood_js_thresh = 0.35f;     // Jensen-Shannon divergence (nats) across looks before damping
     float ood_js_slope = 0.85f;      // damping per nat of excess JS divergence
+    float ood_maha_thresh = 1.55f;   // penultimate diagonal Mahalanobis distance floor (ID p95 ~ 1.52)
+    float ood_maha_slope = 0.65f;    // damping per unit of excess Mahalanobis distance
     float ood_max_damp = 0.34f;      // cap on uniform mixing weight (demotes sure -> unsure without hiding)
 };
 
@@ -284,6 +295,8 @@ private:
         double mean_ent[NUM_VIEWS] = {0.0, 0.0, 0.0, 0.0};
         double mean_energy[NUM_VIEWS] = {0.0, 0.0, 0.0, 0.0};
         bool has_energy[NUM_VIEWS] = {false, false, false, false};
+        double mean_ood[NUM_VIEWS] = {0.0, 0.0, 0.0, 0.0};
+        bool has_ood[NUM_VIEWS] = {false, false, false, false};
         double lo = 0.0, hi = 0.0;   // the band its detections cover (grows at once, shrinks slowly)
         double energy = 0.0;         // its latest detection's power over the floor x width (x duty when bursty)
         double det_bw = 0.0;         // ... and that detection's width

@@ -629,6 +629,11 @@ def main():
                 vm['z_clip'] = float(z_clip)
             if nseq:
                 vm['skip'] = {'off': D, 'S': nseq // 2, 'C': 2}
+            if arch == 'resnet':
+                X_ood = np.concatenate([Xva, np.zeros((len(Xva), nseq), np.float32)], axis=1) if nseq else Xva
+                od = model_io.fit_ood_diag(vm, X_ood)
+                if od is not None:
+                    vm['ood'] = od
             return vm, Pva
 
         parts_log = []

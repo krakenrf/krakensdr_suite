@@ -204,10 +204,13 @@ std::vector<Scored> Analyzer::Impl::run(const Model* model, std::vector<float>* 
     if (fo) fo->assign(cands.size() * size_t(D), 0.0f);
     fv.resize(size_t(D));
     // the model's answer for a detection in a view (+ the RF plausibility mask by the
-    // detection's absolute band; excess free energy is recorded before the mask)
-    auto score = [&](const Detection& d, int v, const float* x, std::vector<float>& probs, float& energy, bool& has_energy) {
+    // detection's absolute band; excess free energy and OOD distance are recorded before the mask)
+    auto score = [&](const Detection& d, int v, const float* x, std::vector<float>& probs, float& energy, bool& has_energy,
+                     float& ood_dist, bool& has_ood) {
         const double tm0 = now_ms();
-        has_energy = model->predict(v, x, probs, &energy);
+        has_ood = model->has_ood(v);
+        has_energy = model->predict(v, x, probs, &energy, has_ood ? &ood_dist : nullptr);
+        if (!has_energy) has_ood = false;
         if (centre_hz > 0.0 && finite_d(centre_hz)) {
             const double lo = centre_hz + d.offset_hz - 0.5 * d.bw_hz, hi = centre_hz + d.offset_hz + 0.5 * d.bw_hz;
             model->rf_mask(v, lo, hi, probs);
@@ -242,7 +245,8 @@ std::vector<Scored> Analyzer::Impl::run(const Model* model, std::vector<float>* 
         float* out = fo ? fo->data() + i * size_t(D) : fv.data();
         features_of(cands[i], out);
         if (model && model->has_view(cands[i].det.view)) {
-            score(cands[i].det, cands[i].det.view, out, res[i].probs, res[i].energy, res[i].has_energy);
+            score(cands[i].det, cands[i].det.view, out, res[i].probs, res[i].energy, res[i].has_energy,
+                  res[i].ood_dist, res[i].has_ood);
             // A detection a little too wide for view 0 (a 12.5 kHz channel on a shoulder of
             // its own transmitter, beside a neighbour, or a strong one's skirt measured over
             // 10.8 kHz) is also cut and classified in view 0: view 1's model has only the
@@ -269,9 +273,9 @@ std::vector<Scored> Analyzer::Impl::run(const Model* model, std::vector<float>* 
                 c0.det.bw_hz = std::min(c0.det.bw_hz, fe.fs / VIEW_DECIM[0] * cfg.view_occupancy);
                 fv0.resize(size_t(D));
                 features_of(c0, fv0.data());
-                float e0 = 0.0f;
-                bool he0 = false;
-                score(c0.det, 0, fv0.data(), p0, e0, he0);
+                float e0 = 0.0f, od0 = 0.0f;
+                bool he0 = false, hod0 = false;
+                score(c0.det, 0, fv0.data(), p0, e0, he0, od0, hod0);
                 tm.second_view++;
                 int b0 = -1;
                 for (int c = 0; c < int(p0.size()) && c < int(only0.size()); c++)
@@ -289,6 +293,8 @@ std::vector<Scored> Analyzer::Impl::run(const Model* model, std::vector<float>* 
                     res[i].probs = p0;
                     res[i].energy = e0;
                     res[i].has_energy = he0;
+                    res[i].ood_dist = od0;
+                    res[i].has_ood = hod0;
                     tm.second_view_taken++;
                 }
             }

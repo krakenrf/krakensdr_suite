@@ -56,7 +56,7 @@ FLAG_RESIDUAL = 1 << 5
 
 
 def _needs_fmt5(vm):
-    if float(vm.get("z_clip", 0.0)) > 0.0:
+    if float(vm.get("z_clip", 0.0)) > 0.0 or vm.get("ood"):
         return True
     for L in vm.get("layers", []):
         if _ACT[L.get("act", "none")] > 1:
@@ -252,6 +252,26 @@ def write_model(path, meta, views, layout=None, fmt=FORMAT_VERSION):
             raise ValueError(f"view {v}: the last layer must be linear with one output per class")
     if fmt >= 3:
         out += rf_block(meta if isinstance(meta, dict) else json.loads(meta))
+    if fmt >= 5:
+        ood_entries = []
+        # collect optional penultimate diagonal Mahalanobis prototype tables per (view, member)
+        mem_idx = {}
+        for v, vm in entries:
+            mi = mem_idx.get(v, 0)
+            mem_idx[v] = mi + 1
+            od = vm.get("ood")
+            if od:
+                inv_var = np.asarray(od["inv_var"], np.float32).reshape(-1)
+                mu = np.asarray(od["mu"], np.float32)
+                if mu.ndim != 2 or mu.shape[1] != inv_var.size or mu.shape[0] == 0:
+                    raise ValueError(f"view {v}: bad ood prototype shape")
+                ood_entries.append((int(v), int(mi), inv_var, mu))
+        if ood_entries:
+            out += b"OOD1" + struct.pack("<I", len(ood_entries))
+            for v, mi, inv_var, mu in ood_entries:
+                K, H = mu.shape
+                out += struct.pack("<IIII", v, mi, K, H)
+                out += inv_var.astype("<f4").tobytes() + mu.astype("<f2").tobytes()
     out += struct.pack("<I", crc32(out))
     with open(path, "wb") as f:
         f.write(out)
@@ -473,6 +493,17 @@ def read_model(path):
                 only.add(data[p:p + n].decode("utf-8"))
                 p += n
             rf["bands"].append((lo, hi, only))
+    if fv >= 5 and p < len(data) - 4:
+        tag = data[p:p + 4]; p += 4
+        if tag != b"OOD1":
+            raise ValueError(f"unknown trailing block {tag!r}")
+        (ne,) = struct.unpack_from("<I", data, p); p += 4
+        for _ in range(ne):
+            v, mi, K, H = struct.unpack_from("<IIII", data, p); p += 16
+            inv_var = np.frombuffer(data, "<f4", H, p).copy(); p += 4 * H
+            mu = np.frombuffer(data, "<f2", K * H, p).astype(np.float32).reshape(K, H); p += 2 * K * H
+            target = views[v]["members"][mi] if "members" in views[v] else views[v]
+            target["ood"] = {"inv_var": inv_var, "mu": mu}
     if p != len(data) - 4:
         raise ValueError("trailing bytes")
     header = {"format": fv, "layout_version": lv, "layout_hash": f"{lh:016x}", "dim": dim, "rf": rf}
@@ -565,3 +596,72 @@ def forward(vm, X):
     a -= a.max(axis=1, keepdims=True)
     e = np.exp(a)
     return e / e.sum(axis=1, keepdims=True)
+
+
+def forward_penult(vm, X):
+    """Return (penultimate_h [n, H], probs [n, C]) for one network (non-ensemble)."""
+    a = mlp_input(vm, X)
+    zc = float(vm.get("z_clip", 0.0))
+    if zc > 0.0:
+        a = np.clip(a, -zc, zc)
+    saved = [a]
+    penult = None
+    layers = vm["layers"]
+    for li, L in enumerate(layers):
+        x = a
+        if L.get("pre_ln"):
+            x = _ln_np(x, L["pre_ln"][0], L["pre_ln"][1])
+        if L.get("pre_silu"):
+            x = _act_np(x, 2)
+        if li + 1 == len(layers):
+            penult = x.copy()
+        a = x @ np.asarray(L["W"], np.float64).T + np.asarray(L["b"], np.float64)
+        if L.get("post_ln"):
+            a = _ln_np(a, L["post_ln"][0], L["post_ln"][1])
+        a = _act_np(a, _ACT[L.get("act", "none")])
+        if L.get("res_back"):
+            a = a + saved[-int(L["res_back"])]
+        saved.append(a)
+    a = np.where(np.isfinite(a), a, 0.0)
+    a = np.clip(a / float(vm.get("temperature", 1.0)), -1e4, 1e4)
+    a -= a.max(axis=1, keepdims=True)
+    e = np.exp(a)
+    return penult.astype(np.float32), e / e.sum(axis=1, keepdims=True)
+
+
+def fit_ood_diag(vm, X, min_prob=0.70, min_count=15, var_floor=1e-3):
+    """Fit per-class penultimate diagonal Mahalanobis prototypes on synthetic samples X (n, D).
+    Excludes generic sink classes (none, unk_*) so OOD signals stay far from known prototypes."""
+    H, P = forward_penult(vm, X)
+    cids = [_class_pair(c)[0] for c in vm["classes"]]
+    pred = P.argmax(axis=1)
+    mus, resids = [], []
+    for ci, cid in enumerate(cids):
+        if cid == "none" or cid.startswith("unk_"):
+            continue
+        m = (pred == ci) & (P[:, ci] >= min_prob)
+        if int(m.sum()) < min_count:
+            continue
+        mu = H[m].mean(axis=0)
+        mus.append(mu)
+        resids.append(H[m] - mu)
+    if not mus:
+        return None
+    R = np.concatenate(resids, axis=0)
+    var = np.maximum((R ** 2).mean(axis=0), var_floor).astype(np.float32)
+    return {"inv_var": (1.0 / var).astype(np.float32), "mu": np.stack(mus, axis=0).astype(np.float32)}
+
+
+def ood_distance(vm, X):
+    """Python reference for C++ Model::predict() penultimate diagonal Mahalanobis distance."""
+    if "members" in vm:
+        return np.mean([ood_distance(m, X) for m in vm["members"]], axis=0)
+    od = vm.get("ood")
+    if not od:
+        return np.zeros(np.atleast_2d(X).shape[0], dtype=np.float32)
+    H, _ = forward_penult(vm, X)
+    mu = np.asarray(od["mu"], np.float32)
+    iv = np.asarray(od["inv_var"], np.float32)
+    diff = H[:, None, :] - mu[None, :, :]
+    d2 = ((diff ** 2) * iv[None, None, :]).mean(axis=2).min(axis=1)
+    return np.sqrt(np.maximum(d2, 0.0)).astype(np.float32)
