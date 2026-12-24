@@ -2961,7 +2961,7 @@ int test_file(int argc, char** argv) {
         blk_s = blk_s * 6364136223846793005ULL + 1442695040888963407ULL;
         return 1 + static_cast<size_t>((blk_s >> 33) % 65536);
     };
-    std::vector<kp::cf> in(blk_max), outb(static_cast<size_t>(static_cast<double>(blk_max) * prate / rate) + 64);
+    std::vector<kp::cf> in(blk_max), outb(static_cast<size_t>((static_cast<double>(blk_max) + 4.0) * prate / rate) + 64);   // (+4: upsampling comes in groups of 2^stages)
     if (!audio_path.empty()) {   // written as it comes; the header again at the end
         host.audio_f_ = fopen(audio_path.c_str(), "wb");
         if (host.audio_f_) wav8k_header(host.audio_f_, 0);

@@ -973,7 +973,10 @@ private:
                 r.ny = static_cast<unsigned int>(k);
                 continue;
             }
-            r.out.resize(static_cast<size_t>(std::ceil(k * r.rate / stream_rate(r.w))) + 64);
+            // (upsampling comes out in groups of 2^stages, up to about the ratio: 1 kHz to
+            // 2.4 MHz wrote 1920 samples past a slack of 64)
+            const double ratio = static_cast<double>(r.rate) / stream_rate(r.w);
+            r.out.resize(static_cast<size_t>(std::ceil(k * ratio) + 4.0 * ratio) + 64);
             // (liquid only reads its input, the parameter just isn't const)
             msresamp_crcf_execute(r.q, const_cast<std::complex<float>*>(in), static_cast<unsigned int>(k), r.out.data(), &r.ny);
             r.y = r.out.data();
