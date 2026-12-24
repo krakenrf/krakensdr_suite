@@ -864,7 +864,13 @@ void stream_download(uWS::HttpResponse<SSL>* res, const std::string& fullpath,
             size_t want = static_cast<size_t>(std::min<uintmax_t>(buf->size(), total - offset));
             file->read(buf->data(), static_cast<std::streamsize>(want));
             std::streamsize n = file->gcount();
-            if (n <= 0) return true;  // read error: stop
+            if (n <= 0) {
+                // read error, or the file got shorter: closed before the end
+                // (left open, the client waited for the rest for ever)
+                *aborted = true;
+                res->close();
+                return true;
+            }
             auto [ok, done] = res->tryEnd(std::string_view(buf->data(), static_cast<size_t>(n)), total);
             if (done) {
                 *aborted = true;   // (finished: a cancel later never touches the response - round 7)
