@@ -73,17 +73,24 @@ def find_python():
 PY = find_python()
 
 
+held = []       # one listening-to-nothing socket per block taken, for as long as this runs: another run.py sees it
+
+
 def port_block(i):
     """100 free ports of the suite's own. Below 32768, where Linux takes the ports of outgoing connections
     from: one of those on a port keeps a server off it, 60 s longer than it lasts."""
     for k in range(47):
         base = 28000 + 100 * ((i + k * 7) % 47)
+        mark = socket.socket()
         try:
+            mark.bind(('127.0.0.1', base + 99))
             for off in (0, 34, 70, 79, 80, 81, 91, 92):
                 with socket.socket() as s:
                     s.bind(('127.0.0.1', base + off))
+            held.append(mark)
             return base
         except OSError:
+            mark.close()
             continue
     sys.exit('no free block of ports in 28000-32700')
 
