@@ -657,15 +657,36 @@ void recover_coherence(bool manual) {
               << ": recalibration armed (lag -> phase). DF output is invalid until reconverged." << std::endl;
 }
 
+// Every active dongle delivered a packet within the last STREAM_SILENT_MS.
+static constexpr int64_t STREAM_SILENT_MS = 100;   // (a packet is 6.8 ms)
+
+static bool streams_delivering() {
+    const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const int n = std::min(active_num_elements.load(), static_cast<int>(devices.size()));
+    for (int i = 0; i < n; i++)
+        if (devices[i] && now - devices[i]->last_arrival_ns.load(std::memory_order_acquire) >
+                              STREAM_SILENT_MS * 1'000'000LL) return false;
+    return true;
+}
+
 // Watchdog thread: drives coherence recovery off the coherence_lost flag.
 // Debounced so it runs only one recovery at a time, but an event that fires
 // DURING a recovery is NOT lost - it is peeked (not consumed) and acted on once
-// the current recovery finishes. A recovery that never converges is force-aborted
+// the current recovery finishes. Except in a calibrating recovery whose flush can't
+// have paired the streams - a dongle silent during it, or a loss since it began:
+// the silent dongle comes back whole packets off, no lag servo can pull that in,
+// and the recovery would only end at its cap. It starts over as soon as every
+// dongle has delivered for RECOVERY_RESTART_STEADY. A recovery that never converges is force-aborted
 // after a cap, with the noise source switched back off so a wedged recal can't
 // leave it energized on the good channels.
 void coherence_watchdog() {
     std::cout << "Coherence watchdog started" << std::endl;
     std::chrono::steady_clock::time_point recovery_started{};
+    bool recovery_forced = false;    // the running recovery's trigger (recover_coherence's argument)
+    bool recovery_unpaired = false;  // its flush can't have paired the streams
+    std::chrono::steady_clock::time_point last_silent{};
+    constexpr auto RECOVERY_RESTART_STEADY = std::chrono::milliseconds(200);   // soon: a servo on noise walks its channel off
 
     while (global_running) {
         // Hold off entirely while an element-count reconfiguration owns the
@@ -732,6 +753,27 @@ void coherence_watchdog() {
             forced = force_recalibration.exchange(false, std::memory_order_acq_rel);
         }
 
+        if (!recovering) {
+            recovery_unpaired = false;
+        } else if (operating_mode.load() == OperatingMode::COHERENT && !discrete_scanner.enabled.load() &&
+                   !calibration_held()) {
+            if (!streams_delivering()) {
+                recovery_unpaired = true;
+                last_silent = now;
+            }
+            if ((recovery_unpaired || coh) && now - last_silent >= RECOVERY_RESTART_STEADY) {
+                std::cerr << "Coherence watchdog: a dongle was silent or lost samples during the recovery - "
+                             "every stream delivers again, starting over" << std::endl;
+                // (consumed first: a loss from here on is a new one)
+                coherence_lost.store(false, std::memory_order_release);
+                recovery_started = now;
+                recover_coherence(recovery_forced);
+                recovery_unpaired = !streams_delivering();
+                last_silent = std::chrono::steady_clock::now();
+                continue;
+            }
+        }
+
         // Manual calibration mode: a coherence loss flushes and resets
         // (recover_coherence -> manual_enter_uncalibrated); a FORCE_RECAL /
         // reset_lag_compensation is the user's full step
@@ -752,7 +794,11 @@ void coherence_watchdog() {
             recovery_started = now;
             // forced == user-requested (FORCE_RECAL): in --kerberos mode that
             // is the only trigger allowed to run the noise-source calibration.
+            recovery_forced = forced;
             recover_coherence(forced);
+            // (a dongle back within a tick of a flush made without it)
+            recovery_unpaired = !streams_delivering();
+            last_silent = std::chrono::steady_clock::now();
         }
 
         // A manual step: done / failed / timed out / cancelled
