@@ -51,6 +51,8 @@ say "zig"
 python3 -I "$HERE/fetch_packages.py" zig "$TC/zig"
 say "Homebrew libraries (arm64)"
 python3 -I "$HERE/fetch_packages.py" brew "$TC/brew"
+say "libc++ 14 (an older Mac's C++ library)"
+python3 -I "$HERE/fetch_packages.py" libcxx14 "$TC/work/macos-libcxx14"
 
 say "Sources"
 clone() {   # DIR URL COMMIT-or-empty

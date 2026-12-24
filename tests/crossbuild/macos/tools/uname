@@ -1,0 +1,9 @@
+#!/bin/sh
+# an Apple Silicon Mac's
+case ${1:-} in
+    -m|-p) echo arm64 ;;
+    -r) echo 21.6.0 ;;
+    -n) echo mac ;;
+    -sm) echo Darwin arm64 ;;
+    *) echo Darwin ;;
+esac

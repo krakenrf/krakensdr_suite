@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""fetch_packages.py msys2 DEST windows/build.sh | zig DEST | brew DEST
+"""fetch_packages.py msys2 DEST windows/build.sh | zig DEST | brew DEST | libcxx14 DEST
 
 The newest libraries the builds use, each checked against the checksum its
 publisher lists. msys2 reads the package list from windows/build.sh itself,
@@ -129,5 +129,24 @@ def brew(dest):
     put(tmp, dest)
 
 
+def libcxx14(dest):
+    """The C++ headers of an old Mac's compiler: LLVM 14's, which Apple clang 14
+    (macOS 12) comes closest to. A fixed version, so its checksum is here."""
+    data = get('https://github.com/llvm/llvm-project/releases/download/llvmorg-14.0.0/libcxx-14.0.0.src.tar.xz')
+    check(data, '2afa906b1a9c6fef0c83af576f54191c33b5170de3c4adf01aab66a510af3fd6', 'libcxx 14')
+    tmp = fresh(dest)
+    unpack(data, tmp, 1)
+    for d in os.listdir(tmp):
+        if d not in ('include', 'LICENSE.TXT'):
+            p = os.path.join(tmp, d)
+            shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
+    # as Apple configures it: the unfinished parts (std::format, most of <ranges>) off
+    with open(os.path.join(tmp, 'include/__config_site'), 'w') as f:
+        f.write('#pragma once\n#define _LIBCPP_ABI_VERSION 1\n#define _LIBCPP_ABI_NAMESPACE __1\n'
+                '#define _LIBCPP_HAS_NO_INCOMPLETE_FORMAT\n#define _LIBCPP_HAS_NO_INCOMPLETE_RANGES\n')
+    put(tmp, dest)
+    print('   libc++ 14.0.0 (headers)')
+
+
 if __name__ == '__main__':
-    {'msys2': msys2, 'zig': zig, 'brew': brew}[sys.argv[1]](*sys.argv[2:])
+    {'msys2': msys2, 'zig': zig, 'brew': brew, 'libcxx14': libcxx14}[sys.argv[1]](*sys.argv[2:])
