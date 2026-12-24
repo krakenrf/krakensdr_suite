@@ -56,6 +56,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <sys/stat.h>
 #include <thread>
@@ -1481,10 +1482,33 @@ void changed() { bump(); }
 
 }  // namespace detail
 
+namespace {
+std::set<std::string> g_up_parts;   // the running uploads' temporary files (g_mu)
+
+// Temporary files of uploads that a crash or a power cut ended: nothing else
+// removes them and the list doesn't show them (g_mu held). One of another
+// receiver on the same folder is written to all the time, so it is left alone
+void sweep_uploads_locked(const std::string& dir) {
+    DIR* d = opendir(dir.c_str());
+    if (!d) return;
+    const time_t now = time(nullptr);
+    while (dirent* e = readdir(d)) {
+        const std::string n = e->d_name, p = dir + "/" + n;
+        struct stat st{};
+        if (n.rfind(".upload-", 0) != 0 || !ends_with(n, ".sigmf") || g_up_parts.count(p) || stat(p.c_str(), &st) != 0 ||
+            !S_ISREG(st.st_mode) || (st.st_mtime <= now && now - st.st_mtime < 600))
+            continue;
+        if (unlink(p.c_str()) == 0) std::cout << "Recorder: removed an unfinished upload (" << st.st_size / 1000000 << " MB)" << std::endl;
+    }
+    closedir(d);
+}
+}  // namespace
+
 // --- public ------------------------------------------------------------------------
 void start() {
     std::lock_guard<std::mutex> lk(g_mu);
     std::cout << "Recordings folder: " << dir_abs_locked() << std::endl;
+    sweep_uploads_locked(dir_abs_locked());
 }
 
 void stop() {
@@ -2233,6 +2257,7 @@ void upload_main(Upload* u) {
             else ok = true;
         }
         if (!ok) unlink(u->part.c_str());
+        g_up_parts.erase(u->part);
     }
     std::cout << "Recorder: upload " << name << (ok ? " stored" : " failed: " + msg) << std::endl;
     if (ok) bump_list();
@@ -2263,6 +2288,7 @@ Upload* upload_begin(const std::string& filename, uint64_t length, std::string* 
         *err = "can't create the folder " + dir;
         return nullptr;
     }
+    sweep_uploads_locked(dir);
     uint64_t fr = 0, tot = 0;
     diskutil::disk_space(dir, &fr, &tot);
     if (length + reserve_for(tot) > fr) {
@@ -2288,6 +2314,7 @@ Upload* upload_begin(const std::string& filename, uint64_t length, std::string* 
         delete u;
         return nullptr;
     }
+    g_up_parts.insert(u->part);
     u->th = std::thread(upload_main, u);
     std::cout << "Recorder: receiving " << filename << " (" << length / 1000000 << " MB)" << std::endl;
     return u;
