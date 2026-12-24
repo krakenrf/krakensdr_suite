@@ -99,13 +99,14 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   plugin's bursts (cut in pieces) failed their checks - 2 of 6 devices -
   while ADS-B / DME's microsecond packets passed. Its packets don't age either:
   the decimation thread's 1.5 s limit cut 16 at a time out of the signal after
-  each stall (2026-12-24). A decoder process that reads slower than real time
-  still loses samples after 1 s, as from a receiver - unless the environment
-  has `KRAKEN_DOA_PLAYBACK_WAIT`: then the playback waits for the decoders too
+  each stall (2026-12-24). The playback waits for its decoders too (since 2026-12-25): one that reads
+  slower than real time slows the playback instead of losing samples after 1 s,
+  and is told that there is no real time to keep up with (`Host::realtime`:
+  gnss's CPU limiter stays off). `KRAKEN_DOA_PLAYBACK_WAIT=0`: as from a
+  receiver. An IQ recording is always played in real time
 - `tests/run.py full -k decoders` plays every entry and judges it as the
-  page's Check does (`pbCheckRows`), with that wait on and gnss's governor off
-  (`GNSS_GOVERNOR=0`): at a load of 50 on 16 cores 22 of 93 entries failed
-  without them, on the decoders' starved input alone
+  page's Check does (`pbCheckRows`): at a load of 50 on 16 cores 22 of 93 entries failed
+  without that wait, on the decoders' starved input alone
 - `DataReceiver::send_control_command`: dropped (logged "[playback] not
   sent to heimdall") while active - the single choke point, heimdall's
   tuning / heimdall_settings.conf are never touched. `handle_websocket_message`

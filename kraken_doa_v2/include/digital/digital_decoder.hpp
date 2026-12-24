@@ -34,8 +34,8 @@
 
 namespace dig {
 
-// A debug playback with KRAKEN_DOA_PLAYBACK_WAIT set (tests/suites/decoders): the decoders are waited
-// for, however slow they are - the playback runs slower instead of cutting their input
+// A debug playback waits for its decoders, however slow they are: it runs slower instead of cutting
+// their input (KRAKEN_DOA_PLAYBACK_WAIT=0: it doesn't)
 inline std::atomic<bool> wait_for_plugins{false};
 
 class Engine;   // plugin processes + front end (digital_decoder.cpp)

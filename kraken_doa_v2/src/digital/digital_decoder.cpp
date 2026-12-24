@@ -1168,12 +1168,12 @@ private:
             r.proc->send(W_OPTION, kv.data(), kv.size(), 0);
             r.raw_sent = raw;
         }
-        // the offline engine (threaded = false: digi_test) feeds the plugin as fast as it reads -
-        // no real time to keep up with (kp::Host::realtime; the live host says nothing: true)
-        if (sync_io_ && r.realtime_sent != 0) {
-            const uint8_t b = 0;
+        // the offline engine (threaded = false: digi_test) and a debug playback feed the plugin as
+        // fast as it reads - no real time to keep up with (kp::Host::realtime; true until told)
+        if (const int rt = whole_input() ? 0 : 1; rt != (r.realtime_sent < 0 ? 1 : r.realtime_sent)) {
+            const uint8_t b = static_cast<uint8_t>(rt);
             r.proc->send(W_REALTIME, &b, 1, 0);
-            r.realtime_sent = 0;
+            r.realtime_sent = rt;
         }
         // calibration noise (kp::Host::calibrating): before the samples it concerns
         const int cal = cal_ ? 1 : 0;

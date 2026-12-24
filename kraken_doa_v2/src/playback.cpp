@@ -1269,7 +1269,8 @@ std::string start(const std::string& id) {
         g_active_title = src->title;
         g_started_ms = now_ms();
     }
-    dig::wait_for_plugins = getenv("KRAKEN_DOA_PLAYBACK_WAIT") != nullptr;   // (a test on a busy machine)
+    const char* wait = getenv("KRAKEN_DOA_PLAYBACK_WAIT");   // (0 = real time: a decoder that is too slow loses signal)
+    dig::wait_for_plugins = !wait || strcmp(wait, "0") != 0;
     g_active.store(true);
     std::cout << "Playback: " << id << " (" << src->M << " antennas, " << src->tuner_hz / 1e6 << " MHz, "
               << src->N / src->rate << " s loop" << (src->narrow ? ", interpolated x" + std::to_string(src->L) : "")

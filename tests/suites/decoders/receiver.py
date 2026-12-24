@@ -225,10 +225,7 @@ class Receiver:
         env.update(HOME=home, KRAKEN_PLUGIN_DIR=os.path.join(self.app, 'plugins'), KRAKEN_WEB_PORT=str(web),
                    KRAKEN_DOA_HTTP_PORT=str(http), KRAKEN_AI_MCP_PORT=str(mcp), KRAKEN_HEIMDALL_DATA_PORT=str(data),
                    KRAKEN_HEIMDALL_CONTROL_PORT=str(control), KRAKEN_GPSD_HOST='127.0.0.1', KRAKEN_GPSD_PORT=str(gpsd),
-                   KRAKEN_DOA_VERBOSE_LOG='1', KRAKEN_DOA_NO_TUI='1',
-                   # a busy machine plays slower instead of cutting the decoders' input; gnss does all its work
-                   # however long it takes (its governor sheds searches by the clock)
-                   KRAKEN_DOA_PLAYBACK_WAIT='1', GNSS_GOVERNOR='0')
+                   KRAKEN_DOA_VERBOSE_LOG='1', KRAKEN_DOA_NO_TUI='1')
         if os.environ.get('KT_PYTHON'):
             env['PATH'] = os.path.dirname(os.environ['KT_PYTHON']) + ':' + env.get('PATH', '')   # (one with numpy)
         self.log = os.path.join(self.dir, 'log.txt')
