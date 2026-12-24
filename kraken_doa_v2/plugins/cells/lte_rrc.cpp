@@ -1,5 +1,6 @@
 #include "lte_rrc.hpp"
 
+#include <algorithm>
 #include <cstdio>
 
 namespace cells::lte {
@@ -29,7 +30,7 @@ struct Bits {
         const unsigned n = static_cast<unsigned>(ub - lb + 1);
         int bits = 0;
         while ((1u << bits) < n) bits++;
-        return lb + static_cast<int>(u(bits));
+        return std::min(ub, lb + static_cast<int>(u(bits)));   // (a value beyond ub: a broken message)
     }
     // ENUMERATED of n root values (+ extension marker): the index (-1 = an extension value)
     int en(int n, bool ext = false) {
