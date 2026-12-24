@@ -353,7 +353,8 @@ void AllChannels::survey() {
     ratio_ = rn;
     for (auto& [id, c] : ch_) {
         const int i = static_cast<int>(std::lround(carrier_abs(*c) / B)) + N / 2;
-        if (i >= 0 && i < N) c->level_db = c->level_db == 0 ? rn[static_cast<size_t>(i)] : 0.8f * c->level_db + 0.2f * rn[static_cast<size_t>(i)];
+        if (i < 0 || i >= N || !std::isfinite(rn[static_cast<size_t>(i)])) continue;   // (no signal at all: -inf would stay)
+        c->level_db = c->level_db == 0 ? rn[static_cast<size_t>(i)] : 0.8f * c->level_db + 0.2f * rn[static_cast<size_t>(i)];
     }
     const double t = now();
     for (auto it = blacklist_.begin(); it != blacklist_.end();)
