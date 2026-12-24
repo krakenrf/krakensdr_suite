@@ -227,6 +227,30 @@ def faults():
     h.stop()
 
 
+def silent():
+    """a dongle that delivers nothing for a while, still silent while heimdall's recovery pairs the streams again"""
+    h = heimdall('silent', 9).start()
+    h.wait_calibrated(5)
+    for dev, hold in ((1, 0.3), (3, 2), (4, 5)):
+        before = h.status()['coherence_events']
+        h.ctl(stall=[dev])
+        h.wait(lambda s: s['coherence_events'] > before, 60, 'heimdall to notice the silent dongle')
+        time.sleep(hold)
+        h.ctl(stall=[])
+        t0, why = time.time(), ''
+        try:
+            time.sleep(1)
+            h.wait_calibrated(5, sec=45)
+        except (AssertionError, rig.Died) as e:
+            why = str(e)[:300]
+        check('dongle %d silent for %.1f s after heimdall noticed: calibrated again within 45 s' % (dev, hold), not why, why)
+        if why:
+            break
+        print('     dongle %d, %.1f s: calibrated after %.0f s' % (dev, hold, time.time() - t0), flush=True)
+        rig.aligned(h, 'after dongle %d was silent' % dev, check, 5)
+    h.stop()
+
+
 def generic():
     """dongles without a KrakenSDR's serials: independent receivers, and no GPIO is ever written"""
     h = heimdall('generic', 2, args=(), devices=2, serials='00000001,77771111').start()
@@ -473,7 +497,7 @@ def main():
         check('the rig builds', False, e)
         check.exit()
     only = sys.argv[1:]
-    todo = [f for f in (modes, faults, generic, ext_noise, settings, manual, scanner, kerberos) if not only or f.__name__ in only]
+    todo = [f for f in (modes, faults, silent, generic, ext_noise, settings, manual, scanner, kerberos) if not only or f.__name__ in only]
     check.side_by_side([(f.__name__, f) for f in todo])
     check.exit()
 
