@@ -2291,7 +2291,7 @@ Upload* upload_begin(const std::string& filename, uint64_t length, std::string* 
     sweep_uploads_locked(dir);
     uint64_t fr = 0, tot = 0;
     diskutil::disk_space(dir, &fr, &tot);
-    if (length + reserve_for(tot) > fr) {
+    if (length > fr || length + reserve_for(tot) > fr) {
         *status = "507 Insufficient Storage";
         *err = "not enough free space (" + fmt(fr / 1e9, 2) + " GB free, keeping " + fmt(reserve_for(tot) / 1e9, 2) + " GB)";
         return nullptr;
