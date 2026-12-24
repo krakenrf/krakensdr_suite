@@ -354,9 +354,12 @@ machines, older clients - stays on plain TCP. Wire contract:
   client that converts every sample; heimdall + client, % of one core): TCP
   68.0, ring 58.2. With the real kraken_doa and DoA beside it the saving was
   6-14 points. Floats through the ring (no uint8 packing) cost more than uint8:
-  61.6. The prototype woke its reader with a futex; the product's header over
-  TCP costs a small send and receive a packet, and was not measured on a Pi. On
-  an x86 PC the difference is within the noise.
+  61.6. On an x86 PC the difference is within the noise.
+- **The product on a Pi 4** (its header over TCP costs a small send and
+  receive a packet; heimdall + kraken_doa, TCP -> ring): 2.4 MHz VFO
+  125 -> 119, in DIGITAL 106 -> 97, one narrow VFO 108 -> 104. kraken_doa's
+  resident memory +9 MB (the mapped ring). 9 minutes with 5 retunes and 8
+  element-count changes: one hand-over, never out of step.
 - **Why the connection stays**: it is the wake-up, the packet order, the gap
   count, the client's 500 ms timeout and the sign that the other app is gone,
   on every platform. The header packets need `TCP_NODELAY` (Nagle would hold
@@ -378,7 +381,8 @@ machines, older clients - stays on plain TCP. Wire contract:
   side get bit-identical packets; a reader paused 2 s is told exactly what it
   missed; frozen and killed clients, clients killed during the handshake, a
   declined and an unanswered offer, 5 -> 4 -> 5 elements, heimdall stopped and
-  killed (-9): nothing left in `/dev/shm`; ThreadSanitizer: no report in this code.
+  killed (-9): nothing left in `/dev/shm`; ThreadSanitizer: no report in this
+  code. Random commands to both real apps at once (TSan, ASan + UBSan): no report.
 
 ## Common Development Tasks
 

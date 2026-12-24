@@ -131,23 +131,45 @@ how many audio samples a block is worth; the audio is the decoded voice.
   stream per antenna, summed over 256 samples in float, then in double.
   MUSIC reads its snapshots in place from a ring per channel.
 
-Measured, before -> after:
+- A block holding a full MUSIC frame (a wide VFO) skips the ring
+  (`planFrame()` / `frameFromBlock()`): the covariance is read from the block
+  itself, so its bearings come from the newest packet, not ~2 packets back.
+- The first VFO that takes the whole band (decimation 1, offset 0) borrows
+  the packet's blocks (`VfoBlock::own`, `DecimatedData::lender`) instead of
+  copying them. It only reads them and swaps them back when every consumer is
+  done; FM copies its one antenna. Others get a copy.
 
-| Case | Before | After |
-|---|---|---|
-| Pi 4 + KrakenSDR, 2.4 MHz VFO, CPU (100 % = one core) | 187-190 % | 87-88 % |
-| - its busiest thread | 86 % | 24 % |
-| - its memory | 148 MB | 35-44 MB |
-| - heimdall beside it (same binary) | 106 % | 66 % |
-| Pi 4 + KrakenSDR, narrow FM VFO, CPU | 49 % | 43 % |
-| Pi 5, fake heimdall, 2.4 MHz VFO, Mcycles/s | 1860 | 1313 |
-| - wide VFO in DIGITAL | 1640 | 970 |
-| - narrow FM / wideband FM / three VFOs | 690 / 844 / 1145 | 602 / 711 / 955 |
+Measured 2026-12-24. *Before* = 5d0164cb, *step 1* = the points above up to
+the covariance, *now* = everything. Pi 4 (1.8 GHz) with a calibrated KrakenSDR,
+2.4 MHz, % of one core, kraken_doa / heimdall, 0 sets dropped:
 
-heimdall gains because both apps share the Pi 4's memory bandwidth. Output:
-FM within -120 dB of the old one, AM / SSB / CW bit-identical, MUSIC within
-5.2e-7 (6420 frames, 48 setups). Left: ~28 % of a wide VFO's cycles are
-copies (packet -> decimator result -> MUSIC ring).
+| VFO | Before | Step 1 | Now, TCP | Now, shared memory |
+|---|---|---|---|---|
+| 2.4 MHz, narrow FM | 190 / 103 | 88 / 66 | 60 / 65 | 57 / 62 |
+| 2.4 MHz, DIGITAL, no decoder | 190 / 103 | 65 / 65 | 39 / 67 | 35 / 62 |
+| 2.4 MHz, ADS-B plugin (its own CPU not counted) | - | 64 / - | - | 36 / - |
+| narrow FM | 50 / 65 | 44 / 66 | 43 / 65 | 41 / 63 |
+| wideband FM | 69 / 65 | 50 / 64 | 51 / 65 | 48 / 64 |
+| three VFOs | - | 58 / 65 | 58 / 65 | 56 / 62 |
+
+Memory, wide VFO: 148 -> 34 MB (43 with the shared ring). heimdall gains
+because both apps share the Pi 4's memory bandwidth.
+
+Pi 5, fake heimdall over TCP, beside a live receiver, Mcycles (user) a packet:
+
+| VFO | Before | Step 1 | Now |
+|---|---|---|---|
+| 2.4 MHz, narrow FM | 12.9 | 8.9 | 6.6 |
+| 2.4 MHz, DIGITAL | 12.2 | 7.4 | 5.0 |
+| wideband FM / narrow FM (one run) | 7.9 / 5.6 | 5.6 / 5.1 | 5.3 / 5.0 |
+| three VFOs | 8.1 | 7.3 | 7.3 |
+
+Count a packet, not a second, there: the fake heimdall sends only 95-150
+packets a second on a busy Pi, which skews Mcycles/s either way.
+
+Output: FM within -120 dB of the old one, AM / SSB / CW bit-identical, MUSIC
+within 5.2e-7 (6420 frames, 48 setups; block against ring 3.2e-7). The ADS-B
+debug playback gives the same six aircraft at the same bearings.
 
 ### 5. MUSIC Algorithm
 
