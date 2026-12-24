@@ -19,6 +19,7 @@ TESTS = [
     ('auto_lead', K, '-O2 -Iinclude tools/auto_lead_test.cpp'),
     ('afc_mixer', K, '-O3 -ffast-math -fno-finite-math-only -march=native -Iinclude tools/afc_mixer_test.cpp'),
     ('load_rules', K, '-O2 -Iinclude tools/load_rules_test.cpp'),
+    ('chunk_queue', K, '-g -O1 -fsanitize=address,undefined -Iinclude tools/chunk_queue_test.cpp'),
     ('m17_coding', os.path.join(K, 'plugins'),
      '-O2 -Im17 -Ilib -Isdk m17/tests/unit.cpp m17/m17_coding.cpp lib/build/libkrakendig.a -lm -ldl'),
 ]

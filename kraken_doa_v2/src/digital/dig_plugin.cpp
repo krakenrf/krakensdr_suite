@@ -446,7 +446,6 @@ bool PluginProcess::start(const std::vector<std::string>& args_in, std::string* 
     reaped_ = false;
     exit_status_ = kproc::ExitStatus{};
     wbuf_.clear();
-    wpos_ = 0;
     rbuf_.clear();
     ebuf_.clear();
     proto_error_ = false;
@@ -472,8 +471,7 @@ void PluginProcess::stop() {
         reaped_ = true;
     }
     proc_.close();
-    std::string().swap(wbuf_);   // its memory too (clear() keeps the capacity)
-    wpos_ = 0;
+    wbuf_.clear();
 }
 
 // Reaped, the pipes stay open until stop(): poll() still reads what the
@@ -487,28 +485,18 @@ bool PluginProcess::alive(kproc::ExitStatus* status) {
     return true;
 }
 
-// Writes what the pipe takes. The written part is skipped by an offset and
-// dropped in one go (when all is written, or once it is most of the buffer):
-// erasing every write from the front moved the whole rest each time -
-// quadratic in what is queued (an array plugin's burst queues ~17 MB, and
-// the pipe takes 64 KB - 1 MB at a time).
+// Writes what the pipe takes (chunk_queue.hpp: an array plugin's burst queues
+// ~17 MB and the pipe takes 64 KB - 1 MB at a time - nothing is moved, and
+// what is written is given back).
 void PluginProcess::flush() {
-    while (proc_.stdin_open() && wpos_ < wbuf_.size()) {
-        const ptrdiff_t w = proc_.write_some(wbuf_.data() + wpos_, wbuf_.size() - wpos_);
+    while (proc_.stdin_open() && !wbuf_.empty()) {
+        const ptrdiff_t w = proc_.write_some(wbuf_.front(), wbuf_.front_size());
         if (w < 0) {   // EPIPE: it died, alive() reports it
             wbuf_.clear();
-            wpos_ = 0;
             break;
         }
         if (w == 0) break;   // the pipe is full
-        wpos_ += static_cast<size_t>(w);
-    }
-    if (wpos_ >= wbuf_.size()) {
-        wbuf_.clear();
-        wpos_ = 0;
-    } else if (wpos_ > (1u << 20) && wpos_ > wbuf_.size() / 2) {
-        wbuf_.erase(0, wpos_);
-        wpos_ = 0;
+        wbuf_.pop(static_cast<size_t>(w));
     }
 }
 
@@ -520,11 +508,11 @@ bool PluginProcess::send(uint32_t type, const void* head, size_t head_len, const
     // while more than max_backlog bytes wait for the plugin. Only SAMPLES used
     // to be limited: an array plugin that fell behind queued its ~17 MB
     // bursts without end (kraken_doa grew to 2.3 GB)
-    if (max_backlog && wbuf_.size() - wpos_ > max_backlog) return false;
+    if (max_backlog && wbuf_.size() > max_backlog) return false;
     uint32_t hdr[2] = {type, static_cast<uint32_t>(head_len + len)};
-    wbuf_.append(reinterpret_cast<const char*>(hdr), 8);
-    if (head_len) wbuf_.append(static_cast<const char*>(head), head_len);
-    if (len) wbuf_.append(static_cast<const char*>(data), len);
+    wbuf_.append(hdr, 8);
+    if (head_len) wbuf_.append(head, head_len);
+    if (len) wbuf_.append(data, len);
     flush();
     return true;
 }

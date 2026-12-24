@@ -53,6 +53,13 @@ both apps together used 130 - 180 % of the four cores' 400 %.
 | Voice to Text | all | no live text | no live text | finished transmissions wait |
 | Educational graphs, time between blocks | x1 | x2 | x4 | x10 |
 
+A plugin that can't keep up: what waits for its pipe (at most 1 s, 67 MB at
+2.4 MHz with five antennas) sits in 256 KB chunks that are given back as they
+are written (`utils/chunk_queue.hpp`, 2026-12-25). One string held the written
+part as well and doubled its capacity: a 281 MB block on a Pi 5. A plugin
+reading at 60 % of the rate: 131 -> 69 MB at the most (i7-11800H), the same
+blocks delivered.
+
 Never touched: decimation, DoA, audio, squelch, the scanners' spectrum, the
 decoders, recordings. The decoders already run niced, and a nice level can't be
 lowered again without privileges, so it is not a level's tool.
