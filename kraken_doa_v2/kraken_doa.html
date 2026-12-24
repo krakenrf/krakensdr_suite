@@ -1466,6 +1466,19 @@ body.mode-sweep.swp-panning #swp-spec-box, body.mode-sweep.swp-panning #swp-wf-b
 #wf-container {width:100%;flex:1 1 auto;min-height:100px;position:relative;background:#000;border-top:1px solid var(--l1)}
 #wf-canvas {position:absolute;left:0;top:0}
 #wf-overlay {position:absolute;left:0;top:0;pointer-events:auto;z-index:10}
+/* the Timeline's past in the pane (TIMELINE SPECTRUM, tspSync): boxes of its own over the live plot and waterfall, black
+   without a recorded line (.has: with one); the live ones hidden under them, never drawn on meanwhile */
+.tsp-box {display:none;position:absolute;inset:0;z-index:12;overflow:hidden;background:#000;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+.tsp-on .tsp-box {display:block}
+#tsp-fp.has {background:var(--s3)}
+.tsp-box:not(.has) > .uplot, .tsp-box:not(.has) > canvas {visibility:hidden}
+.tsp-box canvas {pointer-events:none}
+#tsp-wf > canvas {position:absolute;left:0;top:0}
+.tsp-box.pan {cursor:grab}
+.tsp-box.pan.drag {cursor:grabbing}
+.tsp-on #fp > .uplot, .tsp-on #wf-canvas, .tsp-on #wf-overlay {visibility:hidden}
+#tsp-msg {position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:0 12px;text-align:center;font-size:14px;color:var(--t3)}
+#tsp-fp.has #tsp-msg {display:none}
 /* the "View" button (spectrum header, each tuner pane's header) and its popover: the display
    settings of the spectrum and the waterfall (viewPopOpen; the popover is moved next to the
    button it belongs to, so Tab goes from the button into it) */
@@ -1845,8 +1858,8 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 /* (the audio's space, limit and Delete wrap as one: never the unit alone on a line) */
 .dr-aud-lim {display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
 /* (the size limits, hidden while the limits are by time - drKeepRender) */
-#dr-mb-lim,#dr-aud-lim2 {display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
-#dr-mb-lim[hidden],#dr-aud-lim2[hidden] {display:none}
+#dr-mb-lim,#dr-aud-lim2,#dr-spec-lim {display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+#dr-mb-lim[hidden],#dr-aud-lim2[hidden],#dr-spec-lim[hidden] {display:none}
 /* a file dragged over the map or the Bearings window */
 .map-pane.lr-drop::after,#info-body-brg.lr-drop::after {content:'Drop the DoA log here (CSV, or SQLite + its -wal file)';position:absolute;inset:8px;border:2px dashed var(--warn-t2);border-radius:6px;background:rgba(17,21,27,.65);color:var(--warn-t2);font-size:15px;display:flex;align-items:center;justify-content:center;text-align:center;padding:20px;z-index:8;pointer-events:none}
 #info-body-brg {position:relative}
@@ -4527,9 +4540,9 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
            shown is not the user's tuning (see 📡 TRUNK FOLLOWING, tkRenderExc) -->
       <div id="tk-exc-banner" role="status"><span class="k"><svg class="ic" aria-hidden="true"><use href="#i-trunk" id="tk-exc-bki"/></svg><span id="tk-exc-bk">AWAY FOR A CALL</span></span><span class="t" id="tk-exc-bt"></span><button type="button" id="tk-exc-bb" onclick="tkBannerAct()" title="Back to your frequency now (the call is not followed further)"><svg class="ic" aria-hidden="true"><use href="#i-home" id="tk-exc-bbi"/></svg><span id="tk-exc-bbt">Return</span></button></div>
       <!-- 🔊 The map / DoA plot show the Bearings timeline's past: "REPLAYED BEARINGS", with its audio heard too (the
-           live audio muted meanwhile) "REPLAYED BEARINGS + AUDIO" (baSync / baBanner writes which). The spectrum and
-           the waterfall stay live -->
-      <div id="ba-banner" role="status" title="Map and DoA plot show recorded bearings; audio and spectrum stay live"><span class="k"><svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg><span id="ba-banner-k">REPLAYED BEARINGS - not live</span></span><span class="t" id="ba-banner-t"></span><button type="button" onclick="bhGoLive()" title="Back to live"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg><span>LIVE</span></button></div>
+           live audio is muted the whole time) "REPLAYED BEARINGS + AUDIO", with a recorded spectrum "+ SPECTRUM"
+           (baSync / baBanner writes which) -->
+      <div id="ba-banner" role="status" title="Recorded bearings are shown; live audio is muted"><span class="k"><svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg><span id="ba-banner-k">REPLAYED BEARINGS - not live</span></span><span class="t" id="ba-banner-t"></span><button type="button" onclick="bhGoLive()" title="Back to live"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg><span>LIVE</span></button></div>
       <!-- Center Frequency (SDR#-style) - FIRST. Hidden in independent mode
            (every tuner pane has its own frequency digits and gain) -->
       <div class="tb-group not-indep not-sweep" id="tb-freq">
@@ -4739,7 +4752,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
         <div class="band-strip" id="band-strip-main"></div>
         <div class="spectrum-content">
           <div id="pb-overlay"><span id="pb-overlay-k">DEBUG PLAYBACK - not live</span></div>
-          <div id="fp"></div>
+          <!-- (#tsp-fp, #tsp-wf: the Timeline's past in the pane - TIMELINE SPECTRUM in the script) -->
+          <div id="fp"><div id="tsp-fp" class="tsp-box"><div id="tsp-msg" role="status"></div></div></div>
           <!-- Sweep mode: the sweep's spectrum (as tall as #fp: the split below drags both) -->
           <div id="swp-spec-box"><canvas id="swp-spec"></canvas><canvas id="swp-spec-ov"></canvas></div>
           <!-- Sweep mode: the gain by region lane (swpLane*: the spectrum's frequency axis) -->
@@ -4748,6 +4762,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <div id="wf-container">
             <canvas id="wf-canvas"></canvas>
             <canvas id="wf-overlay"></canvas>
+            <div id="tsp-wf" class="tsp-box"><canvas id="tsp-wc"></canvas><canvas id="tsp-wo"></canvas></div>
           </div>
           <!-- Sweep mode: its waterfall, one line per complete sweep -->
           <div id="swp-wf-box"><canvas id="swp-wc"></canvas><canvas id="swp-wo"></canvas></div>
@@ -4774,6 +4789,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                     <span class="bh-recl" aria-hidden="true">Rec:</span>
                     <button type="button" class="btn sm bh-rchip" id="dr-on" hidden aria-pressed="false" aria-label="Record DoA" onclick="drSetHist(this.getAttribute('aria-pressed') !== 'true')" title="Record the bearings of every VFO with DoA"><span class="dot" aria-hidden="true"></span><span>DoA</span></button>
                     <button type="button" class="btn sm bh-rchip" id="dr-aud" aria-pressed="false" aria-label="Record audio" onclick="baSetRec(this.getAttribute('aria-pressed') !== 'true')" title="Record each VFO's audio with its bearings" hidden><span class="dot" aria-hidden="true"></span><span>Audio</span></button>
+                    <!-- (2026-12-25) the spectrum for the Timeline (a receiver with brg_hist.spectrum - tspRecRender) -->
+                    <button type="button" class="btn sm bh-rchip" id="dr-spec" aria-pressed="false" aria-label="Record spectrum" onclick="tspSetRec(this.getAttribute('aria-pressed') !== 'true')" title="Record the spectrum for playback in the Timeline" hidden><span class="dot" aria-hidden="true"></span><span>Spectrum</span></button>
                   </span>
                   <!-- (paused during a playback, or the recording's error: a warning chip, the words in its tip) -->
                   <span class="bh-recw" id="dr-state" tabindex="0" hidden><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg><span></span></span>
@@ -4825,10 +4842,10 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <div class="ctrl-row" id="dr-keep-row" hidden>
                 <label for="dr-keep-mode" title="How the oldest recording is deleted">Limits</label>
                 <select id="dr-keep-mode" style="width:118px" aria-label="Limits by size or by time" title="Delete the oldest past a size, or past an age" onchange="drKeepMode(this.value)"><option value="size">By size</option><option value="time">By time</option></select>
-                <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>By size</b>: past each MB limit the oldest goes; for a small disk. <b>By time</b>: keeps the last hours or days recorded, bearings and audio; for a big disk. Time not recording doesn't count. A full disk always loses the oldest first.</span></span>
+                <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>By size</b>: past each MB limit the oldest goes; for a small disk. <b>By time</b>: keeps the last hours or days recorded, bearings, audio and spectrum; for a big disk. Time not recording doesn't count. A full disk always loses the oldest first.</span></span>
               </div>
               <div class="ctrl-row" id="dr-keep-n-row" hidden>
-                <label for="dr-keep-n" title="Recording kept, bearings and audio">Keep last</label>
+                <label for="dr-keep-n" title="Recording kept: bearings, audio and spectrum">Keep last</label>
                 <input type="number" id="dr-keep-n" min="1" max="876000" step="1" style="width:62px" aria-label="Keep last" title="Hours or days of recording to keep" onkeydown="if(event.key==='Enter')this.blur()" onchange="drKeepSet()">
                 <select id="dr-keep-u" style="width:80px" aria-label="Keep unit" title="Hours or days" onchange="drKeepSet()"><option value="h">hours</option><option value="d">days</option></select>
               </div>
@@ -4882,6 +4899,30 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 </div>
                 <div class="dr-note" id="dr-aud-note"></div>
               </div>
+              <!-- (2026-12-25) the spectrum recorded for the Timeline (a receiver with brg_hist.spectrum - tspRecRender):
+                   its space and limit (BRG_SPEC_MB), lines a second (BRG_SPEC_RATE), the last 30 min in memory
+                   (BRG_SPEC_RAM), Delete (BRG_SPEC_DELETE) -->
+              <div id="dr-spec-box" hidden>
+                <div class="ctrl-row">
+                  <label title="Space the recorded spectrum uses on the receiver">Spectrum</label>
+                  <input type="checkbox" class="sw" id="dr-spec2" aria-label="Record spectrum" title="Record the spectrum for playback in the Timeline" onchange="tspSetRec(this.checked)">
+                  <span class="dr-aud-lim"><span id="dr-spec-used" class="dr-used">&mdash;</span><span id="dr-spec-lim"><span class="u">of</span>
+                  <input type="number" id="dr-spec-mb" min="20" max="100000" step="10" style="width:62px" aria-label="Spectrum size limit" title="Spectrum size limit (20 - 100000 MB); past it the oldest goes" onkeydown="if(event.key==='Enter')this.blur()" onchange="tspSetMb(this)">
+                  <span class="u">MB</span></span>
+                  <button type="button" class="btn sm" id="dr-spec-del" onclick="tspDelete()" aria-label="Delete spectrum" title="Delete the recorded spectrum; bearings and audio stay"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg></button></span>
+                </div>
+                <div class="ctrl-row">
+                  <label for="dr-spec-rate">Lines a second</label>
+                  <select id="dr-spec-rate" style="flex:1 1 0;min-width:0" title="More lines look smoother and take more space" onchange="tspSetRate(this)"></select>
+                  <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">How often the spectrum is stored. More lines look <b>smoother</b> in playback and take <b>more space</b>. A line holds the peaks since the one before, so short bursts are never missed.</span></span>
+                </div>
+                <div class="ctrl-row">
+                  <label for="dr-spec-ram">Keep the last 30 min in memory</label>
+                  <input type="checkbox" class="sw" id="dr-spec-ram" title="Keep the last 30 min at 20 lines a second in memory" onchange="tspSetRam(this)">
+                  <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The last <b>30 minutes</b> at 20 lines a second, as smooth as live, without using the disk. It works with or without the switch above. <b>Lost on a restart</b> of the receiver, or when switched off.</span></span>
+                </div>
+                <div class="dr-note" id="dr-spec-note"></div>
+              </div>
               <!-- protocol 3: the archives - what they hold, their limits (BRG_ARCH_MB / BRG_ARCH_DAYS), a rotation,
                    the grace after a limit change, errors (drArchRender) -->
               <div id="dr-arch" hidden>
@@ -4933,7 +4974,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           </div>
           <!-- a span of the recording to a file (the top line's Export) -->
           <div class="view-pop bh-pop" id="bh-xpop" role="dialog" aria-label="Export" hidden>
-            <div class="vp-head">Export <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Export</b> writes a span to a file on the receiver: <b>SQLite</b> (the Android app's layout), <b>Legacy CSV</b> or <b>One file</b> (bearings and audio in a .zip). Open, download or delete it in … → Open a recording file.</span></span></div>
+            <div class="vp-head">Export <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Export</b> writes a span to a file on the receiver: <b>SQLite</b> (the Android app's layout), <b>Legacy CSV</b> or <b>One file</b> (bearings, audio and spectrum in a .zip). Open, download or delete it in … → Open a recording file.</span></span></div>
             <div class="ctrl-row">
               <label>Span</label>
               <select id="dr-x-span" style="flex:1;min-width:0" title="What to write: the graph's span or the last 10 min / hour / day">
@@ -4953,7 +4994,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 <option value="sqlite" selected>SQLite</option>
                 <option value="csv">Legacy CSV</option>
                 <!-- (W17: a receiver with brg_hist.rec.xzip and bearing audio - drRender shows it) -->
-                <option value="zip" id="dr-x-zip" hidden disabled title="Bearings and audio in one .zip, like Save as one file">One file (.zip)</option>
+                <option value="zip" id="dr-x-zip" hidden disabled title="Bearings, audio and spectrum in one .zip, like Save as one file">One file (.zip)</option>
               </select>
             </div>
             <div class="ctrl-row">
@@ -6283,6 +6324,13 @@ let bhView = null, bhReady = false;
 // and the waterfall's copy to the screen are not drawn meanwhile (specShowMain, WaterfallDisplay.addLine - its lines
 // are kept, so it is whole when shown again: specUncover)
 let specCovered = false, specCoveredSkips = 0;
+// The recorded spectrum (TIMELINE SPECTRUM; timeline-spectrum.md section 8). tspOn: the pane shows the Timeline's past, not
+// live (written by tspSync alone; the live trace, bars and waterfall are not drawn meanwhile). tsp: its display - ui (its
+// plot, bars, waterfall), src (the lines' source and what is fetched of it), zoom (its own), pic (what is on the pane),
+// an (the playhead between two ticks), raf / tm (its loop)
+let tspOn = false, tspReady = false;
+const tsp = {ui: null, src: null, zoom: {level: 1, off: 0}, pic: null, st: '', waitAt: 0, okAt: 0, an: {t: NaN, at: 0, p: NaN, play: false}, raf: 0, tm: 0, busyAt: 0,
+             said: false, fit: true, fill: 0, ids: 0, drop: 0, draws: 0, fetches: 0, full: 0};
 const BH_MOMENT_COL = '#fdd89e';
 // The Bearings window's clock (bearing-history.md "The window as a timeline"): LIVE, or PAST at the playhead t (the
 // receiver's clock, s), playing or paused, at a speed - ONE owner, bhClockSet. Drawn on the graph by bhClockDraw: the
@@ -7675,7 +7723,7 @@ class WaterfallDisplay {
     }
 
     // Render the updated image data (not while the pane is covered: specCovered - put there when shown again)
-    if (!(specCovered && this === waterfall)) this.ctx.putImageData(this.imageData, 0, 0);
+    if (!((specCovered || tspOn) && this === waterfall)) this.ctx.putImageData(this.imageData, 0, 0);
   }
 
   // VFOs locked by a fixed-frequency decoder (ADS-B): one line each
@@ -7698,7 +7746,8 @@ class WaterfallDisplay {
     const h = this.height;
 
     // During scroll drag lock, keep existing boxes and just redraw them without recalculating
-    if (typeof scrollDragSavedBoxes !== 'undefined' && scrollDragSavedBoxes && this.overlay.boxes && this.overlay.boxes.length > 0) {
+    // (this.past: the Timeline's recorded bars - tspDraw: the live display's drag and scan are not theirs)
+    if (!this.past && typeof scrollDragSavedBoxes !== 'undefined' && scrollDragSavedBoxes && this.overlay.boxes && this.overlay.boxes.length > 0) {
       ctx.clearRect(0, 0, w, h);
       // Redraw using existing box positions
       this.overlay.boxes.forEach((box) => {
@@ -7732,7 +7781,7 @@ class WaterfallDisplay {
     ctx.clearRect(0, 0, w, h);
 
     // Hide tuning bar during discrete scanning (only show when LOCKED or not scanning)
-    if (typeof scannerRunning !== 'undefined' && scannerRunning &&
+    if (!this.past && typeof scannerRunning !== 'undefined' && scannerRunning &&
         typeof scannerState !== 'undefined' && scannerState === 'SCANNING') {
       return;
     }
@@ -7804,7 +7853,7 @@ class WaterfallDisplay {
 
       // Draw translucent box
       const isActive = (activeDecimatorId === dec.id);
-      ctx.fillStyle = isActive ? color + '3d' : color + '26'; // 24% or 15% opacity (darker for waterfall)
+      ctx.fillStyle = dec.open === false ? color + '12' : isActive ? color + '3d' : color + '26'; // 24% or 15% opacity (darker for waterfall; a recorded VFO's closed squelch: 7%)
       ctx.strokeStyle = color + 'aa';
       ctx.lineWidth = isActive ? 2 : 1;
       ctx.fillRect(bx, 0, bw, h);
@@ -8408,6 +8457,7 @@ function snapWhat(target) {
                   swp.resText ? swp.resText + ' a point' : '', zoom(swp.zoom.level), gain(swpRegActive() ? swpGainText() : txt('gn-value'))],
             name: 'sweep_' + snapMhzFile(win[0] / 1e6) + '-' + snapMhzFile(win[1] / 1e6) + 'MHz'};
   }
+  if (tspOn) return tspSnap(zoom);
   if (!fftPlot || !fftPlot.ctx || currentFrequencies.length < 2) return null;
   const f0 = currentFrequencies[0], f1 = currentFrequencies[currentFrequencies.length - 1];
   const wb = opMode === 'wideband';
@@ -8743,7 +8793,8 @@ function autoRangeWaterfall() {
   // Get current FFT data from the plot
   if (!fftPlot || !fftPlot.data || fftPlot.data.length < 2) return;
 
-  const magnitudes = fftPlot.data[1]; // Y-axis data (dB values)
+  // (the pane covered or showing the past: the trace is not drawn, its frames still come)
+  const magnitudes = specCovered || tspOn ? currentMagnitudes : fftPlot.data[1]; // Y-axis data (dB values)
   if (!magnitudes || magnitudes.length === 0) return;
 
   const r = computeAutoRange(magnitudes);
@@ -9248,6 +9299,7 @@ class AudioEngine {
       // two paths into the volume: the live audio (silenced while a replay's audio is heard -
       // BEARING AUDIO) and a replay's audio (rp)
       this.live=this.ctx.createGain();
+      if (tspOn) { this.live.gain.value=0; baLiveMuted=true; }   // (the Timeline's past: no live audio from the first sample on)
       this.live.connect(this.gain);
       this.rp=this.ctx.createGain();
       this.rp.connect(this.gain);
@@ -10116,10 +10168,12 @@ function drawLockedVfoLine(ctx, x, h, d, label = true) {
   ctx.restore();
 }
 
-function drawBox() {
-  tkSpecTags = [];   // 📡 (refilled by this frame's voice VFO bars)
-  if(!fftPlot||!currentFrequencies.length)return;
-  const u=fftPlot,over=u.over,c=$id('fo');
+// pv: the Timeline's recorded VFOs on its own plot (tspDraw): {u, fo, freqs, decs, center, wf}; without it the live display
+function drawBox(pv) {
+  if (!pv && tspOn) return;   // (the pane shows the past: the live bars again with LIVE - specUncover)
+  if (!pv) tkSpecTags = [];   // 📡 (refilled by this frame's voice VFO bars)
+  if(!pv&&(!fftPlot||!currentFrequencies.length))return;
+  const u=pv?pv.u:fftPlot,over=u.over,c=pv?pv.fo:$id('fo'),decs=pv?pv.decs:decimatorInfo;
   if(!c||!over)return;
 
   const w=over.clientWidth,h=over.clientHeight;
@@ -10128,13 +10182,13 @@ function drawBox() {
   c.style.width=w+'px';
   c.style.height=h+'px';
 
-  bandStripMain();   // the Bands bar over the plot (BANDS: only when the axis changed)
+  if (!pv) bandStripMain();   // the Bands bar over the plot (BANDS: only when the axis changed)
 
   const ctx=c.getContext('2d');
   ctx.clearRect(0,0,w,h);
 
   // Draw scanner squelch line first (so it's always visible, even during scanning)
-  if (showScannerSquelch && fftPlot) {
+  if (!pv && showScannerSquelch && fftPlot) {
     const scanSquelchLevel = scannerConfig ? (scannerConfig.squelch_db || 20) : parseFloat($id('scan-squelch').value);
     const scanSquelchY = fftPlot.valToPos(scanSquelchLevel, 'y');
 
@@ -10158,7 +10212,7 @@ function drawBox() {
   }
 
   // Draw continuous scanner squelch line (magenta to distinguish from discrete scanner)
-  if (showContScannerSquelch && fftPlot) {
+  if (!pv && showContScannerSquelch && fftPlot) {
     const contSquelchLevel = contScannerSquelchDb;
     const contSquelchY = fftPlot.valToPos(contSquelchLevel, 'y');
 
@@ -10182,10 +10236,10 @@ function drawBox() {
   }
 
   // 📻 the saved-frequency scan's squelch: dotted yellow (sfsDrawSquelch)
-  sfsDrawSquelch(ctx, w, h);
+  if (!pv) sfsDrawSquelch(ctx, w, h);
 
   // Draw beamformed FFT overlays - one per decimator, each in its own color.
-  if (beamformingEnabled && window.beamformedFFTs && fftPlot) {
+  if (!pv && beamformingEnabled && window.beamformedFFTs && fftPlot) {
     const yScale = fftPlot.scales.y;
     const yMin = yScale ? yScale.min : 0;
     const yMax = yScale ? yScale.max : 60;
@@ -10254,7 +10308,7 @@ function drawBox() {
   }
 
   // Hide tuning bar during discrete scanning (only show when LOCKED or not scanning)
-  if (scannerRunning && scannerState === 'SCANNING') {
+  if (!pv && scannerRunning && scannerState === 'SCANNING') {
     c.boxes = [];
     drawBoxTags(c, ctx, w, h);
     return; // Don't draw tuning bars while scanning
@@ -10262,13 +10316,13 @@ function drawBox() {
 
   // Center of the frame on screen (see barCenterFreq): the stitched center in
   // wideband mode, the tuner center otherwise
-  const center=barCenterFreq();
+  const center=pv?pv.center:barCenterFreq();
 
   // Clear stored boxes
   c.boxes = [];
 
   // Use saved box positions while scroll drag lock is active (during AND after scroll drag)
-  if (scrollDragSavedBoxes) {
+  if (!pv && scrollDragSavedBoxes) {
     c.boxes = scrollDragSavedBoxes;
     // Draw using saved positions
     scrollDragSavedBoxes.forEach((box) => {
@@ -10318,7 +10372,7 @@ function drawBox() {
   }
 
   // Draw each decimator box
-  decimatorInfo.forEach((dec, idx) => {
+  decs.forEach((dec, idx) => {
     if (vfoLocked(dec)) {   // fixed-frequency decoder: a line, no box (not grabbable)
       const x = u.valToPos(center + dec.freq_offset_hz / 1e6, 'x');
       if (x >= 0 && x <= w) drawLockedVfoLine(ctx, x, h, dec);
@@ -10386,7 +10440,7 @@ function drawBox() {
 
     // Draw box
     const isActive = (activeDecimatorId === dec.id);
-    ctx.fillStyle = isActive ? color + '4d' : color + '33'; // 30% or 20% opacity
+    ctx.fillStyle = dec.open === false ? color + '14' : isActive ? color + '4d' : color + '33'; // 30% or 20% opacity (a recorded VFO's closed squelch: 8%)
     ctx.strokeStyle = color;
     ctx.lineWidth = isActive ? 3 : 2;
     ctx.fillRect(bx, 0, bw2, h);
@@ -10407,7 +10461,7 @@ function drawBox() {
     // Draw label (at top)
     ctx.fillStyle = color;
     ctx.font = '12px monospace';
-    ctx.fillText(`D${dec.id}`, bx + 5, 14);
+    ctx.fillText(dec.tag || `D${dec.id}`, bx + 5, 14 + (dec.tagRow || 0) * 13);   // (tag: a recorded VFO's - tspDecs)
     // USB / LSB: the line with its backstops on the dial edge, the name beside it
     const dialX = u.valToPos(selCenter, 'x');
     if (side && dialX >= 0 && dialX <= w) {
@@ -10443,15 +10497,15 @@ function drawBox() {
   }
 
   if (c.hoveredSquelch != null || squelchDrag) c.style.cursor = 'ns-resize';
-  if(isDragging)c.style.cursor='grabbing';
+  if(isDragging&&!pv)c.style.cursor='grabbing';
 
   // Draw center lines for decimators
-  decimatorInfo.forEach((dec) => {
+  decs.forEach((dec) => {
     if (vfoLocked(dec) || tkHideBar(dec)) return;   // already a solid line; a parked trunk voice VFO
     if (vfoSide(dec)) return;   // USB / LSB: the sideband mark is the line on the VFO frequency
     const color = getDecimatorColor(dec.id);
     const selCenter = center + (dec.freq_offset_hz / 1000000);
-    const pxCenter = fftPlot.valToPos(selCenter, 'x');
+    const pxCenter = u.valToPos(selCenter, 'x');
 
     ctx.strokeStyle = color;
     ctx.setLineDash([5,5]);
@@ -10464,15 +10518,15 @@ function drawBox() {
   ctx.setLineDash([]);
 
   // Draw per-decimator squelch lines (dashed yellow horizontal line within tuning bar)
-  if (fftPlot && c.boxes) {
-    decimatorInfo.forEach((dec) => {
+  if (u && c.boxes) {
+    decs.forEach((dec) => {
       if (!dec.squelch_enabled) return;
       // The dB line only means something for the FFT-peak method (the
       // Digital squelch has no level).
       if (sqEffMethod(dec) !== 'FFT') return;
 
       const squelchLevel = dec.squelch_level !== undefined ? dec.squelch_level : 15;  // Same default as the panel (was -70, drawn off-scale)
-      const squelchY = fftPlot.valToPos(squelchLevel, 'y');
+      const squelchY = u.valToPos(squelchLevel, 'y');
       if (squelchY < 0 || squelchY > h) return;
 
       // Find the box for this decimator to get its bounds
@@ -10486,7 +10540,7 @@ function drawBox() {
       ctx.strokeStyle = '#fdf4d9'; // Yellow
       ctx.setLineDash([8, 4]); // Dashed line
       // thicker while hovered / dragged (it can be dragged up and down)
-      ctx.lineWidth = (c.hoveredSquelch === dec.id || (squelchDrag && squelchDrag.id === dec.id)) ? 3 : 2;
+      ctx.lineWidth = (c.hoveredSquelch === dec.id || (!pv && squelchDrag && squelchDrag.id === dec.id)) ? 3 : 2;
       ctx.beginPath();
       ctx.moveTo(startX, squelchY);
       ctx.lineTo(endX, squelchY);
@@ -10502,6 +10556,7 @@ function drawBox() {
     });
   }
 
+  if (pv) { pv.wf.drawOverlay(decs, center, activeDecimatorId); return; }
   drawBoxTags(c, ctx, w, h);
 
   // Also draw on waterfall overlay
@@ -11032,6 +11087,7 @@ function sac() {
 
 function updatePlotTitle() {
   if (opMode === 'sweep') { swpTitle(); return; }
+  if (tspOn) { tspTitle(); return; }
   if (opMode === 'independent') {
     $id('fpt').textContent = 'Independent tuners (' + Math.max(1, panes.length || activeNumElements) + ')';
     $id('fpt').title = 'Each pane has its own frequency and gain: drag a pane to tune it, drag a VFO bar, or click to place the selected VFO';
@@ -12755,8 +12811,10 @@ function applyClip(newFrame = false) {
 
 // the main display from currentFrequencies / currentMagnitudes
 function specShowMain(newFrame) {
-  // (covered by the maximised Bearings window: the waterfall keeps its line in memory, nothing is drawn - specUncover)
-  if (specCovered) {
+  // (covered by the maximised Bearings window, or the pane shows the Timeline's past: the waterfall keeps its line in
+  // memory, nothing is drawn - specUncover)
+  tspSync();
+  if (specCovered || tspOn) {
     if (newFrame && waterfall && waterfall.initialized && currentFrequencies.length > 0) waterfall.addLine(currentFrequencies, currentMagnitudes, noiseLive);
     specCoveredSkips++;
     return;
@@ -14657,6 +14715,7 @@ window.addEventListener('resize',()=>{
     const ch = fp.clientHeight || 280;  // follows CSS (280 desktop, smaller on mobile)
     fftPlot.setSize({width:cw,height:ch});
     // syncWaterfallSize is called via setSize hook in createPlot()
+    tsp.fit = true; tspKick();
   }
 });
 
@@ -14762,6 +14821,7 @@ function applyOpModeUI(m) {
   zoomSyncSlider();
   updatePlotTitle();
   if (decimatorInfo && decimatorInfo.length) updateDecimatorList(decimatorInfo.slice());
+  tspSync();   // (coherent again with the clock in the past: the pane too)
   setTimeout(() => window.dispatchEvent(new Event('resize')), 0);
 }
 
@@ -15674,6 +15734,7 @@ const mainZoom = {level: 1, off: 0};
 function zoomTarget() {
   // sweep mode: its own zoom, as far as one bin per point (max) - 32x is far too coarse for 1.7 GHz
   if (opMode === 'sweep') return {z: swp.zoom, center: 0, max: swpZoomMax(), sweep: true};
+  if (tspOn) return {z: tsp.zoom, center: 0, past: true};   // (the recorded spectrum's own: the live view stays)
   if (opMode === 'independent') {
     const ch = typeof viewTarget === 'number' ? viewTarget : selTuner, p = panes[ch];
     return p ? {z: p.zoom, center: p.freqMhz, all: viewTarget === 'main'} : null;
@@ -15728,6 +15789,7 @@ function zoomFromSlider(v) {
   for (const z of t.all ? panes.map(p => p.zoom) : [t.z]) { z.level = lvl; if (lvl === 1) z.off = 0; }
   $id('zoom-val').textContent = zoomText(lvl);
   if (t.sweep) { swpZoomed(); return; }
+  if (t.past) { tspDraw(); return; }
   if (opMode !== 'independent') applyClip();
 }
 // main display: wheel on the spectrum or the waterfall (the containers - the
@@ -16043,6 +16105,7 @@ function viewShowRes() {
   if (!el || viewTarget === null) return;
   let t = specMainRes;
   if (opMode === 'sweep') t = swp.resText;
+  else if (tspOn) t = tsp.pic ? tsp.pic.res : '';
   else if (opMode === 'independent') { const p = panes[typeof viewTarget === 'number' ? viewTarget : selTuner]; t = (p && p.resText) || ''; }
   if (el.textContent !== t) el.textContent = t;
 }
@@ -18906,7 +18969,7 @@ function bandStripDraw(el, f0, f1, x0, x1) {
 }
 // the main display (drawBox, every frame): its plot area's frequency axis
 function bandStripMain() {
-  if (!sigUi.bands || opMode === 'independent' || opMode === 'sweep' || !fftPlot || !fftPlot.over) return;
+  if (tspOn || !sigUi.bands || opMode === 'independent' || opMode === 'sweep' || !fftPlot || !fftPlot.over) return;
   const el = $id('band-strip-main'), sx = fftPlot.scales && fftPlot.scales.x;
   if (!el || !sx || !(sx.max > sx.min)) return;
   const w = fftPlot.over.clientWidth, bl = fftPlot.bbox ? fftPlot.bbox.left : 0;
@@ -23798,7 +23861,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function drKeepPref(k, v) { try { if (v === undefined) return localStorage.getItem('kraken_keep_' + k); localStorage.setItem('kraken_keep_' + k, String(v)); } catch (e) {} return null; }
   function drKeepRender(force) {
     const S = bhStatus, has = !!S && typeof S.keep_h === 'number', h = has ? drKeepH() : 0, timed = h > 0;
-    for (const [id, hide] of [['dr-keep-row', !has], ['dr-keep-n-row', !timed], ['dr-mb-lim', timed], ['dr-aud-lim2', timed], ['dr-a-mb-row', timed], ['dr-a-days-row', timed]]) {
+    for (const [id, hide] of [['dr-keep-row', !has], ['dr-keep-n-row', !timed], ['dr-mb-lim', timed], ['dr-aud-lim2', timed], ['dr-spec-lim', timed], ['dr-a-mb-row', timed], ['dr-a-days-row', timed]]) {
       const e = $id(id);
       if (e && e.hidden !== hide) e.hidden = hide;
     }
@@ -23994,6 +24057,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     set('dr-x-state', xh);
     baRecRender(force);   // (the audio recorded with it - 🔊 BEARING AUDIO)
+    tspRecRender(force);   // (the spectrum - TIMELINE SPECTRUM)
     if (typeof brcOnStatus === 'function') brcOnStatus();   // (its recordings - RECORDINGS)
     drArchRender(force);
     const xb = $id('dr-x-btn');
@@ -40031,7 +40095,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   const LR_MODES = ['GPS', 'compass', 'KrakenSDR', 'manual'];
   let lrWorker = null, lrLoadSeq = 0, lrJobSeq = 0, lrRaf = 0, lrLastDraw = 0, lrInfoAt = 0, lrInfoT = 0, lrScrub = null;
   let lrTouchDown = false;   // (a finger down on the controls: their lines are not replaced - lrRenderDyn)
-  let lrLoadMsg = null, lrLoadName = '', lrLoadBytes = 0;   // loading / its error; the file being read, its bytes
+  let lrLoadMsg = null, lrLoadName = '', lrLoadBytes = 0, lrLoadSpec = null;   // loading / its error; the file being read, its bytes
   let lrTlView = null;   // where the Bearings graph's view was drawn on the timeline [x0, x1] (tests)
   let lrTlSel = [];      // the selected timeframes drawn on the timeline last (tests)
   let lrFilesNeed = null;   // File's lists: what they need / have / the room above / the growth (tests)
@@ -40149,7 +40213,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       // file does; one line says what else it holds (its audio in step with the file: not yet)
       if (/\.zip$/i.test(main.name)) {
         const z = await brcZipRead(main);
-        lrLoadBuffer(main.name.replace(/\.zip$/i, '') + ' (bearings.sqlite)', z.buf, null, src);
+        lrLoadBuffer(main.name.replace(/\.zip$/i, '') + ' (bearings.sqlite)', z.buf, null, src, z.spec);
         if (z.note) setTimeout(() => bhNavSay(z.note, 30000), 600);
         return;
       }
@@ -40244,10 +40308,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     // an entry's data: its local header checked, its bytes inside the file and before the directory; inflated into a
     // buffer of its declared size (cap: what this page reads of it) - stopped at once past it; CRC-32 checked
-    const data = async (en, cap, check) => {
+    // (its raw bytes, still as stored / compressed: entry)
+    const entry = async en => {
       if (en.flags & 1) throw bad(`${en.name} is encrypted - not supported`);
       if (en.method !== 0 && en.method !== 8) throw bad(`${en.name}: compression method ${en.method} not supported`);
-      if (en.us > cap) throw bad(`${en.name} is ${formatBytes(en.us)}: ${cap >= BRC_ZIP_LOG_MAX ? 'over the 1 GB limit' : 'too big for a saved recording'}`);
       if (en.off + 30 > cdOff) throw bad(`${en.name}'s data lies outside the file`);
       const h = await rd(en.off, 30);
       if (h.getUint32(0, true) !== 0x04034b50) throw bad(`${en.name}: a damaged zip (no local header)`);
@@ -40255,17 +40319,22 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (h.getUint16(8, true) !== en.method) throw bad(`${en.name}: its local header and the directory disagree`);
       const a = en.off + 30 + h.getUint16(26, true) + h.getUint16(28, true);
       if (a + en.cs > cdOff) throw bad(`${en.name} is cut short or damaged`);
+      if (en.method === 0 && en.cs !== en.us) throw bad(`${en.name}: its stored size and its size disagree`);
+      return file.slice(a, a + en.cs);
+    };
+    const data = async (en, cap, check) => {
+      if (en.us > cap) throw bad(`${en.name} is ${formatBytes(en.us)}: ${cap >= BRC_ZIP_LOG_MAX ? 'over the 1 GB limit' : 'too big for a saved recording'}`);
+      const part = await entry(en);
       let out;
       if (en.method === 0) {
-        if (en.cs !== en.us) throw bad(`${en.name}: its stored size and its size disagree`);
-        out = new Uint8Array(await file.slice(a, a + en.cs).arrayBuffer());
+        out = new Uint8Array(await part.arrayBuffer());
         if (check) check(out, out.length);
       } else {
         if (en.us > en.cs * BRC_ZIP_RATIO + 1024) throw bad(`${en.name}: ${formatBytes(en.us)} from ${formatBytes(en.cs)} is impossible (a damaged zip)`);
         // (its first bytes checked before a larger buffer is taken: a crafted zip ends there; the buffer then grows with
         // what the inflate gives - doubling, at most the declared size)
         let got = 0, checked = !check, first = [];
-        const r = file.slice(a, a + en.cs).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+        const r = part.stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
         const room = need => {
           if (need <= out.length) return;
           const nb = new Uint8Array(Math.min(en.us, Math.max(need, out.length * 2)));
@@ -40319,6 +40388,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     };
     const buf = await data(b, BRC_ZIP_LOG_MAX, sq);
     const aud = ents.filter(x => /^audio\/[^/]+\.opus$/i.test(x.name));
+    // (the spectrum's files: read from the zip as they are shown - tspZip; when each is: the manifest, else its name)
+    const spec = ents.filter(x => TSP_ZIP_RE.test(x.name)).map(en => ({name: en.name, en, t0: tspNameMs(en.name), t1: NaN, raw: () => entry(en)}));
     let note = '', ms = 0, part = null;
     // the manifest: the audio's length; (round 6, F3) saved from a partly deleted recording - said
     const m = ents.find(x => x.name === 'manifest.json');
@@ -40326,24 +40397,30 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       try {
         const j = JSON.parse(new TextDecoder().decode(await data(m, BRC_ZIP_MAN_MAX)));
         for (const x of Array.isArray(j && j.audio) ? j.audio : []) { const v = +(x && x.audio_ms); if (Number.isFinite(v) && v > 0 && v < 1e13) ms += v; }
+        for (const x of Array.isArray(j && j.spectrum) ? j.spectrum : []) {
+          const f = x && spec.find(y => y.name === x.file || y.name === 'spectrum/' + x.file);
+          if (f && Number.isFinite(+x.t0) && Number.isFinite(+x.t1) && +x.t1 > +x.t0) { f.t0 = +x.t0; f.t1 = +x.t1; }
+        }
         if (j && j.partly_deleted === true) part = typeof j.partly_deleted_why === 'string' ? j.partly_deleted_why.slice(0, 400) : '';
       } catch (e) { /* (the audio is counted without it) */ }
     }
     if (part !== null) note = `${file.name} holds a partly deleted recording${part ? ' (' + part + ')' : ''}.`;
     if (aud.length) note += `${note ? ' ' : ''}${file.name} holds ${ms ? brcDur(ms / 1000) + ' of ' : ''}audio in ${aud.length} Ogg Opus file${aud.length > 1 ? 's' : ''} (audio/): unzip it to play them`;
-    return {buf, note};
+    return {buf, note, spec: spec.length ? spec : null};
   }
   // Every way of opening a log ends here (Layers -> Replay's Open, the window's Open, a drop on
   // the map or the window, the DoA Recording box's Replay, the Bearings Replay): the drawings on
   // the map and the Bearings window open with it. A history replay whose fetch ended after the
   // map was hidden (src.quiet) or the window was closed (src.quietWin) does not bring them back
   // (the map shows it when it shows again; the rail's Bearings carries the replay's mark)
-  function lrLoadBuffer(name, buf, wal, src) {
+  // spec: a saved recording's spectrum files (brcZipRead; TIMELINE SPECTRUM reads them as they are shown)
+  function lrLoadBuffer(name, buf, wal, src, spec) {
     // (W21: the file being written, read again - in place: what is shown stays until it is read)
     if (src && src.refresh) {
       if (!lr || !lr.src || lr.src.name !== src.name || lrLoadMsg) return;
       const id = ++lrLoadSeq;
       lrFileKeep(buf, null, true);
+      lrLoadSpec = spec || null;
       lrLoadName = name; lrLoadBytes = buf.byteLength; lrLoadSrc = lr.src;
       lrWorkerGet().postMessage({op: 'load', id, name, buf, wal: null}, [buf]);
       return;
@@ -40368,6 +40445,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     } else lrToggle(true, {noMap: !!(src && src.quiet), noWin: !!(src && src.quietWin)});
     const id = ++lrLoadSeq;
     lrLoadName = name;
+    lrLoadSpec = spec || null;
     lrLoadBytes = buf.byteLength + (wal ? wal.byteLength : 0);
     lrLoadSrc = src || null;
     const tr = [buf];
@@ -40390,6 +40468,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const L = {name: lrLoadName, info, o, n, sigs: info.sigs, t: o.t[0], a: 0, playing: false, heat: null, snapCv: null,
                src: lrLoadSrc};
     L.bytes = lrLoadBytes;
+    L.spec = lrLoadSpec;
     // the file a Live fetch closed, opened again: its selection back (bhFileGone) - only the same file
     // (bhGoneSame); another file opened in File: the notice is stale either way
     if (bhFileGone && !(L.src && L.src.kind === 'hist')) { if (bhGoneSame(bhFileGone, L)) L.selT = bhFileGone.sel; bhFileGone = null; }
@@ -40441,6 +40520,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // (a range's heat map: at its end - the heat map, the track and the bearings of all of it; no playhead of its own)
     lrSeekAxis(lrRng() ? lr.A1 : 0, true);
     lrFit();
+    tspSync();   // (a file: its spectrum, or black)
   }
   function lrFmtStep(ms) {
     return ms >= 3600000 ? (ms / 3600000).toFixed(1) + ' h' : ms >= 60000 ? Math.round(ms / 60000) + ' min' : ms >= 1000 ? Math.round(ms / 1000) + ' s' : ms + ' ms';
@@ -41497,7 +41577,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const resp = await fetch('recordings/' + encodeURIComponent(L.name), {cache: 'no-store', headers: token ? {'X-Kraken-Token': token} : {}});
       if (!resp.ok || lrApp !== L) return;
       const src = {kind: 'rx', name: L.name, refresh: true};
-      if (/\.zip$/i.test(L.name)) { const z = await brcZipRead(new File([await resp.blob()], L.name)); if (lrApp === L) lrLoadBuffer(L.name.replace(/\.zip$/i, '') + ' (bearings.sqlite)', z.buf, null, src); }
+      if (/\.zip$/i.test(L.name)) { const z = await brcZipRead(new File([await resp.blob()], L.name)); if (lrApp === L) lrLoadBuffer(L.name.replace(/\.zip$/i, '') + ' (bearings.sqlite)', z.buf, null, src, z.spec); }
       else { const b = await resp.arrayBuffer(); if (lrApp === L) lrLoadBuffer(L.name, b, null, src); }
     } catch (e) {} finally { L.busy = false; }
   }
@@ -44846,6 +44926,8 @@ function bhRecLine() {
     const AC = typeof baCount === 'function' ? baCount(S) : null;
     if (AC && AC.warn) warns.push({t: 'low disk', full: AC.warn, cls: 'wait'});
     if (S.audio && S.audio.on && S.audio.err) warns.push({t: 'audio error', full: 'Audio: ' + S.audio.err, cls: 'wait'});
+    const SP = tspHas() ? S.spectrum : null;   // (the recorded spectrum's: its size, its writes, its error)
+    if (SP && SP.err) warns.push({t: 'spectrum error', full: 'Spectrum: ' + SP.err, cls: 'wait'});
     // (2026-12-21: how long the limits hold, the time kept against the disk - bhKeepCalc; a receiver without it: none)
     const KC = typeof bhKeepCalc === 'function' ? bhKeepCalc(S) : null, timed = !!(KC && KC.timed);
     if (KC) for (const w of KC.warns) warns.push(w);
@@ -44854,6 +44936,7 @@ function bhRecLine() {
       if (AC.fig.rate) figs.push(['Audio writes', AC.fig.rate]);
       if (AC.fig.left) figs.push(['Audio left', AC.fig.left]);
     }
+    if (SP) for (const f of tspFigs(SP, timed)) figs.push(f);
     if (AC && AC.freeTxt) figs.push(['Disk free', AC.freeTxt]);
     figs.push(['Bearings', timed ? `${((S.bytes || 0) / 1e6).toFixed(1)} MB` : `${((S.bytes || 0) / 1e6).toFixed(1)}/${S.mb} MB`]);
     if (A && (A.mb || timed) && (A.files > 0 || (A.missing && +A.missing.files > 0))) {
@@ -44870,7 +44953,7 @@ function bhRecLine() {
   }
   // (the record chips: not for an older receiver's Start / Stop logger; its paused / error chip neither. W20: a receiver
   // that always records and has no bearing audio - nothing to switch, no "Rec:")
-  const gh = drMode === 'legacy' || (drMode === 'new' && !!bhStatus && bhStatus.always === true && !baHas());
+  const gh = drMode === 'legacy' || (drMode === 'new' && !!bhStatus && bhStatus.always === true && !baHas() && !tspHas());
   if (g && g.hidden !== gh) { g.hidden = gh; bhHeadFit(); }
   const st = $id('dr-state');
   if (st && drMode === 'legacy' && !st.hidden) st.hidden = true;
@@ -45098,6 +45181,7 @@ function bhMaxPhoneH(sp) {
 window.addEventListener('resize', () => { if (bhMaxWas) bhMaxPhoneH($id('info-panel').closest('.spectrum-panel')); });
 // the pane shown again: the last frame drawn, the waterfall's kept lines put on the screen
 function specUncover() {
+  if (tspOn) { tsp.fit = true; tspDraw(); tspKick(); return; }
   if (typeof waterfall !== 'undefined' && waterfall && waterfall.initialized && waterfall.imageData) waterfall.ctx.putImageData(waterfall.imageData, 0, 0);
   if (typeof applyClip === 'function' && fftPlot) applyClip(false);
 }
@@ -47128,6 +47212,7 @@ function bhOnStatus(m) {
   bhStatusNew = true;   // (this connection's receiver has spoken: its capabilities are known)
   if (Number.isFinite(m.now)) bhClkBound(m.now, m.now + 1.25);
   baOnStatus(m);   // (the audio's final, a deletion - 🔊 BEARING AUDIO)
+  tspOnStatus(m);
   drRender();   // (the DoA Recording box)
   bhScopeOnStatus();   // (the recording the Bearings window shows: a new one - bhScope)
   if (typeof rdfGateLine === 'function') rdfGateLine();   // (the DF panel's data-point line)
@@ -47585,8 +47670,8 @@ function bhGoLive() {
 // bhClk (globals block): live; t - the playhead (PAST; the receiver's clock, s); play; speed. Every change of LIVE /
 // PAST, the playhead, playing and the speed goes through bhClockSet, and it alone: renders the transport and the
 // rail's mark, starts / stops the play tick, keeps the playhead in view while playing, asks the moment at the playhead
-// (bhClockMoment) and drives the audio (bhClockAudio). Entering or leaving PAST changes nothing else - the recording,
-// the VFO's live audio, the DoA display, the map, the spectrum (R-live). The view (bhViewSet) is not the clock: a
+// (bhClockMoment) and drives the audio (bhClockAudio). In PAST the live audio is muted and the spectrum's pane shows the
+// recorded spectrum or black (tspSync); the recording goes on. The view (bhViewSet) is not the clock: a
 // pan or a zoom never moves the playhead.
 // Where playing ends: the present for a subject recorded now (playing into it becomes LIVE); the newest recorded
 // second of an earlier frequency or of an ID not heard now (bhClkEnd: paused there, "End of this recording").
@@ -47612,6 +47697,7 @@ function bhClockSet(o) {
   if (o.speed !== undefined && BH_SPEEDS.includes(+o.speed)) bhClk.speed = +o.speed;
   if (o.play !== undefined) bhClk.play = !!o.play && !bhClk.live;
   if (bhClk.live) bhClk.play = false;
+  tspSync();   // (LIVE <-> the past: the spectrum's pane and the live audio, in this same task - never a frame of the other)
   if (msg !== null && msg !== bhClkMsg) { bhClkMsg = msg; if (msg) bhNavSay(msg); else if ($id('bh-navmsg') && $id('bh-navmsg').textContent === 'End of this recording') bhNavSay(''); }
   if (bhSil.skip && (bhClk.live || !bhClk.play || bhClk.t !== bhSil.skip.a)) { bhSil.skip = null; bhDrawSoon(); }   // (moved by anything else: the crossing ends)
   // the play tick: only while playing
@@ -54899,7 +54985,7 @@ function baSync() {
   const S = baS;
   if (S && (!want || S.id !== id || S.track !== baClkTrack() || bhClk.t !== S.lastT)) baStop();
   if (!baS && want) baStart();
-  baLiveMute(!!baS);
+  baLiveMute(!!baS || bhMapPastOn());   // (the past, playing, paused or without recorded audio: never the live audio)
   baRpMute();
   baBanner();
   baTimerSet();
@@ -54914,18 +55000,22 @@ function baSync() {
 // the map/DoA graph ... it should also show the replayed bearing warning then too. If we are replaying bearings and
 // audio, it should mention both"). "REPLAYED BEARINGS" while the map shows the past (bhMapPastOn - the clock in PAST,
 // playing or paused, or a file's playhead; the DoA plot's past, bhDoaPastOn, is within it); "+ AUDIO" while the
-// recorded audio is what the speakers play too (the live audio is muted then - baLiveMute). A step up shows at once
+// recorded audio is what the speakers play too (the live audio is muted all the time - baLiveMute), "+ SPECTRUM" while
+// the spectrum's pane shows recorded lines (2026-12-25, tsp.pic). A step up shows at once
 // (the click's own frame: bhClockSet -> baSync, a file -> bhMapBadge); a step down BA_BN_OFF ms late - a seek, a
 // scrub or Pause does not make the top bar jump or the words flicker
 const BA_BN_OFF = 700;
 const BA_BN = [null,
-  {k: 'REPLAYED BEARINGS - not live', ic: 'clock', tip: 'Map and DoA plot show recorded bearings; audio and spectrum stay live'},
-  {k: 'REPLAYED BEARINGS + AUDIO - not live', ic: 'speaker', tip: 'Recorded bearings and audio; live audio muted, spectrum stays live'}];
+  {k: 'REPLAYED BEARINGS - not live', ic: 'clock', tip: 'Recorded bearings are shown; live audio is muted'},
+  {k: 'REPLAYED BEARINGS + AUDIO - not live', ic: 'speaker', tip: 'Recorded bearings and audio; live audio is muted'},
+  {k: 'REPLAYED BEARINGS + SPECTRUM - not live', ic: 'clock', tip: 'Recorded bearings and spectrum are shown; live audio is muted'},
+  {k: 'REPLAYED BEARINGS, AUDIO, SPECTRUM - not live', ic: 'speaker', tip: 'Recorded bearings, audio and spectrum; live audio is muted'}];
 const baBn = {st: 0, timer: 0, poll: 0, key: ''};
-// 2: the recorded audio is heard; 1: the map (and the DoA plot) show the past without it; 0: neither
+// 2 (with the recorded spectrum 4): the recorded audio is heard; 1 (3): the past without it; 0: live
 function baBannerWant() {
-  if (baS && baS.id === BA_CK && fmEnabled) return 2;
-  return bhMapPastOn() ? 1 : 0;
+  const sp = tspOn && tsp.pic && !specCovered ? 2 : 0;
+  if (baS && baS.id === BA_CK && fmEnabled) return 2 + sp;
+  return bhMapPastOn() ? 1 + sp : 0;
 }
 function baBannerTip(el, tip) {
   if (!el) return;
@@ -54947,6 +55037,7 @@ function baBannerSet(st) {
   baBannerTip(el, B.tip);
 }
 function baBanner() {
+  tspSync();   // (the same moment as the bar: the spectrum's pane and the live audio)
   const want = baBannerWant();
   if (want === baBn.st) { if (baBn.timer) { clearTimeout(baBn.timer); baBn.timer = 0; } }
   else if (want > baBn.st) baBannerSet(want);
@@ -54962,6 +55053,7 @@ function baBannerText() {
   // (a file: its playhead's time, as the map's badge)
   const kk = $id('ba-banner-k'), kw = bhRpView() ? 'LOADED DATA - not live' : BA_BN[baBn.st].k;
   if (kk && kk.textContent !== kw) kk.textContent = kw;
+  baBannerTip($id('ba-banner'), bhRpView() ? (baBn.st > 2 ? 'Loaded bearings and spectrum are shown; live audio is muted' : 'Loaded bearings are shown; live audio is muted') : BA_BN[baBn.st].tip);
   if (bhRpView()) {
     const tf = lrFmtT(lrClk(lr.t)), el = $id('ba-banner-t');
     baBn.key = 'f';
@@ -56521,6 +56613,7 @@ function baCount(S) {
   if (+A.free >= 0) {
     const ar = S.arch && +S.arch.mb > 0 ? S.arch : null, al = ar ? (ar.limited ? +ar.limited.bytes || 0 : +ar.bytes || 0) : 0;
     const grow = [[A.on, room, 'the audio'], [S.on, Math.max(0, (+S.mb || 0) * 1e6 - (+S.bytes || 0)), 'the bearings'],
+                  [tspHas() && S.spectrum.on, tspHas() ? Math.max(0, (+S.spectrum.mb || 0) * 1e6 - (+S.spectrum.bytes || 0)) : 0, 'the spectrum'],
                   [!!ar, ar ? Math.max(0, ar.mb * 1e6 - al) : 0, 'the archives']].filter(g => g[0] && g[1] > 0);
     const g = grow.reduce((a, x) => a + x[1], 0), usable = Math.max(0, A.free - (+A.reserve || 0));
     dTxt = `Disk: ${mb(+A.free)} free`;
@@ -56564,6 +56657,7 @@ function bhKeepCalc(S) {
   const bOn = !!S.on && !S.sandbox, aOn = !!(A && A.on && bOn);
   const rb = bOn ? +S.rate : 0, raw = aOn ? (Number.isFinite(+A.rate_h) ? +A.rate_h : +A.rate) : 0;
   const ra = Number.isFinite(raw) ? raw : 0;
+  const SP = tspHas() ? S.spectrum : null, rs = SP && SP.on && bOn && +SP.h_bytes > 0 ? +SP.h_bytes : 0;   // (the recorded spectrum's bytes an hour)
   const lb = R ? bhArchTotals(R)[0] : 0, sb = +S.bytes || 0, srec = +S.rec_s || 0, arec = R ? +R.rec_s || 0 : 0;
   const q = arec >= 3600 && srec >= 3600 && sb > 0 && lb > 0 ? Math.min(1, Math.max(0.03, (lb / arec) / (sb / srec))) : BH_ARCH_Q;
   const free = A && +A.free >= 0 ? +A.free : +S.free >= 0 ? +S.free : -1;
@@ -56571,7 +56665,7 @@ function bhKeepCalc(S) {
   if (timed && S.keep && S.keep.short && +S.keep.s >= 0) out.warns.push({t: 'disk full', full: `Disk full: ${nb(dur(+S.keep.s))} recorded, not ${nb(dur(ks))}`, cls: 'wait'});
   else if (timed && A && +A.disk_s > 0 && (+S.now || Date.now() / 1000) - A.disk_s < 3600) out.warns.push({t: 'disk full', full: 'Disk full: the oldest audio went early', cls: 'wait'});
   if (!(rb >= 0) || (aOn && !(ra >= 0))) { out.figs.push(['Writes', 'measuring…']); return out; }
-  const win = Math.min(+S.rate_s || 0, aOn ? +A.rate_hs || 0 : Infinity), r = rb + ra;
+  const win = Math.min(+S.rate_s || 0, aOn ? +A.rate_hs || 0 : Infinity), r = rb + ra + rs;
   out.figs.push(['Writes', `${mb(r)}/h` + (win > 0 ? ` (last ${win >= 3540 ? '1 h' : dur(win)})` : '')]);
   if (r <= 0) return out;
   if (!timed) {
@@ -56592,13 +56686,17 @@ function bhKeepCalc(S) {
       out.figs.push(['Audio holds', '~' + dur(+A.mb * 1e6 / ra * 3600)]);
       if (!(+A.cut > 0 && +A.bytes >= 0.85 * A.mb * 1e6)) lines++;
     }
+    if (rs > 0 && +SP.mb > 0) {
+      out.figs.push(['Spectrum holds', '~' + dur(+SP.mb * 1e6 / rs * 3600)]);
+      if (+SP.bytes < 0.85 * SP.mb * 1e6) lines++;
+    }
     if (lines) out.figs.push(['', 'Then the oldest is overwritten']);
     return out;
   }
   // by time: what N hours take at this rate (the store to its limit, the rest archived) against the disk
   const smax = (+S.mb || 0) * 1e6, b = rb * kh;
-  const need = Math.min(b, smax) + Math.max(0, b - smax) * q + ra * kh;
-  const have = sb + lb + (A ? +A.bytes || 0 : 0);
+  const need = Math.min(b, smax) + Math.max(0, b - smax) * q + (ra + rs) * kh;
+  const have = sb + lb + (A ? +A.bytes || 0 : 0) + (SP ? +SP.bytes || 0 : 0);
   out.figs.push(['Keeps', `last ${dur(ks)} recorded, now ${dur(Math.min(ks, srec + arec))}`]);
   out.figs.push([`${dur(ks)} need`, `~${mb(need)}` + (free >= 0 ? `, ${mb(free)} free` : '')]);
   if (free >= 0 && need > 0) {
@@ -56806,11 +56904,12 @@ function brcRender() {
 // list is first asked for)
 function brcHolds(r) {
   if (r.bb === undefined && r.ab === undefined) return 'Size: counting…';
-  if (!(r.bb > 0) && !(r.ab > 0)) return r.present ? 'Nothing recorded yet' : 'Nothing stored';
+  if (!(r.bb > 0) && !(r.ab > 0) && !(r.sb > 0)) return r.present ? 'Nothing recorded yet' : 'Nothing stored';
   const p = [];
   if (r.bb !== undefined) p.push(r.bb > 0 ? `about <b>${brcBytes(r.bb)}</b> of bearings` : 'no bearings');
   if (r.ab !== undefined) p.push(r.ab > 0 ? `about <b>${brcBytes(r.ab)}</b> of audio` : 'no audio');
-  const t = p.join(' and ');
+  if (r.sb > 0) p.push(`about <b>${brcBytes(r.sb)}</b> of spectrum`);   // (none: not said)
+  const t = p.length > 2 ? p.slice(0, -1).join(', ') + ' and ' + p[p.length - 1] : p.join(' and ');
   return t[0].toUpperCase() + t.slice(1);
 }
 function brcRenderList() {
@@ -56868,12 +56967,12 @@ function brcRenderList() {
     const dlWhy = brcDl ? (brcDl === r.saved ? 'Downloading…' : 'Another file is being downloaded') : '';
     const act = brcBtn(`${icon('eye')}<span>Show</span>`, `brcShow(${r.id})`, 'Show it in the timeline' + (r.present ? ' (up to now)' : ''), busyDel) +
       (saving ? `<button type="button" class="btn sm" onclick="send('BRG_REC_SAVE_CANCEL')" title="Stop saving (no file is kept)">${icon('close')}<span>Cancel saving</span></button>`
-              : brcBtn(`${icon('package')}<span>Save as one file</span>`, `brcSave(${r.id})`, 'Save it on the receiver as one .zip (bearings and audio)' + (r.present ? ' (up to now)' : ''), saveWhy)) +
+              : brcBtn(`${icon('package')}<span>Save as one file</span>`, `brcSave(${r.id})`, 'Save it on the receiver as one .zip (' + (tspHas() ? 'bearings, audio and spectrum' : 'bearings and audio') + ')' + (r.present ? ' (up to now)' : ''), saveWhy)) +
       // (round 5, N7) its saved file - while the receiver still has it - brought to this computer
       (r.saved ? brcBtn(brcDlLabel(r.saved), 'brcDownload(this.dataset.dl)', `Download ${r.saved}${+r.saved_bytes >= 0 && r.saved_bytes !== undefined ? ' (' + formatBytes(+r.saved_bytes) + ')' : ''} to this computer`, dlWhy, ` data-dl="${escapeHtml(r.saved)}"`) : '') +
       brcBtn(`${icon('edit')}<span>Rename</span>`, `brcRename(${r.id})`, 'Give it a name', busyDel) +
       (wait ? brcBtn(`${icon('reset')}<span>Keep it</span>`, `brcKeep(${r.id})`, 'Cancel the delete.', '')
-            : brcBtn(`${icon('trash')}<span>Delete</span>`, `brcDelete(${r.id})`, r.del_stopped !== undefined ? 'Finish deleting it' : 'Delete its bearings and audio from the receiver', delWhy));
+            : brcBtn(`${icon('trash')}<span>Delete</span>`, `brcDelete(${r.id})`, r.del_stopped !== undefined ? 'Finish deleting it' : 'Delete its bearings, audio and spectrum from the receiver', delWhy));
     h += `<div class="brc-row${r.present ? ' cur' : ''}" role="listitem" data-id="${r.id}"><div class="i">${info}</div><div class="a">${act}</div></div>`;
   }
   if (brcList.more) h += `<div class="brc-more">${brcList.more} older recording${brcList.more === 1 ? '' : 's'} not listed</div>`;
@@ -56975,7 +57074,7 @@ function brcOnDelq(q) {
   brcDelAsk = null;
   const r = brcFind(q.id);
   if (!r) return;
-  const text = ['Delete ', {b: brcName(r)}, ' (' + brcSpanText(r) + '): its bearings and audio are deleted.'];
+  const text = ['Delete ', {b: brcName(r)}, ' (' + brcSpanText(r) + '): its bearings' + (tspHas() ? ', audio and spectrum' : ' and audio') + ' are deleted.'];
   const more = [];
   if (q.keep_rows_s > 0) more.push(`${brcDur(q.keep_rows_s)} of its bearings at its edges stay in the archives`);
   if (q.keep_mins_s > 0) more.push(`the archives' per-minute overview of ${brcDur(q.keep_mins_s)} stays`);
@@ -57172,6 +57271,755 @@ async function baDownload() {
 document.addEventListener('visibilitychange', () => { try { baSync(); } catch (e) {} });
 baLoaded = true;   // (the hooks called from earlier code - bhClockAudio, bhPlayTick's baClkT, bhReconcile's baSync - act from now on)
 setTimeout(() => { try { baSync(); } catch (e) {} }, 0);   // (a clock already PAST before this: its controls)
+
+// ================================================================
+// TIMELINE SPECTRUM (timeline_spectrum.cpp; docs/dev/timeline-spectrum.md: 1 - 6 the contract, 8 this page)
+// ================================================================
+// The spectrum recorded for the Timeline: its controls (brg_hist.spectrum: BRG_SPEC*), and the spectrum + waterfall pane
+// while the Timeline is not live (bhMapPastOn - as the bar "REPLAYED ..."): the recorded line at the playhead with the
+// VFOs of then, the recorded lines before it in the waterfall - or black. The live display goes on under it unseen (its
+// waterfall's lines in memory). Lines come from GET bearing_spectrum or the opened zip's spectrum/*.ksp; what is
+// fetched is kept as rows (max-pooled to what the speed shows), at most TSP_KEEP bytes.
+// ONE switch, tspSync; ONE picture, tspDraw. State: tspOn, tsp (globals block).
+const TSP_ZIP_RE = /^spectrum\/[^/]+\.ksp$/i;
+const TSP_TICK = 50;             // ms of real time a waterfall line stands for (live: 20 lines a second); x the speed = the recording's
+const TSP_KEEP = 48e6;           // bytes of levels kept
+const TSP_HOLD = 2000;           // ms: a line is shown at most this long after its time (or 2.5 line periods)
+const TSP_LEAD = 8000;           // ms of playing fetched ahead (asked again at half of it)
+const TSP_SPAN = 2 * 3600e3;     // ms asked at once, at most
+const TSP_EDGE = 1000;           // ms: the newest lines asked again after this
+const TSP_RAW_MAX = 64e6;        // bytes a chunk may inflate to
+// a file's start from its name (spectrum_<YYYYMMDDTHHMMSS>Z.ksp), ms or NaN
+function tspNameMs(n) {
+  const m = /(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z/.exec(n);
+  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : NaN;
+}
+function tspHas() { return !!(bhStatus && bhStatus.spectrum && typeof bhStatus.spectrum === 'object'); }
+
+// --- live <-> the past -------------------------------------------------------------------------------------------------
+// Called wherever that may have changed (the clock, the bar, a file, the mode) and before every live frame is drawn: the
+// pane is switched in the caller's own task, so no frame of the other is painted
+function tspSync() {
+  if (!tspReady) return;
+  const on = bhMapPastOn();
+  if (on === tspOn) { if (on) tspKick(); return; }
+  tspOn = on;
+  const sc = $id('fp').parentElement;
+  sc.classList.toggle('tsp-on', on);
+  baLiveMute(on || !!baS);
+  if (on) {
+    clearTimeout(tsp.drop);
+    fpHover = null;
+    vfoLvlHide();
+    tsp.zoom.level = mainZoom.level; tsp.zoom.off = mainZoom.off;
+    tsp.said = false; tsp.pic = null; tsp.waitAt = 0; tsp.okAt = -1e9; tsp.an.t = NaN; tsp.an.p = NaN; tsp.fit = true;
+    tspDraw();
+    updatePlotTitle();
+    tspKick();
+  } else {
+    cancelAnimationFrame(tsp.raf); clearTimeout(tsp.tm); tsp.raf = tsp.tm = 0;
+    tspStrip();
+    tsp.pic = null;
+    // (what was fetched: kept a little for a way back, then gone)
+    tsp.drop = setTimeout(() => { if (!tspOn) tspSrcEnd(); }, 30000);
+    updatePlotTitle();
+    if (opMode === 'coherent' || opMode === 'wideband') specUncover();
+  }
+  zoomSyncSlider();
+  viewShowRes();
+}
+function tspSrcEnd() {
+  const S = tsp.src;
+  tsp.src = null;
+  if (S && S.fly) { S.fly.dropped = true; if (S.fly.ctl) S.fly.ctl.abort(); S.fly = null; }
+}
+// the pane's loop: every screen refresh while something moves, else a few looks a second (the view's settings)
+function tspKick() {
+  tsp.busyAt = performance.now();
+  if (tsp.raf || !tspOn || specCovered) return;
+  clearTimeout(tsp.tm); tsp.tm = 0;
+  tsp.raf = requestAnimationFrame(tspLoop);
+}
+function tspLoop() {
+  tsp.raf = 0;
+  if (!tspOn || specCovered) return;
+  try { tspDraw(); } catch (e) { console.error('timeline spectrum:', e); }
+  if (!tspOn || specCovered) return;
+  if (tspClock().play || (tsp.src && tsp.src.fly) || performance.now() - tsp.busyAt < 500) tsp.raf = requestAnimationFrame(tspLoop);
+  else tsp.tm = setTimeout(() => { tsp.tm = 0; if (!tsp.raf && tspOn && !specCovered) tsp.raf = requestAnimationFrame(tspLoop); }, 200);
+}
+// the playhead: {t: ms, play, sp}. The window's clock moves every 100 ms: between its ticks it is carried on
+function tspClock() {
+  if (bhRpView()) return {t: lr.t, play: !!lr.playing, sp: +lrUi.speed || 1};
+  const A = tsp.an, now = performance.now(), play = bhClk.play && !bhScrub, sp = bhClk.speed;
+  if (A.t !== bhClk.t || A.play !== play) { A.t = bhClk.t; A.play = play; A.at = now; }
+  let p = bhClk.t * 1000;
+  if (play) {
+    p += Math.min(150, now - A.at) * sp;
+    if (p < A.p && A.p - p < 300 * sp) p = A.p;   // (never back between two ticks)
+  }
+  A.p = p;
+  return {t: p, play, sp};
+}
+
+// --- what is fetched -----------------------------------------------------------------------------------------------------
+// A chunk c: {id, t0, t1 (its last line's ms + 1), ms (a row's ms after t0), sq (its open squelches), lv (rows x n levels), rows, n, per (ms a row),
+// hz: {center, lo, hi, f0, step}, vf: [[row, VFOs], ..], b (pooled to this many ms, 0: as recorded)}.
+// A source S: ent = its pieces in time order, never overlapping: {c, r0, r1, f: the answer that brought it}; cov = what is
+// known: [from, to, pooled to] in time order; edge = the receiver has everything up to here (edgeAt: when it said so)
+const tspT = (c, r) => c.t0 + c.ms[r];
+function tspLb(c, r0, r1, t) {   // the first row of [r0, r1) at or after t
+  while (r0 < r1) { const m = (r0 + r1) >> 1; if (tspT(c, m) < t) r0 = m + 1; else r1 = m; }
+  return r0;
+}
+function tspSrcGet() {
+  const file = bhRpView(), key = file ? lr.spec || lr : 'rx';
+  let S = tsp.src;
+  if (S && S.key === key) return S;
+  tspSrcEnd();
+  // (the file being written, read again: what was read of it stays, past its old end it is looked at again)
+  const same = file && S && S.kind === 'zip' && lr.spec && S.name === lr.name;
+  const old = S;
+  S = tsp.src = {key, kind: file ? 'zip' : 'rx', name: file ? lr.name : '', files: file ? lr.spec || [] : null, ent: [], cov: [], fly: null,
+                 edge: 0, edgeAt: -1e9, fails: 0, retryAt: 0, err: '', bad: false};
+  if (S.files) {
+    S.files.sort((a, b) => a.t0 - b.t0);
+    if (same) {
+      let end = 0;
+      for (const e of old.ent) end = Math.max(end, tspT(e.c, e.r1 - 1));
+      S.ent = old.ent; S.cov = old.cov;
+      tspCovCut(S, end - 60000, Infinity);
+    }
+  }
+  return S;
+}
+function tspCut(S, a, b, keep) {   // the rows in [a, b) taken out (keep(e): not of this piece)
+  const out = [];
+  for (const e of S.ent) {
+    const lo = tspLb(e.c, e.r0, e.r1, a), hi = tspLb(e.c, e.r0, e.r1, b);
+    if (lo >= hi || (keep && keep(e))) { out.push(e); continue; }
+    if (lo > e.r0) out.push({c: e.c, r0: e.r0, r1: lo, f: e.f});
+    if (hi < e.r1) out.push({c: e.c, r0: hi, r1: e.r1, f: e.f});
+  }
+  S.ent = out;
+}
+// a chunk put in: it takes the place of what was there - but within one answer the finer lines win (the memory's over the
+// store's)
+function tspPut(S, c, f) {
+  let P = [[0, c.rows]];
+  for (const e of S.ent) {
+    if (e.f !== f || e.c.per >= c.per) continue;
+    const a = tspT(e.c, e.r0), b = tspT(e.c, e.r1 - 1) + e.c.per, Q = [];
+    for (const [r0, r1] of P) {
+      const lo = tspLb(c, r0, r1, a), hi = tspLb(c, r0, r1, b);
+      if (lo > r0) Q.push([r0, lo]);
+      if (hi < r1) Q.push([hi, r1]);
+    }
+    P = Q;
+  }
+  tspCut(S, c.t0, c.t1, e => e.f === f && e.c.per < c.per);
+  for (const [r0, r1] of P) S.ent.push({c, r0, r1, f});
+  S.ent.sort((x, y) => tspT(x.c, x.r0) - tspT(y.c, y.r0));
+}
+function tspCovCut(S, a, b) {
+  const out = [];
+  for (const x of S.cov) {
+    if (x[1] <= a || x[0] >= b) { out.push(x); continue; }
+    if (x[0] < a) out.push([x[0], a, x[2]]);
+    if (x[1] > b) out.push([b, x[1], x[2]]);
+  }
+  S.cov = out;
+}
+function tspCovAdd(S, a, b, k) {
+  if (!(b > a)) return;
+  tspCovCut(S, a, b);
+  S.cov.push([a, b, k]);
+  S.cov.sort((p, q) => p[0] - q[0]);
+  const out = [];
+  for (const x of S.cov) {
+    const l = out[out.length - 1];
+    if (l && l[1] >= x[0] && l[2] === x[2]) l[1] = Math.max(l[1], x[1]); else out.push(x);
+  }
+  S.cov = out;
+}
+// from t: known (finely enough for lines of B ms) without a break up to / down to this
+const tspFine = (x, B) => x[2] <= B * 1.01;
+function tspKnownTo(S, t, B) { for (const x of S.cov) if (x[0] <= t && t < x[1] && tspFine(x, B)) t = x[1]; return t; }
+function tspKnownFrom(S, t, B) {
+  if (S.edge > 0 && t > S.edge && performance.now() - S.edgeAt < 4000) t = S.edge;
+  for (let i = S.cov.length - 1; i >= 0; i--) { const x = S.cov[i]; if (x[0] < t && t <= x[1] && tspFine(x, B)) t = x[0]; }
+  return t;
+}
+// kept within TSP_KEEP: the pieces farthest from the playhead go first
+function tspEvict(S, T) {
+  const C = new Map();
+  let sum = 0;
+  for (const e of S.ent) if (!C.has(e.c)) { C.set(e.c, Math.max(e.c.t0 - T, T - e.c.t1, 0)); sum += e.c.lv.length; }
+  if (sum <= TSP_KEEP) return;
+  for (const [c] of [...C].sort((p, q) => q[1] - p[1])) {
+    if (sum <= TSP_KEEP || C.size < 2) break;
+    sum -= c.lv.length;
+    C.delete(c);
+    S.ent = S.ent.filter(e => e.c !== c);
+    tspCovCut(S, c.t0, c.t1);
+  }
+}
+
+// --- the container (KSP1 / KSC1, contract 4) ------------------------------------------------------------------------------
+const tspI64 = (v, o) => Number(v.getBigInt64(o, true));
+const tspMagic = (v, o, m) => { for (let i = 0; i < 4; i++) if (v.getUint8(o + i) !== m.charCodeAt(i)) return false; return true; };
+// a chunk's JSON checked: {J, at: where the raw length stands}; throws
+function tspHead(v, o, len) {
+  if (len < 12 || !tspMagic(v, o, 'KSC1')) throw new Error('damaged');
+  const jl = v.getUint32(o + 4, true);
+  if (jl < 2 || jl > 4e6 || 12 + jl > len) throw new Error('damaged');
+  const J = JSON.parse(new TextDecoder().decode(new Uint8Array(v.buffer, v.byteOffset + o + 8, jl)));
+  const num = x => typeof x === 'number' && Number.isFinite(x);
+  if (!J || !num(J.t0) || !num(J.t1) || !(J.t1 > J.t0) || !Number.isInteger(J.rows) || J.rows < 1 || J.rows > 1e5 || !Number.isInteger(J.n) || J.n < 2 ||
+      J.n > 65536 || !num(J.f0) || !(J.step > 0) || !num(J.center) || !num(J.lo) || !(J.hi > J.lo) || !(J.rate > 0 && J.rate <= 1000)) throw new Error('damaged');
+  return {J, at: 8 + jl};
+}
+async function tspInflate(z, raw, how) {   // never more than raw bytes (a file from a person's computer)
+  if (raw > z.size * 1032 + 1024) throw new Error('damaged');
+  const r = z.stream().pipeThrough(new DecompressionStream(how)).getReader(), out = new Uint8Array(raw);
+  let n = 0;
+  for (;;) {
+    const {done, value} = await r.read();
+    if (done) break;
+    if (n + value.length > raw) { r.cancel().catch(() => {}); throw new Error('damaged'); }
+    out.set(value, n); n += value.length;
+  }
+  if (n !== raw) throw new Error('damaged');
+  return out;
+}
+// a chunk's bytes -> c. B (ms a shown line): lines at least twice as fine are pooled - the largest of each B ms
+async function tspChunk(u8, B) {
+  const v = new DataView(u8.buffer, u8.byteOffset, u8.length), {J, at} = tspHead(v, 0, u8.length);
+  const R = J.rows, N = J.n, raw = v.getUint32(at, true);
+  if (raw !== R * (8 + N) || raw > TSP_RAW_MAX) throw new Error('damaged');
+  const p = await tspInflate(new Blob([u8.subarray(at + 4)]), raw, 'deflate');
+  let ms = new Uint32Array(p.buffer, 0, R), sq = new Uint32Array(p.buffer, 4 * R, R), lv = p.subarray(8 * R), rows = R, b = 0;
+  for (let i = 1; i < R; i++) if (ms[i] < ms[i - 1]) throw new Error('damaged');
+  let vf = (Array.isArray(J.vfos) ? J.vfos : []).filter(x => Array.isArray(x) && Number.isInteger(x[0]) && Array.isArray(x[1]));
+  const per = 1000 / J.rate, t1 = J.t0 + ms[R - 1] + 1;
+  if (B >= 2 * per) {
+    const g = [], bk = i => Math.floor((J.t0 + ms[i]) / B);
+    for (let i = 0; i < R; i++) if (!i || bk(i) !== bk(i - 1)) g.push(i);
+    const m2 = new Uint32Array(g.length), s2 = new Uint32Array(g.length), l2 = new Uint8Array(g.length * N);
+    g.forEach((a, k) => {
+      const e = k + 1 < g.length ? g[k + 1] : R;
+      m2[k] = ms[a];
+      for (let i = a; i < e; i++) s2[k] |= sq[i];
+      tspMax(l2.subarray(k * N, (k + 1) * N), lv, a, e, N);
+    });
+    vf = vf.map(([r, l]) => { let k = g.length - 1; while (k > 0 && g[k] > r) k--; return [k, l]; });
+    ms = m2; sq = s2; lv = l2; rows = g.length; b = B;
+  }
+  return {id: ++tsp.ids, t0: J.t0, t1, ms, sq, lv, rows, n: N, per: Math.max(per, b), b, vf, hz: {center: J.center, lo: J.lo, hi: J.hi, f0: J.f0, step: J.step}};
+}
+function tspMax(o, lv, a, b, n) {   // o = the largest of rows a .. b - 1 (and of what o holds)
+  for (let r = a; r < b; r++) for (let i = 0, k = r * n; i < n; i++, k++) if (lv[k] > o[i]) o[i] = lv[k];
+}
+function tspKsp(buf) {
+  const v = new DataView(buf), len = buf.byteLength;
+  if (len < 24 || !tspMagic(v, 0, 'KSP1')) throw new Error('unexpected data');
+  const n = v.getUint32(4, true), A = {next: tspI64(v, 8), final: tspI64(v, 16), list: []};
+  for (let k = 0, o = 24; k < n; k++) {
+    const cl = o + 4 <= len ? v.getUint32(o, true) : 0;
+    if (!cl || o + 4 + cl > len) throw new Error('cut short');
+    const {J} = tspHead(v, o + 4, cl), u8 = new Uint8Array(buf, o + 4, cl);
+    A.list.push({t0: J.t0, t1: J.t1, per: 1000 / J.rate, get: B => tspChunk(u8, B)});
+    o += 4 + cl;
+  }
+  return A;
+}
+
+// --- fetching: one question at a time ----------------------------------------------------------------------------------------
+// what the picture needs next: the playhead, then ahead of it, then back to the waterfall's foot (W: tspWalk's answer)
+function tspPump(S, C, B, H, W) {
+  const now = performance.now();
+  if (S.fly) {   // (the playhead went elsewhere: this answer is not waited for)
+    if (W.st === 'ok' || (C.t >= S.fly.a && C.t < S.fly.b) || now - S.fly.at < 150) return;
+    S.fly.dropped = true;
+    if (S.fly.ctl) S.fly.ctl.abort();
+    S.fly = null;
+  }
+  if (now < S.retryAt) return;
+  const Q = S.kind === 'rx' && tspHas() ? bhStatus.spectrum : null;
+  const per = W.c ? W.c.per : Q && +Q.ram_from > 0 && C.t >= Q.ram_from ? 50 : Q ? 1000 / (+Q.rate || 1) : 1000;
+  const back = Math.min(TSP_SPAN, Math.max(5000, (H + 2) * Math.max(B, per))), sp = Math.max(1, C.sp);
+  const lead = Math.min(TSP_SPAN, TSP_LEAD * sp * (C.play ? 1 : 0.5));
+  const lim = S.kind === 'rx' ? bhNow() * 1000 + 500 : Infinity;
+  const edgeOk = a => !(S.edge > 0 && a >= S.edge && now - S.edgeAt < TSP_EDGE);
+  // (the end of what is known below t)
+  const below = t => { let e = -Infinity; for (const x of S.cov) if (x[1] <= t && tspFine(x, B)) e = Math.max(e, x[1]); return e; };
+  const ku = tspKnownTo(S, C.t, B);
+  let a = null, b = 0, dir = 1;
+  if (ku <= C.t) { if (edgeOk(C.t)) { a = Math.max(C.t - back, below(C.t)); b = C.t + lead; } }
+  else if (ku < C.t + lead / 2 && ku < lim - 600 && edgeOk(ku)) { a = ku; b = C.t + lead; }
+  if (a === null && W.unk !== null && W.unk > 0) { b = W.unk; a = Math.max(W.to, b - TSP_SPAN, below(b)); dir = -1; }
+  if (a === null) return;
+  a = Math.floor(a); b = Math.ceil(Math.min(b, lim));
+  if (b - a < 1) return;
+  tsp.fetches++;
+  const F = S.fly = {id: ++tsp.fill, a, b, at: now, dropped: false, ctl: null};
+  (S.kind === 'rx' ? tspFetch(S, F, dir, B) : tspZip(S, F, dir, B)).then(() => { S.fails = 0; S.err = ''; }, e => {
+    if (F.dropped) return;
+    S.fails++;
+    S.err = e && e.busy ? '' : baNetWhy(e);
+    S.retryAt = performance.now() + (e && e.busy ? 1000 : Math.min(8000, 500 * Math.pow(2, S.fails)));
+  }).finally(() => { if (S.fly === F) S.fly = null; tspEvict(S, tspClock().t); tspKick(); });
+}
+async function tspFetch(S, F, dir, B) {
+  const ctl = F.ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 15000);
+  let A;
+  try {
+    const r = await fetch(`bearing_spectrum?t0=${F.a}&t1=${F.b}`, {cache: 'no-store', headers: bhExportHeaders(), signal: ctl.signal});
+    if (!r.ok) throw Object.assign(new Error(bhExportWhy(r.status, await r.text().catch(() => ''))), {busy: r.status === 503});
+    A = tspKsp(await r.arrayBuffer());
+  } finally { clearTimeout(to); }
+  if (F.dropped) return;
+  let b = F.b;
+  if (A.final > 0) { S.edge = A.final; S.edgeAt = performance.now(); b = Math.min(b, Math.max(F.a, A.final)); }
+  if (A.next > 0) { if (A.next <= F.a) throw new Error('the answer does not go on'); b = Math.min(b, A.next); }
+  await tspFill(S, F, A.list, F.a, b, dir, B);
+}
+// the chunks of an answer (or of a file) put in one by one from the side the playhead is on, [a, b) known with them
+async function tspFill(S, F, list, a, b, dir, B) {
+  list.sort((p, q) => p.t0 - q.t0 || p.per - q.per);
+  if (dir < 0) list.reverse();
+  let x = dir > 0 ? a : b;
+  const known = (lo, hi, k) => { tspCut(S, lo, hi, e => e.f === F.id); tspCovAdd(S, lo, hi, k); };
+  for (const L of list) {
+    let c = null;
+    try { c = await L.get(B); } catch (e) { if (!F.dropped) tspBad(S); }
+    if (F.dropped) return;
+    const lo = dir > 0 ? x : Math.max(a, Math.min(x, L.t0)), hi = dir > 0 ? Math.min(b, Math.max(x, L.t1)) : x;
+    if (hi > lo) { known(lo, hi, c ? c.b : 0); x = dir > 0 ? hi : lo; }
+    if (c) tspPut(S, c, F.id);
+    tspKick();
+  }
+  if (dir > 0) known(x, b, 0); else known(a, x, 0);
+}
+function tspBad(S) {
+  if (S.bad) return;
+  S.bad = true;
+  bhToast(S.kind === 'zip' ? 'Part of this file\'s spectrum is damaged' : 'Part of the recorded spectrum is damaged');
+}
+// the opened zip's files: which hold [a, b), their chunks' places (read once: tspIndex), those chunks
+async function tspZip(S, F, dir, B) {
+  const list = [], Z = S.files;
+  for (let i = 0; i < Z.length; i++) {
+    const f = Z[i], end = Number.isFinite(f.t1) ? f.t1 : i + 1 < Z.length && Number.isFinite(Z[i + 1].t0) ? Z[i + 1].t0 : Infinity;
+    if (Number.isFinite(f.t0) && (f.t0 - 1000 >= F.b || end + 1000 <= F.a)) continue;
+    if (!f.idx) {
+      f.idx = [];
+      try { await tspIndex(f); } catch (e) { tspBad(S); }   // (what was read before the damage: kept)
+      if (F.dropped) return;
+    }
+    for (const x of f.idx) if (x.t0 < F.b && x.t1 > F.a) list.push({t0: x.t0, t1: x.t1, per: x.per, get: async B => tspChunk(new Uint8Array(await f.blob.slice(x.o, x.o + x.len).arrayBuffer()), B)});
+  }
+  await tspFill(S, F, list, F.a, F.b, dir, B);
+}
+async function tspIndex(f) {
+  let z = await f.raw();
+  if (f.en.method === 8) {   // (a zip packed again by hand)
+    if (f.en.us > 300e6) throw new Error('too big');
+    z = new Blob([await tspInflate(z, f.en.us, 'deflate-raw')]);
+  }
+  f.blob = z;
+  const h = new DataView(await z.slice(0, 24).arrayBuffer());
+  if (h.byteLength < 24 || !tspMagic(h, 0, 'KSP1')) throw new Error('damaged');
+  const n = h.getUint32(4, true);
+  for (let k = 0, o = 24; k < n; k++) {
+    let v = new DataView(await z.slice(o, o + 16384).arrayBuffer());
+    if (v.byteLength < 16) throw new Error('damaged');
+    const len = v.getUint32(0, true), jl = v.getUint32(8, true);
+    if (o + 4 + len > z.size || jl > len) throw new Error('damaged');
+    if (16 + jl > v.byteLength) v = new DataView(await z.slice(o, o + 16 + jl).arrayBuffer());
+    const {J} = tspHead(v, 4, len);
+    f.idx.push({t0: J.t0, t1: J.t1, per: 1000 / J.rate, o: o + 4, len});
+    o += 4 + len;
+  }
+}
+
+// --- the picture ---------------------------------------------------------------------------------------------------------------
+// The lines on the pane with the playhead at T: rows = the waterfall's, the newest first, H at most: {k: its name, segs: [{c, a, b}]
+// - rows a .. b - 1 of c, the largest shown}, null = a black one. A recorded line is one waterfall line; where a shown line
+// stands for more than that (B ms: the speed) the lines of each B ms are one. A stretch with nothing recorded is black as
+// long as it was. st: ok (c, r: the line at the playhead) | none | wait; unk: known only from here on, to: what is still needed
+function tspWalk(S, T, B, H) {
+  const E = S.ent, W = {rows: [], st: 'none', c: null, r: -1, unk: null, to: 0};
+  let k = 0, hi = E.length;
+  while (k < hi) { const m = (k + hi) >> 1; if (tspT(E[m].c, E[m].r0) <= T) k = m + 1; else hi = m; }
+  k--;
+  const e0 = k >= 0 ? E[k] : null, j0 = e0 ? tspLb(e0.c, e0.r0, e0.r1, Math.floor(T) + 1) - 1 : -1;
+  if (!e0 || T - tspT(e0.c, j0) > Math.max(2.5 * e0.c.per, TSP_HOLD)) {
+    if (tspKnownFrom(S, T, B) > T - TSP_HOLD) W.st = 'wait';
+    return W;
+  }
+  W.st = 'ok'; W.c = e0.c; W.r = j0;
+  let prev = null, per = e0.c.per;
+  const need = () => { W.to = prev - (H - W.rows.length) * Math.max(B, per); };
+  for (; k >= 0 && W.rows.length < H; k--) {
+    const {c, r0, r1} = E[k], pool = B > 1.01 * c.per;
+    for (let j = k === E.indexOf(e0) ? j0 : r1 - 1; j >= r0 && W.rows.length < H;) {
+      const tj = tspT(c, j);
+      if (prev !== null) {
+        const gap = prev - tj;
+        if (gap > 3 * Math.max(c.per, per)) {
+          const kf = tspKnownFrom(S, prev, B);
+          if (kf > tj) { W.unk = kf; need(); return W; }
+          for (let g = Math.min(H - W.rows.length, Math.max(1, Math.round(gap / Math.max(B, c.per)) - 1)); g > 0; g--) W.rows.push(null);
+          if (W.rows.length >= H) return W;
+        }
+      }
+      let a = j;
+      const bk = pool ? Math.floor(tj / B) : -1, l = W.rows[W.rows.length - 1];
+      if (pool) a = tspLb(c, r0, j + 1, bk * B);
+      if (pool && l && l.bk === bk) { l.segs.push({c, a, b: j + 1}); l.k += '+' + c.id + ':' + a + ':' + j; }
+      else W.rows.push({k: c.id + ':' + a + ':' + j, bk, segs: [{c, a, b: j + 1}]});
+      prev = tspT(c, a); per = c.per;
+      j = a - 1;
+    }
+  }
+  if (W.rows.length < H) {
+    need();
+    const kf = tspKnownFrom(S, prev, B);
+    if (kf > W.to) W.unk = kf;
+  }
+  return W;
+}
+function tspUi() {
+  if (tsp.ui) return tsp.ui;
+  const fp = $id('tsp-fp'), wb = $id('tsp-wf'), ax = {stroke: '#5f6a77', grid: {stroke: '#333b46'}, ticks: {stroke: '#454f5c'}};
+  // (as createPlot's)
+  const u = new uPlot({title: '', width: 400, height: 280, scales: {x: {time: false}, y: {auto: false, range: () => [0, viewCommon.y]}},
+                       cursor: {show: false, drag: {x: false, y: false}}, legend: {show: false}, axes: [ax, ax],
+                       series: [{label: 'Frequency (MHz)'}, {label: 'Magnitude (dB)', stroke: '#7ab8f7', width: 1.5, paths: uPlot.paths.linear()}]}, [[0, 1], [0, 0]], fp);
+  const fo = document.createElement('canvas');
+  fo.id = 'tsp-fo';
+  fo.style.cssText = 'position:absolute;left:0;top:0;z-index:10';
+  u.over.appendChild(fo);
+  const wf = new WaterfallDisplay('tsp-wc', 'tsp-wo');
+  wf.past = true;
+  tsp.ui = {u, fo, wf, fp, wb, keys: [], ax: '', maps: new Map()};
+  for (const el of [fp, wb]) {
+    // (nothing here reaches the live display: no tuning, no zoom of it)
+    el.addEventListener('wheel', e => {
+      e.preventDefault(); e.stopPropagation();
+      const P = tsp.pic;
+      if (!P) return;
+      const r = u.over.getBoundingClientRect(), m = P.ax[0] + (e.clientX - r.left) / Math.max(1, r.width) * (P.ax[1] - P.ax[0]);
+      if (!zoomWheel(tsp.zoom, e.deltaY < 0, Math.max(P.ax[0], Math.min(P.ax[1], m)), P.ax, P.center)) return;
+      zoomSyncSlider();
+      tspDraw();
+    }, {passive: false});
+    let d = null;
+    el.addEventListener('pointerdown', e => {
+      if (e.button) return;
+      d = {id: e.pointerId, x: e.clientX, off: tsp.zoom.off, moved: false};
+      try { el.setPointerCapture(e.pointerId); } catch (x) {}
+    });
+    el.addEventListener('pointermove', e => {
+      if (!d || d.id !== e.pointerId) return;
+      const dx = e.clientX - d.x, P = tsp.pic;
+      if (Math.abs(dx) > 3) d.moved = true;
+      if (!d.moved || !P || tsp.zoom.level <= 1) return;
+      el.classList.add('drag');
+      tsp.zoom.off = d.off - dx / Math.max(1, u.over.clientWidth) * (P.ax[1] - P.ax[0]);
+      tspDraw();
+    });
+    const end = e => {
+      if (!d || d.id !== e.pointerId) return;
+      if (e.type === 'pointerup' && !(d.moved && tsp.zoom.level > 1) && !tsp.said) { tsp.said = true; bhToast('Playback: go LIVE to tune'); }
+      d = null;
+      el.classList.remove('drag');
+    };
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+  }
+  try { new ResizeObserver(() => { tsp.fit = true; if (tspOn) tspDraw(); }).observe(wb); } catch (e) {}
+  return tsp.ui;
+}
+// the plot and the waterfall as large as the live ones, line under line
+function tspFit(U) {
+  const fp = U.fp, w = fftPlot && fftPlot.width > 50 ? fftPlot.width : fp.clientWidth, h = fp.clientHeight, H = U.wb.clientHeight;
+  if (w < 50 || h < 50 || H < 50) return false;
+  tsp.fit = false;
+  if (U.u.width !== w || U.u.height !== h) U.u.setSize({width: w, height: h});
+  U.wf.resize(w, H, U.u.bbox.left / devicePixelRatio, U.u.over.clientWidth);
+  for (const c of [U.wf.canvas, U.wf.overlay]) { c.style.width = w + 'px'; c.style.height = H + 'px'; }
+  U.size = [w, h, H, U.wf.plotLeft, U.wf.plotWidth, devicePixelRatio].join();
+  U.ax = '';
+  return true;
+}
+function tspDraw() {
+  if (!tspOn || specCovered) return;
+  const U = tspUi();
+  if ((tsp.fit || !U.size) && !tspFit(U)) return;
+  const C = tspClock(), sp = Math.max(1, Math.min(10, viewCommon.speed)), H = Math.ceil(U.wf.height / sp), now = performance.now();
+  const B = TSP_TICK * (C.play ? C.sp : 1);   // (standing: the lines as recorded)
+  const Q = tspHas() ? bhStatus.spectrum : null, S = tspSrcGet();
+  // (an older receiver, nothing ever recorded, a file without spectrum: nothing to ask)
+  const none = S.kind === 'zip' ? !S.files.length : !!bhStatus && !(Q && (Q.on || Q.ram || +Q.bytes > 0 || +Q.oldest > 0 || +Q.ram_from > 0));
+  const W = none ? {rows: [], st: 'none', c: null, unk: null, to: 0} : tspWalk(S, C.t, B, H);
+  if (!none) tspPump(S, C, B, H, W);
+  if (W.st === 'ok') { tsp.okAt = now; tsp.waitAt = 0; tspPic(U, C, W, sp); return; }
+  // (dragged over what is not here yet: the last picture a moment longer, not a flicker)
+  if (tsp.pic && W.st === 'wait' && bhScrub && now - tsp.okAt < 250) return;
+  if (!tsp.waitAt) tsp.waitAt = now;
+  const m = $id('tsp-msg'), t = W.st === 'none' ? 'No spectrum recorded at this time' : S.err ? 'Spectrum not loaded: trying again' : now - tsp.waitAt > 400 ? 'Loading the spectrum…' : '';
+  if (m.textContent !== t) m.textContent = t;
+  if (!tsp.pic && !U.fp.classList.contains('has')) return;
+  tsp.pic = null;
+  tspHasSet(U, false);
+}
+function tspHasSet(U, on) {
+  U.fp.classList.toggle('has', on); U.wb.classList.toggle('has', on);
+  if (!on) { tspStrip(); updatePlotTitle(); viewShowRes(); }
+  baBanner();   // (the bar's words)
+}
+function tspPic(U, C, W, sp) {
+  const {c, r} = W, P0 = tsp.pic, z = tsp.zoom, G = c.hz, top = W.rows[0];
+  // playing: the newest waterfall line's levels (at high speeds the largest of those it passes); standing: the very line
+  const pk = [C.play && top ? top.k : c.id + ':' + r, z.level, z.off, currentEdgeClip, viewCommon.y, U.size, activeDecimatorId].join('|');
+  let P = P0;
+  if (!P0 || P0.k !== pk) {
+    let lv = c.lv.subarray(r * c.n, (r + 1) * c.n), sq = c.sq[r];
+    if (C.play && top && (top.segs.length > 1 || top.segs[0].b - top.segs[0].a > 1)) {
+      const o = new Uint8Array(c.n);
+      sq = 0;
+      for (const s of top.segs) {
+        if (s.c.n !== c.n || s.c.hz.f0 !== G.f0 || s.c.hz.step !== G.step) continue;
+        tspMax(o, s.c.lv, s.a, s.b, c.n);
+        for (let i = s.a; i < s.b; i++) sq |= s.c.sq[i];
+      }
+      lv = o;
+    }
+    const mags = new Float32Array(c.n);
+    for (let i = 0; i < c.n; i++) mags[i] = lv[i] * (120 / 255);
+    const fr = {center: G.center / 1e6, bandLo: G.lo / 1e6, bandHi: G.hi / 1e6, start: G.f0 / 1e6, step: G.step / 1e6, mags, wb: false};
+    const [lo1, hi1] = specSpan1(fr), [w0, w1] = zoomWindow(z, lo1, hi1, fr.center);
+    const [f, m] = specWindow(fr, w0, w1);
+    U.u.batch(() => U.u.setData([f, m]));
+    P = {k: pk, c, r, t: tspT(c, r), ax: [f[0], f[f.length - 1]], freqs: f, mags: m, center: fr.center, res: specResText(fr), sq, decs: tspDecs(c, r, sq)};
+    U.wf.lastFrequencies = f;
+    const ends = [];   // (names that would lie over each other: one line lower, at most three)
+    for (const d of [...P.decs].sort((p, q) => p.freq_offset_hz - q.freq_offset_hz)) {
+      const x = U.u.valToPos(Math.max(f[0], P.center + (d.freq_offset_hz - (d.demod_mode === 'LSB' ? d.bandwidth_hz : d.demod_mode === 'USB' ? 0 : d.bandwidth_hz / 2)) / 1e6), 'x');
+      let k = 0;
+      while (k < 2 && ends[k] > x) k++;
+      d.tagRow = k; ends[k] = x + 12 + d.tag.length * 7.3;
+    }
+    drawBox({u: U.u, fo: U.fo, freqs: f, decs: P.decs, center: P.center, wf: U.wf});
+    tsp.pic = P;
+    tsp.draws++;
+  }
+  tspWf(U, W.rows, P.ax, sp);
+  const pan = z.level > 1;
+  if (U.fp.classList.contains('pan') !== pan) { U.fp.classList.toggle('pan', pan); U.wb.classList.toggle('pan', pan); }
+  if (!P0) tspHasSet(U, true);
+  if (P !== P0) {
+    if (!P0 || P0.center !== P.center) updatePlotTitle();
+    if (!P0 || P0.res !== P.res) viewShowRes();
+    tspStrip();
+  }
+}
+// the VFOs of that line, as drawBox and the waterfall's overlay take them: the name and the demodulator beside D<n>, a
+// dot while the squelch was open (its bar pale while closed)
+function tspDecs(c, r, sq) {
+  let V = null;
+  for (const [a, l] of c.vf) if (a <= r) V = l;
+  return (V || []).slice(0, 32).map((v, k) => {
+    if (!v || !Number.isInteger(v.id) || !(v.bw > 0) || !Number.isFinite(v.hz) || v.on === false) return null;
+    const open = !v.sq || !!(sq >>> k & 1), mode = typeof v.mode === 'string' ? v.mode : '', dig = typeof v.dig === 'string' && v.dig !== 'OFF' ? v.dig : '';
+    return {id: v.id, freq_offset_hz: v.hz - c.hz.center, bandwidth_hz: v.bw, bandwidth_mhz: v.bw / 1e6, demod_mode: mode, squelch_enabled: !!v.sq && Number.isFinite(v.sql),
+            squelch_level: Math.round(v.sql), squelch_method: 'FFT', digital_mode: dig || 'OFF', open,
+            tag: `D${v.id}` + (dig || mode ? ' ' + (dig || mode) : '') + (v.name ? ' ' + String(v.name).slice(0, 24) : '') + (v.sq && open ? ' ●' : '')};
+  }).filter(Boolean);
+}
+// the waterfall: each row its own levels at its own frequencies on the axis shown (after a retune the older lines stay where
+// their signals are). Only rows not there yet are made: the others move down
+function tspWf(U, rows, ax, sp) {
+  const wf = U.wf, w = wf.width, h = wf.height, n = Math.ceil(h / sp), auto = viewCommon.auto;
+  const [mn, mx] = viewSafeRange(viewCommon.min, viewCommon.max);
+  const key = [U.size, ax[0], ax[1], sp, viewCommon.cmap, auto ? 'a' : mn + ':' + mx].join('|');
+  const K = new Array(n), old = U.keys;
+  for (let i = 0; i < n; i++) K[i] = i < rows.length && rows[i] ? rows[i].k : '';
+  if (!wf.lv || wf.lv.length !== w * h || !wf.rowMin) {
+    wf.lv = new Uint8Array(w * h).fill(WF_LV_NONE); wf.hue = null;
+    wf.rowMin = new Float64Array(h).fill(mn); wf.rowMax = new Float64Array(h).fill(mx);
+    U.ax = '';
+  }
+  const fresh = U.ax !== key;
+  if (fresh) {
+    if (wf.scheme !== viewCommon.cmap) { wf.scheme = viewCommon.cmap; wf.generateColormap(viewCommon.cmap); }
+    U.ax = key; U.maps.clear(); tsp.full++;
+  }
+  let s = 0;   // (rows the picture moves down)
+  if (!fresh && old.length === n && old[1]) {
+    s = K.indexOf(old[1]) - 1;
+    if (s > 0) for (let i = 1; i + s < n; i++) if (K[i + s] !== old[i]) { s = 0; break; }
+    if (s < 0) s = 0;
+  }
+  if (s) {
+    const d = s * sp;
+    wf.d32.copyWithin(d * w, 0, (h - d) * w); wf.lv.copyWithin(d * w, 0, (h - d) * w);
+    wf.rowMin.copyWithin(d, 0, h - d); wf.rowMax.copyWithin(d, 0, h - d);
+  }
+  let any = s > 0;
+  for (let i = 0; i < n; i++) {
+    if (!fresh && i >= s && old[i - s] === K[i] && old.length === n) continue;
+    const y0 = i * sp, y1 = Math.min(h, y0 + sp), R = rows[i] || null, o = wf.lv.subarray(y0 * w, (y0 + 1) * w);
+    o.fill(WF_LV_NONE);
+    let rg = [mn, mx];
+    if (R) {
+      if (auto) rg = tspRange(R.segs[0].c);
+      for (const g of R.segs) tspRow(U, g, ax, o);
+    }
+    for (let y = y0 + 1; y < y1; y++) wf.lv.copyWithin(y * w, y0 * w, (y0 + 1) * w);
+    wf.rowMin.fill(rg[0], y0, y1); wf.rowMax.fill(rg[1], y0, y1);
+    wf.paintRows(y0, y1);
+    any = true;
+  }
+  U.keys = K;
+  if (any) wf.ctx.putImageData(wf.imageData, 0, 0);
+}
+// a level's code in the waterfall
+const tspLv = new Uint8Array(256).map((_, i) => Math.max(0, Math.min(254, Math.round((i * (120 / 255) - WF_LV_MIN) * WF_LV_K))));
+function tspRow(U, g, ax, o) {
+  const {c} = g, G = c.hz, wf = U.wf, [xa, xb] = wf.plotPx(), mk = G.f0 + ':' + G.step + ':' + c.n;
+  let M = U.maps.get(mk);
+  if (!M) {   // (each pixel column: the points in it - or, zoomed in, the two beside it)
+    M = {a: new Int32Array(xb - xa), b: new Int32Array(xb - xa), f: new Float32Array(xb - xa)};
+    const at = px => ((ax[0] + (px - wf.plotLeft) / wf.plotWidth * (ax[1] - ax[0])) * 1e6 - G.f0) / G.step;
+    for (let px = xa; px < xb; px++) {
+      const i = px - xa, p = at(px), a = Math.ceil(p - 1e-6), b = Math.ceil(at(px + 1) - 1e-6);
+      if (b > a) { M.a[i] = Math.max(0, a); M.b[i] = Math.min(c.n, b); M.f[i] = -1; }
+      else { M.a[i] = a - 1; M.b[i] = a; M.f[i] = p - (a - 1); if (a < 1 || a >= c.n) M.b[i] = M.a[i] = -1; }
+    }
+    if (U.maps.size > 16) U.maps.clear();
+    U.maps.set(mk, M);
+  }
+  let lv = c.lv, base = g.a * c.n;
+  if (g.b - g.a > 1) { lv = new Uint8Array(c.n); base = 0; tspMax(lv, c.lv, g.a, g.b, c.n); }
+  for (let px = xa; px < xb; px++) {
+    const i = px - xa, a = M.a[i], b = M.b[i];
+    let v = -1;
+    if (M.f[i] < 0) { for (let k = a; k < b; k++) if (lv[base + k] > v) v = lv[base + k]; }
+    else if (a >= 0) v = Math.round(lv[base + a] * (1 - M.f[i]) + lv[base + b] * M.f[i]);
+    if (v < 0) continue;
+    const q = tspLv[v];
+    if (o[px] === WF_LV_NONE || q > o[px]) o[px] = q;
+  }
+}
+// Auto's contrast: one range a chunk, from a few of its lines - a line's colours never change while it moves down
+function tspRange(c) {
+  if (c.rng) return c.rng;
+  const A = [], B = [];
+  for (let k = 0; k < 8; k++) {
+    const r = Math.min(c.rows - 1, Math.floor(c.rows * (k + 0.5) / 8)), m = new Array(c.n);
+    for (let i = 0; i < c.n; i++) m[i] = c.lv[r * c.n + i] * (120 / 255);
+    const g = computeAutoRange(m);
+    if (g) { A.push(g[0]); B.push(g[1]); }
+  }
+  A.sort((x, y) => x - y);
+  return c.rng = A.length ? [A[A.length >> 1], Math.max(...B)] : viewSafeRange(viewCommon.min, viewCommon.max);
+}
+function tspTitle() {
+  const e = $id('fpt'), P = tsp.pic, t = P ? 'Recorded spectrum · ' + P.center.toFixed(3) + ' MHz' : 'Spectrum';
+  if (e.title) e.title = '';
+  if (e.textContent !== t) e.textContent = t;
+}
+// the Bands bar over the plot: the recorded axis; none without a line; in LIVE the live one again with its next frame
+function tspStrip() {
+  const el = $id('band-strip-main'), P = tsp.pic, U = tsp.ui;
+  if (!el || !sigUi.bands || !U) return;
+  if (!tspOn) { el._mk = null; return; }
+  if (!P) { el._mk = null; bandStripDraw(el, 0, 0, 0, 0); return; }
+  const x0 = U.u.over.getBoundingClientRect().left - el.getBoundingClientRect().left;
+  bandStripDraw(el, P.ax[0], P.ax[1], x0, x0 + U.u.over.clientWidth);
+}
+// the camera's picture of the past (snapWhat)
+function tspSnap(zoom) {
+  const P = tsp.pic, U = tsp.ui;
+  if (!P || !U) return null;
+  const d = new Date(P.t), two = v => String(v).padStart(2, '0');
+  return {region: ['fp', 'wf-container'], layers: ['fp', 'fp-split', 'wf-container', 'tsp-fp', U.u.ctx.canvas, U.fo, U.wf.canvas, U.wf.overlay],
+          cap: ['Recorded ' + `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`,
+                'Centre ' + snapMhz(P.center) + ' MHz', 'Shown ' + snapRange(P.ax[0], P.ax[1]), P.res + ' a point', zoom(tsp.zoom.level)],
+          name: 'recorded_' + snapMhzFile(P.ax[0]) + '-' + snapMhzFile(P.ax[1]) + 'MHz'};
+}
+// the status: lines deleted on the receiver are not shown any more (its oldest moved on: those before it; else all is
+// asked again, what is on the pane staying until the answer)
+let tspPrev = null;
+function tspOnStatus(m) {
+  const Q = m && m.spectrum && typeof m.spectrum === 'object' ? m.spectrum : null, P = tspPrev, S = tsp.src;
+  tspPrev = Q ? {bytes: +Q.bytes || 0, oldest: +Q.oldest || 0, ram: +Q.ram_from || 0} : null;
+  if (!P || !S || S.kind !== 'rx') return;
+  const N = tspPrev || {bytes: 0, oldest: 0, ram: 0};
+  if (!N.bytes && !N.ram && (P.bytes || P.ram)) { tspSrcEnd(); tspKick(); }
+  else if (N.oldest > P.oldest && P.oldest > 0) { const a = Math.min(N.oldest * 1000, N.ram || Infinity); tspCut(S, -Infinity, a); tspCovCut(S, -Infinity, a); }
+  else if (N.bytes < P.bytes || (P.ram && !N.ram)) { S.cov = []; tspKick(); }
+}
+
+// --- the recording controls (drRender) --------------------------------------------------------------------------------------
+// lines a second and what they take, MB an hour about (measured: timeline-spectrum.md)
+const TSP_RATES = [[1, 5], [2, 10], [5, 24], [10, 47], [20, 93]];
+const tspMb = b => b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : b >= 1e7 ? Math.round(b / 1e6) + ' MB' : (b / 1e6).toFixed(1) + ' MB';
+function tspRecRender(force) {
+  const A = tspHas() ? bhStatus.spectrum : null, c = $id('dr-spec'), box = $id('dr-spec-box');
+  if (c && c.hidden !== !A) { c.hidden = !A; bhHeadFit(); }
+  if (box && box.hidden !== !A) box.hidden = !A;
+  if (!A) return;
+  const on = !!drPendVal('BRG_SPEC', !!A.on), ram = !!drPendVal('BRG_SPEC_RAM', !!A.ram), rate = +drPendVal('BRG_SPEC_RATE', +A.rate) || 1;
+  if (c.getAttribute('aria-pressed') !== String(on)) c.setAttribute('aria-pressed', String(on));
+  const rec = on && !!A.on && A.rec !== false && !A.err && !bhStatus.sandbox;
+  if (c.classList.contains('rec') !== rec) c.classList.toggle('rec', rec);
+  const sw = $id('dr-spec2'), rs = $id('dr-spec-ram'), mb = $id('dr-spec-mb'), sel = $id('dr-spec-rate'), used = $id('dr-spec-used');
+  if (sw.checked !== on) sw.checked = on;
+  if (rs.checked !== ram) rs.checked = ram;
+  const u = tspMb(+A.bytes || 0);
+  if (used.textContent !== u) used.textContent = u;
+  if (force || document.activeElement !== mb) { const v = +drPendVal('BRG_SPEC_MB', +A.mb); if (+mb.value !== v) mb.value = v; }
+  if (!sel.options.length) for (const [v, m] of TSP_RATES) { const o = document.createElement('option'); o.value = String(v); o.textContent = `${v} (~${m} MB an hour)`; sel.appendChild(o); }
+  if (sel.value !== String(rate)) sel.value = String(rate);
+  const day = s => escapeHtml(bhTime(s, false, true)), h = [];
+  if (A.err) h.push(`<div class="e">${icon('warn')} ${escapeHtml(String(A.err))}</div>`);
+  if (A.on && +A.h_bytes > 0) h.push(`<div>Writes about <b>${tspMb(+A.h_bytes)} an hour</b></div>`);
+  if (+A.oldest > 0) h.push(`<div>Spectrum kept from ${day(+A.oldest)}${+A.newest > 0 ? ' to ' + day(+A.newest) : ''}</div>`);
+  h.push(`<div>Memory: ${A.ram && +A.ram_bytes > 0 ? `<b>${tspMb(+A.ram_bytes)}</b> of RAM${+A.ram_from > 0 ? ', from ' + escapeHtml(bhTime(+A.ram_from / 1000, false)) : ''}` : 'takes ~40 MB of RAM'}</div>`);
+  if (+A.dropped > 0) h.push(`<div class="w" title="Spectrum lost: the disk was too slow">${(+A.dropped).toLocaleString()} lines dropped</div>`);
+  const n = $id('dr-spec-note'), t = h.join('');
+  if (n.dataset.html !== t) { n.dataset.html = t; n.innerHTML = t; }
+}
+// (as the audio's: a switch shows what was pressed while it is on its way, the status has the last word)
+function tspSend(cmd, v, shown) { if (tspHas()) { send(cmd + ':' + v); drPendSet(cmd, shown); } tspRecRender(true); }
+function tspSetRec(v) { tspSend('BRG_SPEC', v ? 1 : 0, !!v); }
+function tspSetRam(cb) { tspSend('BRG_SPEC_RAM', cb.checked ? 1 : 0, cb.checked); }
+function tspSetRate(sel) { const v = +sel.value; if (TSP_RATES.some(r => r[0] === v)) tspSend('BRG_SPEC_RATE', v, v); }
+function tspSetMb(inp) {
+  const v = Math.round(+inp.value);
+  if (Number.isFinite(v) && v > 0) tspSend('BRG_SPEC_MB', v, Math.min(100000, Math.max(20, v))); else tspRecRender(true);
+}
+async function tspDelete() {
+  const A = tspHas() ? bhStatus.spectrum : null;
+  if (!A) return;
+  const ok = await uiConfirm({title: 'Delete the spectrum?', icon: 'trash', ok: 'Delete', danger: true,
+    text: `All recorded spectrum (${tspMb(+A.bytes || 0)}${+A.ram_bytes > 0 ? ' and the last 30 min in memory' : ''}) is deleted from the receiver. Bearings and audio stay.`});
+  if (ok && tspHas()) send('BRG_SPEC_DELETE');
+}
+// the storage popup's lines (bhRecLine)
+function tspFigs(A, timed) {
+  const out = [], lim = (+A.mb || 0) * 1e6;
+  if (A.on || +A.bytes > 0) out.push(['Spectrum', tspMb(+A.bytes || 0) + (timed ? '' : ` of ${lim >= 1e9 ? (lim / 1e9).toFixed(1) + ' GB' : Math.round(lim / 1e6) + ' MB'}`)]);
+  if (A.on && +A.h_bytes > 0) out.push(['Spectrum writes', tspMb(+A.h_bytes) + '/h']);
+  if (A.ram && +A.ram_bytes > 0) out.push(['Spectrum in memory', tspMb(+A.ram_bytes)]);
+  return out;
+}
+tspReady = true;
+setTimeout(tspSync, 0);
 
 // ================================================================
 // 📼 RECORDER (recorder.cpp, recorder_audio.cpp; recordings played by playback.cpp)
