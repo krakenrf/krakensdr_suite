@@ -1073,6 +1073,12 @@ public:
     ConvertPool(const ConvertPool&) = delete;
     ConvertPool& operator=(const ConvertPool&) = delete;
 
+    // the priority the helpers take with their next job (set_thread_boost)
+    void boost(int prio) {   // (the worker, between runs)
+        std::lock_guard<std::mutex> lk(m_);
+        prio_ = prio;
+    }
+
     // fn(i) for every i in [0, n), on the calling thread and the helpers;
     // returns when every call has returned
     void run(int n, const std::function<void(int)>& fn) {
@@ -1106,12 +1112,18 @@ private:
         const std::string name = "convert" + std::to_string(index);  // <= NUM_DEVICES: fits the 15-char limit
         set_thread_realtime(name.c_str(), 0);
         uint64_t seen = 0;
+        int mine = 0;   // this thread's boost
         std::unique_lock<std::mutex> lk(m_);
         for (;;) {
             go_.wait(lk, [&] { return quit_ || gen_ != seen; });
             if (quit_) return;
             seen = gen_;
+            const int prio = prio_;
             lk.unlock();
+            if (prio != mine) {
+                set_thread_boost(prio);
+                mine = prio;
+            }
             work();
             lk.lock();
             if (--pending_ == 0) done_.notify_one();
@@ -1124,6 +1136,7 @@ private:
     const std::function<void(int)>* job_ = nullptr;  // written under m_ before gen_ moves
     int n_ = 0;                                       // likewise
     std::atomic<int> next_{0};
+    int prio_ = 0;                                    // likewise
     int pending_ = 0;                                 // helpers still working on this set
     uint64_t gen_ = 0;                                // one per set handed out
     bool quit_ = false;
@@ -1215,10 +1228,70 @@ ConvertStall convert_stall_config() {
 // stalling USB reads. The per-channel FIR state stays correct: sets are
 // processed in order (each set's channels are joined before the next set),
 // and the parallel loop touches each channel's state from exactly one task.
+std::atomic<uint64_t> convert_boosts{0};
+
+bool pipeline_behind() {
+    // (the conversion worker only, once per set)
+    static int64_t until_ns = 0;
+    static uint64_t drops_seen = 0;
+    const uint64_t drops = l2_raw_dropped_sets.load(std::memory_order_relaxed);
+    bool behind = drops != drops_seen || l2_raw_buffer_size.load(std::memory_order_relaxed) >= BEHIND_L2_RAW_SETS;
+    drops_seen = drops;
+    for (const auto& d : devices)
+        if (d && d->l1_buffer_size.load(std::memory_order_relaxed) >= BEHIND_L1_PACKETS) behind = true;
+    const int64_t now = steady_now_ns();
+    if (behind) until_ns = now + BEHIND_HOLD_MS * 1'000'000LL;
+    return now < until_ns;
+}
+
+namespace {
+// The conversion's catch-up priority (config.h CONVERT_BOOST_*): raised while
+// sets pile up in L2-raw, in bursts. The queue holds ~107 ms, so nothing slower
+// than this can save it; what loads the computer is lowered by the clients
+// (pipeline_behind). Test: HEIMDALL_CONVERT_BOOST=0 leaves it off.
+class CatchUp {
+public:
+    explicit CatchUp(ConvertPool& pool) : pool_(pool) {
+        const char* e = std::getenv("HEIMDALL_CONVERT_BOOST");
+        off_ = e && std::strcmp(e, "0") == 0;
+    }
+    ~CatchUp() { if (on_) set_thread_boost(0); }
+    // before each set, with the number still waiting
+    void step(size_t waiting) {
+        if (off_) return;
+        if (!on_) {
+            const size_t limit = l2_raw_cap.load(std::memory_order_relaxed) < L2_RAW_MAX ? CONVERT_BOOST_DEPTH_CAL
+                                                                                          : CONVERT_BOOST_DEPTH;
+            if (waiting < limit) return;
+            const int64_t now = steady_now_ns();
+            if (now < rest_until_ns_) return;
+            if (!set_thread_boost(RT_PRIO_CONVERT_BOOST)) { off_ = true; return; }   // not granted (USB readers' line says so)
+            on_ = true;
+            since_ns_ = now;
+            pool_.boost(RT_PRIO_CONVERT_BOOST);
+            convert_boosts.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        const int64_t now = steady_now_ns();
+        const bool long_enough = now - since_ns_ >= CONVERT_BOOST_MAX_MS * 1'000'000LL;
+        if (waiting > 0 && !long_enough) return;
+        set_thread_boost(0);
+        pool_.boost(0);
+        on_ = false;
+        if (long_enough) rest_until_ns_ = now + CONVERT_BOOST_REST_MS * 1'000'000LL;
+    }
+
+private:
+    ConvertPool& pool_;
+    bool off_ = false, on_ = false;
+    int64_t since_ns_ = 0, rest_until_ns_ = 0;
+};
+}  // namespace
+
 void conversion_worker(const std::vector<std::unique_ptr<SDRDevice>>& devices,
                        TcpDataServer* tcp_data_server,
                        RtlTcpServer* rtl_tcp_server) {
-    // Name only, NORMAL priority on purpose. This stage allocates (ComplexBuffers,
+    // Name only, NORMAL priority on purpose (but see CatchUp). This stage allocates (ComplexBuffers,
     // the ~160 KB TCP packet) and takes the TCP clients_mutex / glibc arena lock;
     // at realtime priority those become unbounded priority-inversion sources
     // against normal-priority web/correlation threads. It does not need RT: if it falls
@@ -1228,6 +1301,7 @@ void conversion_worker(const std::vector<std::unique_ptr<SDRDevice>>& devices,
 
     const ConvertThreads ct = convert_thread_config();
     ConvertPool pool(ct.n - 1);
+    CatchUp catch_up(pool);
     SetConversionState conv_state;
     conv_state.block = convert_block_config();
     std::cout << "Conversion: " << ct.n << " thread(s)"
@@ -1306,6 +1380,7 @@ void conversion_worker(const std::vector<std::unique_ptr<SDRDevice>>& devices,
                 sb.data(), static_cast<int>(sb.size()) / 2, devices[i]->index,
                 conv_state, complex_samples[i]);
         };
+        catch_up.step(l2_raw_buffer_size.load(std::memory_order_relaxed));
         pool.run(num_elements, convert_one);
 
         // -------- Broadcast + push to L2, unless flushed meanwhile --------

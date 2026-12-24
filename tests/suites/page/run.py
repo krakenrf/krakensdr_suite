@@ -370,6 +370,30 @@ def early(port):
     c.stop()
 
 
+def saving(port):
+    """load saving at its last level: the top bar says so, the switch in the sidebar ends it"""
+    r = start('saving', port, settings=dict(SETTINGS, bin_doa=True), env={'KRAKEN_DOA_LOAD_LEVEL': '3'})
+    c = Chrome(r.run, 'saving')
+    c.open(r)
+    p, says = c.p, "document.getElementById('hw-stats').innerText.includes('Saving load')"
+    c.wait(says, 'the top bar to say it')
+    c.wait("document.body.innerText.includes(\"paused: the computer can't keep up\")", 'the reason at the bearing spectrum')
+    check('load saving: the switch is on', p.ev("document.getElementById('load-save').checked") is True)
+    p.ev("document.getElementById('load-save').scrollIntoView({block: 'center'}); 1")
+    p.shot('saving.png')
+    p.click('#load-save')
+    c.wait('!' + says, 'the top bar without it')
+    c.frames()
+    check('load saving: switched off by a click, it stays off', p.ev("document.getElementById('load-save').checked") is False)
+    c.reload()
+    c.wait("document.getElementById('hw-stats').innerText.includes('CPU')", 'the computer\'s figures')
+    check('and after a reload', p.ev("document.getElementById('load-save').checked") is False and not p.ev(says))
+    e = c.new_errors()
+    check('load saving: no error', not e, e)
+    c.stop()
+    nothing_refused('load saving', r)
+
+
 def decoder(port):
     """Debug Playback, by clicks: a decoder's test signal made, played, decoded, and each talker at its bearing"""
     r = start('decoder', port)
@@ -397,7 +421,7 @@ def decoder(port):
 
 
 OUT, PORT, check = rig.suite()
-GROUPS = {'loads': (loads, 0), 'phone': (phone, 10), 'modes': (modes, 20), 'journeys': (journeys, 40), 'decoder': (decoder, 50), 'early': (early, 60)}
+GROUPS = {'loads': (loads, 0), 'phone': (phone, 10), 'modes': (modes, 20), 'journeys': (journeys, 40), 'decoder': (decoder, 50), 'early': (early, 60), 'saving': (saving, 70)}
 want = sys.argv[1:] or ['commands'] + list(GROUPS)
 if 'commands' in want:
     check.group('commands', commands)

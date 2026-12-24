@@ -4698,6 +4698,11 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <button type="button" class="btn sm" onclick="sbBoxCollapseAll(false)" title="Open every box">Open all</button>
           <button type="button" class="btn sm" onclick="sbBoxReset()" title="Put the boxes back in their original order (dragging a box by its header moves it; the order and the collapsed boxes are remembered in this browser)"><svg class="ic" aria-hidden="true"><use href="#i-reset"/></svg><span>Order</span></button>
         </div>
+        <!-- Load saving (LOAD_SAVE; load_guard.hpp): system_status.load ticks it; hidden with an older kraken_doa -->
+        <div class="ctrl-row" id="load-save-row" style="display:none">
+          <label for="load-save">Load saving<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">When the computer can't keep up, the spectrum, Signal ID, heat maps and live text slow down so no samples are lost. DoA, audio, decoders and recordings are not affected.</span></span></label>
+          <input type="checkbox" class="sw" id="load-save" onchange="send('LOAD_SAVE:' + (this.checked ? 1 : 0))">
+        </div>
         <!-- Debug (DOA_DEBUG, doaDebugSet): the receiver's switch for every page, never saved - the last control -->
         <div class="ctrl-row">
           <label for="doa-debug">Debug<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps DoA running during a calibration, to see its bearing; nothing records or sends it. For testing: leave it off.</span></span></label>
@@ -49702,6 +49707,12 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
         }
         parts.push('CPU ' + h.cpu_pct.toFixed(0) + '%');
         parts.push('RAM ' + (h.ram_used/1024).toFixed(1) + '/' + (h.ram_total/1024).toFixed(1) + 'G');
+        const ld = status.load;
+        $id('load-save-row').style.display = ld ? '' : 'none';
+        if (ld) $id('load-save').checked = ld.on;
+        if (ld && ld.level > 0) parts.push('<span style="color:#e3a842" title="' +
+          (ld.why === 'memory' ? 'Little free memory' : ld.why === 'cpu' ? 'The CPU is busy' : 'The computer can\'t keep up') +
+          ': the spectrum and other extras are slowed down">Saving load</span>');
         if (typeof h.disk_free_mb === 'number' && h.disk_free_mb >= 0) parts.push((/Raspberry/.test(h.model || '') ? 'SD ' : 'Disk ') + (h.disk_free_mb / 1024).toFixed(h.disk_free_mb < 10240 ? 1 : 0) + 'G');
         el.innerHTML = parts.join(' \u2502 ');
         // name the computer: "RPi 5" on a Raspberry Pi, "Host" elsewhere

@@ -497,6 +497,8 @@ std::string TcpControlServer::build_status_json(bool as_reply) {
                // whole sets dropped at L2-raw since the start (the conversion
                // couldn't keep up; each told to the 8091 clients in the stream)
                << ",\"raw_sets_dropped\":" << l2_raw_dropped_sets.load(std::memory_order_relaxed)
+               // times the conversion took realtime priority to catch up
+               << ",\"conversion_boosts\":" << convert_boosts.load(std::memory_order_relaxed)
                // the last calibration check and whether one runs (web STATE: same object)
                << ",\"cal_check\":" << cal_check_json();
 

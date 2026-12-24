@@ -1,0 +1,10 @@
+{
+  "title": "A computer that can't keep up: heimdall catches up, kraken_doa slows its extras down and speeds up again",
+  "tier": "full",
+  "cmd": ["python3", "run.py"],
+  "timeout_s": 400,
+  "cores": 3,
+  "build": ["heimdall_v2", "kraken_doa_v2"],
+  "python": ["numpy"],
+  "tools": ["g++", "make", "ss"]
+}

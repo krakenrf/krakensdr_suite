@@ -1,4 +1,5 @@
 #include "wb_board.hpp"
+#include "load_guard.hpp"
 #include "app_version.hpp"
 #include "antenna_bias.hpp"
 #include "cert_status.hpp"
@@ -788,6 +789,9 @@ string MessageBuilders::build_system_status_message() {
     host_log_tick(hw.cpu_temp_c, hw.cpu_usage_pct, hw.ram_used_mb, hw.ram_total_mb);
     json << host_log_json_fields();
     json << "}";
+
+    // load saving (load_guard.hpp): on, its level and why
+    json << ",\"load\":" << loadguard::state_json();
 
     // Include GPS status (from gpsd). Field names lat/lon/heading/speed/timestamp
     // are part of the API contract for downstream consumers.

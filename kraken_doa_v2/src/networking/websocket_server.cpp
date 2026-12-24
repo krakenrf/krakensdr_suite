@@ -1,4 +1,5 @@
 #include "sweep.hpp"
+#include "load_guard.hpp"
 #include "networking/gz_cache.hpp"
 #include "networking/websocket_server.hpp"
 #include "networking/net_stats.hpp"
@@ -2113,8 +2114,11 @@ void WebSocketServer::web_server_main() {
                     if (global_ssl_app && sweep::take_state_dirty()) WebSocketServer::broadcast_json_message(sweep::state_json());
                     // Sweep mode: the sweep frames only - no regular spectrum
                     // (nothing is FFT'd but the sweep's hops)
+                    // load saving: 20 frames a second to the pages, or 10, 5, 3
+                    static unsigned frame = 0;
+                    const bool draw = frame++ % loadguard::pick(1u, 2u, 4u, 7u) == 0;
                     if (sweep_mode_enabled.load(std::memory_order_relaxed)) {
-                        if (global_ssl_app && !g_sweep_sockets.empty()) send_sweep_views();
+                        if (draw && global_ssl_app && !g_sweep_sockets.empty()) send_sweep_views();
                         return;
                     }
                     release_full_sets();
@@ -2124,9 +2128,10 @@ void WebSocketServer::web_server_main() {
                         // the snapshot every tick: the views and the AI
                         // assistant's tools read it
                         SpectrumSnapshot& snap = MessageBuilders::spectrum_snapshot();
-                        const bool legacy = global_ssl_app->numSubscribers(TOPIC_FFT) > 0;
+                        const bool legacy = draw && global_ssl_app->numSubscribers(TOPIC_FFT) > 0;
                         auto message = MessageBuilders::build_fft_message(&snap, legacy);
                         MessageBuilders::note_spectrum();
+                        if (!draw) return;
                         if (legacy && !message.empty())
                             global_ssl_app->publish(TOPIC_FFT, message, uWS::BINARY, true);
 

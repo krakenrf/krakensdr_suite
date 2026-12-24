@@ -261,6 +261,7 @@ APP_SRCS = \
 	$(SRCDIR)/bearing_rotate.cpp \
 	$(SRCDIR)/bearing_archive.cpp \
 	$(SRCDIR)/vfo_level.cpp \
+	$(SRCDIR)/load_guard.cpp \
 	$(SRCDIR)/talker_doa.cpp \
 	$(SRCDIR)/trunk_follow.cpp \
 	$(SRCDIR)/array_cal.cpp \

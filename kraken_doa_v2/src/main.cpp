@@ -1,4 +1,5 @@
 #include "globals.hpp"
+#include "load_guard.hpp"
 #include "config.hpp"
 #include "net_ports.hpp"
 #include "utils/log_sanitize.hpp"
@@ -384,6 +385,7 @@ int main(int argc, char* argv[]) {
     // 📏 Each VFO's received level (dBFS + the gain), every mode: the page's
     // hover readout on a VFO and the range estimate (rdf_mapper reads it)
     vlvl::start();
+    loadguard::start();
 
     // Mobile DF on the map: DoA lobes + the transmitter heat map (coherent mode)
     rdfmap::start();
@@ -594,6 +596,7 @@ int main(int argc, char* argv[]) {
     declog::stop();
     bhist::stop();     // its last rows written (frame() ignores what rdfmap still sends)
     rdfmap::stop();
+    loadguard::stop();
     vlvl::stop();
     array_cal::stop();
     sigsvc::stop();

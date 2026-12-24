@@ -41,7 +41,7 @@ Fixed 32-byte header, then per-channel metadata, then payload:
 | +0 | magic | `read_be32` | **Big-endian** `TCP_MAGIC = 0x4D434851` = ASCII `"MCHQ"` in wire order (`config.hpp:11`) |
 | +4 | num_channels | `read_be32` | Big-endian |
 | +8 | samples_per_channel | `read_be32` | Big-endian |
-| +12 | phase_comp_state | `read_be32` | Big-endian (low byte state, flags 0x100-0x2000, bits 16-31 sets missing before this packet) |
+| +12 | phase_comp_state | `read_be32` | Big-endian (low byte state, flags 0x100-0x8000, bits 16-31 sets missing before this packet) |
 | +16 | noise_source (0/1): 1 = the noise source may have been on while this packet's samples were taken (below) | `read_be32` | Big-endian |
 | +20 | frequency_change_counter | `read_be32` | Big-endian |
 | +24 | current_group_index | `read_be32` | Big-endian |
@@ -66,6 +66,11 @@ the user asks; never together with `0x100`, which stays plain
 trial once used `0x4000` - with `0x10000 << ch` - for round 10's Auto gain;
 it never shipped and is gone, so `0x4000` now means only manual
 calibration mode.)
+
+`0x8000` (added 2026-12-25): heimdall is behind - samples wait too long in its
+queues, sets were dropped, or this connection was skipped, within the last
+0.5 s. A client on the same computer should lower its own load; others can
+ignore it. An older heimdall never sets it.
 
 **Bits 16-31: sets missing before this packet** (added 2026-12-16): the
 number of whole sets (of this packet's `samples_per_channel`) that this

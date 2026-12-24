@@ -535,6 +535,7 @@ One line per broadcast, terminated `"}\n"`:
   "recovering": false,               // true while a coherence recovery (flush + full recal) is in flight
   "lag_no_peak": [],                 // channels whose lag calibration finds no correlation peak (below)
   "raw_sets_dropped": 0,             // whole sets dropped at L2-raw since the start (below)
+  "conversion_boosts": 0,            // times the conversion took realtime priority to catch up (2026-12-25)
   "cal_check": {"result": "none", "lag": 0, "phase": 0, "running": false},  // the last check (below)
   "version": {                       // the suite's version (below)
     "text": "r294 · 63a4917",
@@ -637,7 +638,7 @@ then uint8 interleaved IQ per channel
     `0x800` independent, `0x1000` generic RTL-SDRs (no coherent array; set on
     every frame with `0x800` or `0x400`, §2.16), `0x2000` sweep mode (with
     `0x800`, §2.18), `0x4000` manual calibration mode (§2.20; never with
-    `0x100`).
+    `0x100`), `0x8000` heimdall is behind (data protocol §1.4).
 - `noise_source` = `bias_tee_enabled ? 1 : 0` (1 = calibration noise source is routed in; data is NOT antenna signal).
 - Lag states (`LagCompensatorState`, types.hpp:22): `0`=`MEASURING`, `1`=`SERVOING`, `2`=`CONVERGED` — visible only in the web UI/WebSocket, not on 8092/8091.
 

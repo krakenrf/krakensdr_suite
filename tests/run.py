@@ -137,7 +137,8 @@ class Run:
         if why:
             return self.done(s, SKIP, [], ['SKIP %s: %s' % (name, why)], t0)
         env = dict(os.environ, KT_ROOT=ROOT, KT_OUT=d, KT_JOBS=str(self.cores(s)), KT_PORT=str(self.blocks[name]),
-                   KT_PYTHON=PY, PYTHONDONTWRITEBYTECODE='1', PYTHONUNBUFFERED='1')
+                   KT_PYTHON=PY, PYTHONDONTWRITEBYTECODE='1', PYTHONUNBUFFERED='1',
+                   KRAKEN_DOA_LOAD_LEVEL='0')   # (a machine this busy: kraken_doa would slow down what is tested)
         cmd = [PY if c == 'python3' else c for c in s['cmd']]
         log = os.path.join(d, 'log.txt')
         fails, skips = [], []

@@ -22,6 +22,10 @@ void append_big_endian(std::vector<uint8_t>& vec, uint32_t value);
 // RT_PRIO_USB_READER, NORMAL below; reverted when the thread ends.
 bool set_thread_realtime(const char* name, int rt_priority, int cpu = -1);
 
+// The calling thread to realtime priority rt_priority (> 0), or back to normal
+// (0), silently: for a thread that is raised for a moment. False = not granted.
+bool set_thread_boost(int rt_priority);
+
 // Memory locking (best-effort, Linux only), the companion of
 // set_thread_realtime: mlockall(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT), so a
 // page the process has touched is never swapped out or reclaimed and a

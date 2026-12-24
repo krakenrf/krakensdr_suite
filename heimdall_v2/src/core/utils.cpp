@@ -149,6 +149,27 @@ bool set_thread_realtime(const char* name, int rt_priority, int cpu) {
     return ok;
 }
 
+bool set_thread_boost(int rt_priority) {
+#ifdef _WIN32
+    return SetThreadPriority(GetCurrentThread(), rt_priority > 0 ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_NORMAL) != 0;
+#else
+    struct sched_param param;
+    std::memset(&param, 0, sizeof(param));
+    if (rt_priority <= 0) {
+#ifdef __APPLE__
+        param.sched_priority = 31;   // (a normal thread's there: set_thread_realtime)
+#endif
+        return pthread_setschedparam(pthread_self(), SCHED_OTHER, &param) == 0;
+    }
+#ifdef __APPLE__
+    param.sched_priority = 32 + (rt_priority * 9 + 10) / 20;
+#else
+    param.sched_priority = rt_priority;
+#endif
+    return pthread_setschedparam(pthread_self(), SCHED_RR, &param) == 0;
+#endif
+}
+
 // mlockall for the realtime threads' sake: a page fault in a USB reader or the
 // sample drain (a swapped-out or reclaimed page) can hold it off long enough for
 // the RTL2832's FIFO to drop a packet. MCL_ONFAULT, not plain MCL_FUTURE: that

@@ -240,6 +240,7 @@ committed):
 | Send IQ to KrakenRF (`SUBMIT_*`) | `send-iq.md` |
 | Decoder data log; Voice to Text | `decoder-log.md`, `voice-to-text.md` |
 | AI assistant; web mapper | `ai-assistant.md`, `web-mapper.md` |
+| Load saving: a computer that can't keep up (`LOAD_SAVE:`, 8091 flag 0x8000, heimdall's catch-up priority) | `load-saving.md` |
 | HTTPS certificate | `https-certificate.md` |
 | Restart / Shut down; a Pi's WiFi country; Update; antenna bias tees | `power.md`, `wifi-country.md`, `update.md`, `bias-tees.md` |
 | Hot paths, DC correction, MUSIC gates (`DOA_DEBUG:`), common issues | `reference.md` |

@@ -49,4 +49,12 @@ inline void put(Vec&& v) {
     if (s.free.size() < MAX_KEPT) s.free.push_back(std::move(mine));
 }
 
+// everything kept, freed (little memory left: load_guard.cpp)
+inline void clear() {
+    std::vector<Vec> all;
+    Store& s = store();
+    std::lock_guard<std::mutex> lk(s.mu);
+    all.swap(s.free);
+}
+
 }  // namespace sample_pool

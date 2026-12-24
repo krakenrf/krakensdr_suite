@@ -82,7 +82,8 @@ Coherence
 - The conversion worker handles sets in order (FIR tails): a set's
   channels run on `ConvertPool`, one thread per channel, joined before the
   next set; scratch is `thread_local`; normal priority on purpose
-  (realtime would priority-invert malloc / mutexes). Block conversion
+  (realtime would priority-invert malloc / mutexes), raised only in bursts
+  while sets pile up (`CatchUp`, `kraken_doa_v2/docs/dev/load-saving.md`). Block conversion
   (`CONVERT_BLOCK`) must not change the output
   (`tools/convert_blocks/convert_blocks_test.cpp`). Set-wide state is read
   once per set (`SetConversionState`); compensation elements are
