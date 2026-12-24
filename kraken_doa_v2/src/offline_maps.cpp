@@ -3749,6 +3749,7 @@ Reply vendor_get(std::string_view url, std::string_view inm) {
                   static_cast<unsigned long long>(mt.time_since_epoch().count()));
     Reply r;
     r.etag = tag;
+    r.path = p.generic_string();
     r.content_type = vendor_type(rest.substr(rest.rfind('/') == std::string_view::npos ? 0 : rest.rfind('/') + 1));
     // If-None-Match: the tag, a list holding it (a weak W/ form too), or *
     for (size_t i = 0; i <= inm.size();) {

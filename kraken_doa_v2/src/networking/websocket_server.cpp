@@ -1,4 +1,5 @@
 #include "sweep.hpp"
+#include "networking/gz_cache.hpp"
 #include "networking/websocket_server.hpp"
 #include "networking/net_stats.hpp"
 #include "ai_mcp.hpp"
@@ -959,19 +960,28 @@ void om_send(Res* res, const offmap::Reply& r) {
 // GET /vendor/: the vendored libraries (no CSP here: a worker script runs
 // under its own response's CSP, and MapLibre's worker fetches the tiles)
 template <typename Res>
-void vendor_send(Res* res, const offmap::Reply& r) {
+void vendor_send(Res* res, const offmap::Reply& r, bool gzip_ok) {
     res->writeStatus(offmap::status_line(r.code));
     res->writeHeader("X-Content-Type-Options", "nosniff");
     res->writeHeader("Cross-Origin-Resource-Policy", "same-origin");
     if (r.code == 200 || r.code == 304) {
         res->writeHeader("Cache-Control", "no-cache");
-        res->writeHeader("ETag", r.etag);
+        res->writeHeader("Vary", "Accept-Encoding");
+        res->writeHeader("ETag", "W/" + r.etag);   // (weak: the same file, gzip'd or not)
     } else {
         res->writeHeader("Cache-Control", "no-store");
     }
     if (r.code == 304) { res->endWithoutBody(); return; }
     res->writeHeader("Content-Type", r.content_type.empty() ? std::string_view("text/plain; charset=utf-8")
                                                             : std::string_view(r.content_type));
+    if (r.code == 200 && r.body.size() > 4096 && r.content_type.compare(0, 6, "image/") != 0) {
+        if (const auto gz = gzcache::find(r.path, r.etag); gz && gzip_ok) {
+            res->writeHeader("Content-Encoding", "gzip")->end(*gz);
+            return;
+        } else if (!gz) {
+            gzcache::make(r.path, r.etag, r.body);
+        }
+    }
     res->end(r.body);
 }
 // the Host / Origin check, the X-Kraken-Offmap header and the token; false =
@@ -1135,7 +1145,8 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
         // 🗺 the vendored map libraries (web_vendor/, offline-maps.md 9.5 / 9.6): read per request like the page
         .get("/vendor/*", [](auto* res, auto* req) {
             if (!request_allowed(req)) { refuse_request(res, req); return; }
-            vendor_send(res, offmap::vendor_get(req->getUrl(), req->getHeader("if-none-match")));
+            vendor_send(res, offmap::vendor_get(req->getUrl(), req->getHeader("if-none-match")),
+                        gzcache::accepted(req->getHeader("accept-encoding")));
         })
         .get("/krakensdr.crt", [](auto* res, auto* req) { send_ca_certificate(res, req); })   // PR #5's page
         .get("/array_calculator.html", [](auto* res, auto* /*req*/) {
@@ -1738,13 +1749,23 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
         .get("/app-icons/*", [](auto* res, auto* req) { send_app_icon(res, req); })
         .get("/apple-touch-icon.png", [](auto* res, auto* req) { send_app_icon(res, req); })
         .get("/apple-touch-icon-precomposed.png", [](auto* res, auto* req) { send_app_icon(res, req); })
-        .get("/*", [](auto* res, auto* /*req*/) {
-            string html_content = load_html_content();
+        .get("/*", [](auto* res, auto* req) {
             res->writeHeader("Content-Type", "text/html; charset=utf-8")
                ->writeHeader("Cache-Control", "no-cache, no-store, must-revalidate")
                ->writeHeader("Pragma", "no-cache")
                ->writeHeader("Expires", "0")
-               ->end(html_content);
+               ->writeHeader("Vary", "Accept-Encoding");
+            // gzip'd when this version of the file has been (gz_cache.hpp): 1.1 MB instead of 3.5
+            const string version = gzcache::version_of(HTML_FILE);
+            if (gzcache::accepted(req->getHeader("accept-encoding"))) {
+                if (const auto gz = gzcache::find(HTML_FILE, version)) {
+                    res->writeHeader("Content-Encoding", "gzip")->end(*gz);
+                    return;
+                }
+            }
+            string html_content = load_html_content();
+            res->end(html_content);
+            gzcache::make(HTML_FILE, version, std::move(html_content));
         }).ws<PerSocketData>("/*", {
         // permessage-deflate, used for the spectrum frames only (send(.., true)):
         // ~2x smaller there, ~0.1 ms each; audio (Opus) and the small JSON
@@ -2028,6 +2049,7 @@ void WebSocketServer::web_server_main() {
     verify_ssl_certificates();
     
     try {
+        gzcache::make(HTML_FILE, gzcache::version_of(HTML_FILE), load_html_content());   // (ready for the first browser)
         auto ssl_app = create_ssl_app();
         
         // Exclusive port: uWS defaults to SO_REUSEPORT, which lets a second
