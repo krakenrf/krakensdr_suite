@@ -421,6 +421,8 @@ bool init_rtlsdr_device(SDRDevice* sdr) {
                   << (hint.empty() ? "" : " (" + hint + ")") << std::endl;
         return false;
     }
+    const rtlsdr_tuner tuner = rtlsdr_get_tuner_type(sdr->dev);
+    sdr->r82xx = tuner == RTLSDR_TUNER_R820T || tuner == RTLSDR_TUNER_R828D;
     
     // Verify serial number matches what we expect
 #ifdef _WIN32
@@ -667,6 +669,7 @@ void close_active_devices(std::vector<std::unique_ptr<SDRDevice>>& devices) {
 #endif
     for (auto& device : devices) {
         if (device && device->dev) {
+            device->r82xx = false;
             rtlsdr_close(device->dev);
             device->dev = nullptr;
             device->init_success = false;
@@ -1413,6 +1416,11 @@ static bool return_to_coherent_locked(const std::vector<std::unique_ptr<SDRDevic
     // calibration mode follows the same rules (no automatic calibration).
     if (manual_cal_only()) {
         const char* who = kerberos_manual_cal_only() ? "KerberosSDR" : "Manual calibration";
+        // A full recalibration that leaving coherent mode cut short: the automatic
+        // return below resumes it, here nothing does. Left set, the flag refused
+        // every manual step and held back the next recalibration until the
+        // watchdog's 120 s abort
+        recovery_in_progress.store(false, std::memory_order_release);
         if (wb_entry_converged && phase_compensation) {
             // (the tuners were retuned / their gain changed while away: the
             // sweep's hops, the scan's spread, an independent tuner - a PLL
@@ -1421,7 +1429,7 @@ static bool return_to_coherent_locked(const std::vector<std::unique_ptr<SDRDevic
                                tuners_changed_outside_coherent.load(std::memory_order_acquire);
             // The per-bin equalizer was dropped on the way out; with the tuners
             // back where it was measured, it goes back with the calibration (its
-            // taps are still in eq_coeff - no design runs outside coherent; a new
+            // taps are still the last published - no design runs outside coherent; a new
             // generation restarts the FIR history). Turned off meanwhile, or the
             // element count changed: the phasor holds the equalized stream's
             // band-average phase (fold_after_eq), so the calibration is STALE.
@@ -1435,8 +1443,7 @@ static bool return_to_coherent_locked(const std::vector<std::unique_ptr<SDRDevic
                               per_bin_cal.num_channels != active_num_elements.load();
                     if (!moved && !eq_lost) {
                         phase_compensation->per_bin_measured = true;
-                        per_bin_cal.generation.fetch_add(1, std::memory_order_release);
-                        per_bin_cal.ready.store(true, std::memory_order_release);
+                        per_bin_cal.publish_again();
                     }
                 }
             }

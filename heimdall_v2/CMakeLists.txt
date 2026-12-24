@@ -137,6 +137,7 @@ set(CORE_SOURCES
     src/core/version_info.cpp    # no compiled-in version here (the Makefile's build_version.h); git / ./VERSION at run time
     src/core/run_capture.cpp
     src/core/station_identity.cpp
+    src/core/iq_shm.cpp
 )
 
 set(SDR_SOURCES
@@ -301,6 +302,10 @@ target_link_libraries(heimdall
     ssl
     crypto
 )
+# shm_open (src/core/iq_shm.cpp) is in librt before glibc 2.34
+if(UNIX AND NOT APPLE)
+    target_link_libraries(heimdall rt)
+endif()
 
 # Link directories
 target_link_directories(heimdall PRIVATE

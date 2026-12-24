@@ -16,6 +16,10 @@ struct SDRDevice {
     static constexpr size_t MAX_BUFFER_SIZE = BUFFER_SIZE;
     std::thread async_thread;
     std::atomic<bool> running{true}, init_success{false};
+    // An R820T / R828D, noted at the open: the status (web and control threads)
+    // reads it without device_io_mutex, so it must not touch the handle - an
+    // element-count change or the shutdown may be closing it
+    std::atomic<bool> r82xx{false};
     // This handle streams into usbfs zero-copy buffers (rtlsdr_prealloc_async
     // mapped them in init_rtlsdr_device); the dashboard's "zerocopy"
     std::atomic<bool> zero_copy{false};
@@ -96,11 +100,9 @@ struct SDRDevice {
     // values clipped at another gain)
     uint32_t frac_tail_epoch = ~0u;
 
-    // Optional per-bin phase-equalizer FIR (complex taps). Designed once at the
-    // end of calibration when per-bin mode is on; applied as the final hot-path
-    // stage only while per_bin_cal.enabled && per_bin_cal.ready (a single shared
-    // publish flag, so the whole channel set switches in/out atomically).
-    std::array<Complex, PerBinCalibration::FIR_LEN> eq_coeff{};
+    // The per-bin equalizer's history (its taps: PerBinCalibration::publish).
+    // The final hot-path stage, only while per_bin_cal.enabled &&
+    // per_bin_cal.ready.
     std::array<Complex, PerBinCalibration::FIR_LEN - 1> eq_tail{};
     // conversion thread only: the flush epoch and the design generation eq_tail
     // belongs to - another one restarts the EQ history (convblk::PlanarEq::fill)

@@ -93,11 +93,11 @@ the three loop shapes timed)
 
 ### 4. FM Demodulation
 
-**Hardware atan2f:** Uses ARM NEON internally, faster than any approximation
-```cpp
-float phase = std::atan2(q, i);  // float overload; hardware accelerated on ARM
-```
-Use the `std::` overloads, not the C names: libstdc++ before GCC 14 (Debian
+**Discriminator:** `fm::discriminate` (`include/signal_processing/fm_discriminator.hpp`),
+a polynomial atan2 in a plain loop the compiler vectorizes, within 3e-7 rad
+of `std::atan2` (a libm call per sample: ARM has no atan2 instruction). No
+AGC in front of it: a positive gain doesn't change an angle.
+Elsewhere use the `std::` overloads, not the C names: libstdc++ before GCC 14 (Debian
 12's GCC 12) has no `std::log10f` / `std::atan2f` / `std::sqrtf` ... (C89
 functions' `f` forms) - only the C99 ones (`std::log2f`, `std::lrintf`,
 `std::fmaf`).
@@ -105,7 +105,7 @@ functions' `f` forms) - only the C99 ones (`std::log2f`, `std::lrintf`,
 **Liquid-DSP Resampling:** Multi-stage decimation for 48kHz audio output
 
 **AM loops are set in seconds** (`recreateFilters`, re-run on every rate or
-mode change): RF AGC tau 50 ms, envelope AGC tau 0.5 s, DC blocker 30 Hz.
+mode change): RF AGC tau 50 ms (AM only), envelope AGC tau 0.5 s, DC blocker 30 Hz.
 Fixed per-sample constants put their corners at kHz at wide VFOs and stripped
 the AM audio's lows.
 
@@ -116,6 +116,60 @@ no decoder): nothing is decimated - until 2026-10-22 that empty list took
 the several-VFO branch of the pass (`reserve(size - 1)`: length_error) and
 kraken_doa terminated (found while profiling; the build from before
 arbitrary widths did the same).
+
+**DIGITAL VFOs** aren't FM-demodulated for audio: `clock_samples()` only counts
+how many audio samples a block is worth; the audio is the decoded voice.
+
+### Sample blocks and the covariance (2026-12-24)
+
+- `include/utils/sample_pool.hpp`: a packet's 128 KB per-antenna blocks are
+  recycled, last returned first (still in cache). Allocated afresh, each was
+  zero-filled on cold memory. `get(n)` holds OLD samples: overwrite all n.
+- The spectrum's FFT owns the packet's block (moved, not copied; a copy only
+  while the bearing spectrum is on). The 16 MB persistent buffer is gone.
+- `include/signal_processing/covariance.hpp`: lower triangle from one float
+  stream per antenna, summed over 256 samples in float, then in double.
+  MUSIC reads its snapshots in place from a ring per channel.
+
+- A block holding a full MUSIC frame (a wide VFO) skips the ring
+  (`planFrame()` / `frameFromBlock()`): the covariance is read from the block
+  itself, so its bearings come from the newest packet, not ~2 packets back.
+- The first VFO that takes the whole band (decimation 1, offset 0) borrows
+  the packet's blocks (`VfoBlock::own`, `DecimatedData::lender`) instead of
+  copying them. It only reads them and swaps them back when every consumer is
+  done; FM copies its one antenna. Others get a copy.
+
+Measured 2026-12-24. *Before* = 5d0164cb, *step 1* = the points above up to
+the covariance, *now* = everything. Pi 4 (1.8 GHz) with a calibrated KrakenSDR,
+2.4 MHz, % of one core, kraken_doa / heimdall, 0 sets dropped:
+
+| VFO | Before | Step 1 | Now, TCP | Now, shared memory |
+|---|---|---|---|---|
+| 2.4 MHz, narrow FM | 190 / 103 | 88 / 66 | 60 / 65 | 57 / 62 |
+| 2.4 MHz, DIGITAL, no decoder | 190 / 103 | 65 / 65 | 39 / 67 | 35 / 62 |
+| 2.4 MHz, ADS-B plugin (kraken_doa / the plugin; 2 runs of 20 s) | - | 122-187 / 46-69 | - | 75-76 / 31 |
+| narrow FM | 50 / 65 | 44 / 66 | 43 / 65 | 41 / 63 |
+| wideband FM | 69 / 65 | 50 / 64 | 51 / 65 | 48 / 64 |
+| three VFOs | - | 58 / 65 | 58 / 65 | 56 / 62 |
+
+Memory, wide VFO: 148 -> 34 MB (43 with the shared ring). heimdall gains
+because both apps share the Pi 4's memory bandwidth.
+
+Pi 5, fake heimdall over TCP, beside a live receiver, Mcycles (user) a packet:
+
+| VFO | Before | Step 1 | Now |
+|---|---|---|---|
+| 2.4 MHz, narrow FM | 12.9 | 8.9 | 6.6 |
+| 2.4 MHz, DIGITAL | 12.2 | 7.4 | 5.0 |
+| wideband FM / narrow FM (one run) | 7.9 / 5.6 | 5.6 / 5.1 | 5.3 / 5.0 |
+| three VFOs | 8.1 | 7.3 | 7.3 |
+
+Count a packet, not a second, there: the fake heimdall sends only 95-150
+packets a second on a busy Pi, which skews Mcycles/s either way.
+
+Output: FM within -120 dB of the old one, AM / SSB / CW bit-identical, MUSIC
+within 5.2e-7 (6420 frames, 48 setups; block against ring 3.2e-7). The ADS-B
+debug playback gives the same six aircraft at the same bearings.
 
 ### 5. MUSIC Algorithm
 
@@ -316,9 +370,7 @@ sudo perf top
 ## Key Files Reference
 
 **Entry Point:**
-- `src/main.cpp:75` - main() function, thread initialization
-- `src/main.cpp:70` - initialize_persistent_buffer()
-- `src/main.cpp:78` - mallopt() for multi-threaded malloc performance
+- `src/main.cpp` - main(): mallopt() for multi-threaded malloc performance, thread initialization
 
 **Configuration:**
 - `include/config.hpp` - All compile-time constants
@@ -494,8 +546,7 @@ make deps  # Ubuntu/Debian
    - 6-7x thread oversubscription is intentional (I/O bound)
 
 4. **Hardware math functions on ARM**
-   - `atan2f` uses NEON internally
-   - Faster than approximations
+   - `std::atan2` is a libm call, not an instruction: per sample use `fm::atan2_fast`
    - `sincos()` faster than separate `sin()`/`cos()`
 
 5. **Power-of-2 buffer sizes**

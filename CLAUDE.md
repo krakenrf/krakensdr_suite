@@ -74,7 +74,7 @@ build_windows.bat   run.bat   windows/package.sh
 | Port | App | Use |
 |---|---|---|
 | 8070 | heimdall | web UI (HTTP + WebSocket) |
-| 8091 | heimdall | multi-channel IQ; header carries channel count, frequency, phase state |
+| 8091 | heimdall | multi-channel IQ; header carries channel count, frequency, phase state (a kraken_doa on the same machine gets the samples through shared memory, `KRAKEN_IQ_SHM=0` = off) |
 | 8092 | heimdall | JSON control; no auth, hangs up on HTTP requests |
 | 1234 | heimdall | RTL-TCP read-only tap (busy port not fatal) |
 | 8080 | kraken_doa | web UI (HTTPS + WSS) |
@@ -180,7 +180,7 @@ once). Every consumer masks the low byte.
   `win/posix_compat.h` / `mac/posix_compat.h` are force-included and define
   POSIX names only with their Linux meaning.
 - Keep shared copies identical in both apps: `host_check.hpp`,
-  `log_sanitize.hpp`, `net_compat.hpp`, `platform.*`, `fs_compat.*`,
+  `log_sanitize.hpp`, `net_compat.hpp`, `platform.*`, `fs_compat.*`, `iq_shm.*`,
   `version_info.*`, `win/`, `mac/`, `external/pffft/`. Also keep equal:
   `UWS_COMMIT` (both Makefiles + Dockerfile); `WB_*` constants;
   `src/rdf_engine.cpp` and its JS port in kraken_doa.html

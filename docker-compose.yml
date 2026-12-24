@@ -16,6 +16,9 @@ x-common: &common
   # host directly, gpsd is reachable on localhost:2947, and the hostname
   # matches the host's (the web UIs' Host allow-list accepts it)
   network_mode: host
+  # one /dev/shm for both containers: kraken_doa reads heimdall's samples from
+  # shared memory (without it: over TCP, at more CPU)
+  ipc: host
   restart: unless-stopped
   init: true
   # dockerd runs with an unlimited core size, which containers inherit: a
@@ -46,6 +49,7 @@ services:
       KRAKEN_RESTART_EXIT: "75"
       KRAKEN_ALLOWED_HOSTS: ${KRAKEN_ALLOWED_HOSTS:-}
       HEIMDALL_VERBOSE_LOG: ${HEIMDALL_VERBOSE_LOG:-}
+      KRAKEN_IQ_SHM: ${KRAKEN_IQ_SHM:-}   # 0 = samples to kraken_doa over TCP
     volumes:
       - ${KRAKEN_DATA_DIR:-./docker-data}:/data
       - /etc/localtime:/etc/localtime:ro

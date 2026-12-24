@@ -64,14 +64,15 @@ void IQConverter::convert_uint8_to_complex_float_tracked_dc(
         return;
     }
 
-    float sum_i = 0.0f;
-    float sum_q = 0.0f;
+    // (whole numbers: exact, and 16 bytes at a time)
+    uint32_t sum_i = 0;
+    uint32_t sum_q = 0;
     for (size_t i = 0; i < num_samples; i++) {
-        sum_i += float(input[i*2]);
-        sum_q += float(input[i*2+1]);
+        sum_i += input[i*2];
+        sum_q += input[i*2+1];
     }
-    const float mean_i = sum_i / float(num_samples);
-    const float mean_q = sum_q / float(num_samples);
+    const float mean_i = float(sum_i) / float(num_samples);
+    const float mean_q = float(sum_q) / float(num_samples);
     if (!seeded) {  // first packet seeds the estimate
         dc_i = mean_i;
         dc_q = mean_q;

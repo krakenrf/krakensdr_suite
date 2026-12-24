@@ -9,7 +9,7 @@ All paths relative to `kraken_doa_v2/` in this repository. Line numbers (`file.c
 ### 1.1 Connection sequence
 - Constant: `TCP_DATA_PORT = 8091` (`include/config.hpp:9`), host default `127.0.0.1` (`include/networking/tcp_client.hpp:14`).
 - `DataReceiver::data_receiver_thread()` (`src/networking/data_receiver.cpp:79`) loops: `data_client.connect_to_port(TCP_DATA_PORT)` → on failure sleep **1 s** and retry (`data_receiver.cpp:105-109`).
-- **The client sends NOTHING on the data socket — ever.** Plain `connect()` then read-only. No handshake bytes, no subscription message. Heimdall streams to every connected data client unconditionally.
+- **A client need not send anything on the data socket.** Plain `connect()` then read-only: heimdall streams whole packets to every connected data client unconditionally (GNU Radio and any other client). Only kraken_doa sends bytes there: its request for shared memory (§1.7), which a client on another machine or an older heimdall simply never gets an answer to.
 - On successful connect (`data_receiver.cpp:112-122`):
   - First successful connect only: `ControlHandler::apply_persisted_settings()` replays saved settings (which forwards tuner commands over the control port). Guarded by `settings_restored` so reconnects do NOT replay (`data_receiver.cpp:96-99, 114-117`).
   - `bytes_in_buffer = 0` — any partial packet from a previous connection is discarded so old/new bytes never splice (`data_receiver.cpp:119-122`).
@@ -157,6 +157,38 @@ Per-channel metadata is pushed into `ChannelManager::update_channel_info(ch, fre
 - recv error/EOF → immediate disconnect + reconnect attempt (then 1 s backoff on further failures).
 - No exponential backoff; parse buffer cleared on each fresh connection; `first_packet` counter latch re-initializes `last_frequency_change_counter` on the first packet only of the *process* lifetime (static-free local, `data_receiver.cpp:93-94, 244-248`).
 
+### 1.7 Shared memory (optional; kraken_doa and heimdall on one machine)
+
+Added 2026-12-24. Code: `iq_shm.hpp` / `.cpp` (the same file in both apps),
+`TcpDataServer::shm_handshake()` / `broadcast_data()`,
+`DataReceiver::data_receiver_thread()`. The samples go through a ring in
+shared memory; the 8091 connection stays and carries every packet's header,
+which is also the wake-up. All integers big-endian.
+
+| Message | From | Bytes |
+|---|---|---|
+| `KSHR` request | client, right after connecting | magic(4) version(4) = 1 |
+| `KSHO` offer | heimdall, between two packets | magic(4) version(4) slots(4) slot_bytes(4) name(32, NUL-padded) |
+| `KSHA` accept / `KSHN` decline | client | magic(4) version(4) |
+| `KSHP` packet | heimdall, after the accept | magic(4) 0(4) packet number(8), then the normal header of §1.4 (`MCHQ`, 32 + 8 x channels) and **no** samples |
+
+- heimdall offers only to a client that asked and whose address is its own
+  (this machine), at most 2 at a time. No offer = plain TCP for ever. Until
+  the accept arrives (10 s at most, then the offer is withdrawn) whole
+  packets go on, so nothing is missing across the change.
+- The object: POSIX `shm_open(name)` (Linux, macOS; mode 0600, so both apps
+  must run as the same user) or a named file mapping (Windows). Native-endian:
+  magic `KSM1`, version, slots, slot_bytes (uint32 each), at +64 the count of
+  packets written (uint64, heimdall's), at +128 the count the client is done
+  with (uint64, the client's), at +16384 the slots. Packet n (from 0) is in
+  slot n % slots, laid out as the payload of §1.4. heimdall unlinks the name
+  once the client has it mapped.
+- heimdall never writes a slot the client isn't done with. A client a whole
+  ring behind (64 packets, 0.44 s) misses whole packets, told in bits 16-31 of
+  its next header, as on TCP.
+- A shared-memory client must still take whole `MCHQ` packets at any time.
+- `KRAKEN_IQ_SHM=0` in the environment of either app keeps it on TCP.
+
 ---
 
 ## 2. uint8 IQ → complex<float> conversion
@@ -245,7 +277,7 @@ All three come from the packet header (§1.4). Central mechanism: `g_last_retune
 |---|---|---|
 | Data/control connect host | `127.0.0.1` default | `tcp_client.hpp:14` |
 | `SO_RCVTIMEO` | 500 ms (both sockets) | `tcp_client.cpp:35-37` |
-| `TCP_NODELAY` / `SO_KEEPALIVE` / app keepalive | **none** | grep-verified |
+| `TCP_NODELAY` / `SO_KEEPALIVE` / app keepalive | **none** in the client (heimdall sets `TCP_NODELAY` on a shared-memory client's connection, §1.7) | grep-verified |
 | Control socket | non-blocking after connect; send retries with 200 ms POLLOUT wait; `MSG_NOSIGNAL` | `data_receiver.cpp:1070`, `tcp_client.cpp:62-77` |
 | Data receive accumulation buffer | 4 MiB userspace | `data_receiver.cpp:86` |
 | Max samples/channel accepted | 65536 | `data_receiver.cpp:90` |

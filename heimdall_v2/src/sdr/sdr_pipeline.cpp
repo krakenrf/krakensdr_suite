@@ -438,8 +438,9 @@ static void snapshot_conversion_state(SetConversionState& st, int num_elements) 
     st.spectral_inversion = downconverter.spectral_inversion_active();
     st.eq_active = per_bin_cal.enabled.load(std::memory_order_relaxed) &&
                    per_bin_cal.ready.load(std::memory_order_acquire);
-    // written before `ready` (release): seen with it
-    st.eq_generation = per_bin_cal.generation.load(std::memory_order_acquire);
+    // (`st` lives as long as the worker: the taps are copied once per design)
+    if (st.eq_active && st.eq_generation != per_bin_cal.generation.load(std::memory_order_acquire))
+        st.eq_taps = per_bin_cal.taps(&st.eq_generation);
 }
 
 // ---- One channel's set, in blocks -------------------------------------------
@@ -710,7 +711,7 @@ void samples_to_complex_with_compensation(const uint8_t* samples, int count, int
     // delay of DELAY samples, so all channels share the same group delay.
     static thread_local std::vector<Complex> xbuf, ebuf;   // per conversion thread
     static thread_local std::vector<float> exr, exi;
-    convblk::PlanarEq eq{dev->eq_coeff.data(), dev->eq_tail.data(), channel == REF_CHANNEL, false, &ebuf, &exr, &exi};
+    convblk::PlanarEq eq{st.eq_taps[channel].data(), dev->eq_tail.data(), channel == REF_CHANNEL, false, &ebuf, &exr, &exi};
     if (st.eq_active) {
         // a flush or a new design: the EQ's history is not this stream's past
         eq.fill = dev->eq_tail_epoch != st.epoch || dev->eq_generation_seen != st.eq_generation;

@@ -1,4 +1,5 @@
 #include "signal_processing/music_processor.hpp"
+#include "signal_processing/covariance.hpp"
 #include "signal_processing/edu_doa.hpp"
 #include "signal_processing/edu_param.hpp"
 #include "array_cal.hpp"
@@ -40,14 +41,7 @@ MUSICProcessor::MUSICProcessor() : current_topology(ArrayTopology::UCA), pseudos
         accumulator_.total_samples = 0;
         accumulator_.global_sample_index = 0;
         
-        // Pre-allocate working matrices to avoid repeated allocations
-        snapshot_working_matrix_.resize(num_elements_, config_.snapshot_length);
         correlation_matrix_.resize(num_elements_, num_elements_);
-        combined_snapshots_.resize(num_elements_, config_.num_snapshots * config_.snapshot_length);
-        
-        // Initialize snapshot manager
-        snapshot_mgr_.snapshots.reserve(config_.num_snapshots);
-        snapshot_mgr_.snapshots_ready = false;
         
         // Pre-calculate steering vectors using UCA as default
         updateSteeringVectors();
@@ -107,15 +101,7 @@ void MUSICProcessor::setConfig(const MUSICConfig& config) {
         accumulator_.total_samples = 0;
         accumulator_.global_sample_index = 0;
         
-        // Resize working matrices
-        snapshot_working_matrix_.resize(num_elements_, config_.snapshot_length);
-        
-        size_t max_combined_samples = config_.num_snapshots * config_.snapshot_length;
-        combined_snapshots_.resize(num_elements_, max_combined_samples);
-        
-        snapshot_mgr_.snapshots.clear();
-        snapshot_mgr_.snapshots.reserve(config_.num_snapshots);
-        snapshot_mgr_.snapshots_ready = false;
+        frame_ = Frame{};
 
         covariance_avg_valid_ = false;  // snapshot statistics changed
         resetAutoSourceTracking();
@@ -129,8 +115,8 @@ void MUSICProcessor::setConfig(const MUSICConfig& config) {
 
 // Accumulator capacity: one frame plus one full-rate input block. MUSIC runs
 // right after each block is added (same thread), so a frame never waits on more;
-// 3 frames of complex<double> per element (rounded up to a power of two) was
-// most of the per-VFO memory at large snapshot settings.
+// 3 frames per element (rounded up to a power of two) was most of the per-VFO
+// memory at large snapshot settings.
 size_t MUSICProcessor::accumulatorSamplesFor(const MUSICConfig& cfg) {
     return cfg.snapshot_length * cfg.num_snapshots + static_cast<size_t>(FFT_SIZE);
 }
@@ -160,12 +146,8 @@ void MUSICProcessor::syncElementCount() {
         accumulator_.total_samples = 0;
         accumulator_.global_sample_index = 0;
 
-        snapshot_working_matrix_.resize(num_elements_, config_.snapshot_length);
         correlation_matrix_.resize(num_elements_, num_elements_);
-        combined_snapshots_.resize(num_elements_, config_.num_snapshots * config_.snapshot_length);
-
-        snapshot_mgr_.snapshots.clear();
-        snapshot_mgr_.snapshots_ready = false;
+        frame_ = Frame{};
     }
 
     // Frame statistics from the old array are meaningless now
@@ -268,13 +250,15 @@ bool MUSICProcessor::processDecimatedIQ(const SharedDecimator::MultiChannelDecim
     last_input_bw_hz_ = decimated_data.bandwidth_hz;
     last_input_offset_hz_ = decimated_data.freq_offset_hz;
 
-    // Copy into the accumulator (input is only read)
-    addToAccumulatorOptimized(decimated_data);
-    
-    // Try to extract snapshots and process
+    // A frame of this block alone (a wide VFO), else of what the accumulator
+    // has collected (input is only read)
     bool processed = false;
-    if (extractSnapshotsOptimized()) {
-        processed = processSnapshotCollectionOptimized();
+    if (frameFromBlock(decimated_data)) {
+        processed = processFrame();
+        frame_ = Frame{};   // (the block is the caller's)
+    } else {
+        addToAccumulator(decimated_data);
+        if (extractFrame()) processed = processFrame();
     }
 
     // Stamp each newly published frame so the DoA logger can dedup and pace
@@ -314,52 +298,30 @@ bool MUSICProcessor::processDecimatedIQ(SharedDecimator::MultiChannelDecimated&&
 }
 
 
-void MUSICProcessor::addToAccumulatorOptimized(const SharedDecimator::MultiChannelDecimated& decimated_data) {
+void MUSICProcessor::addToAccumulator(const SharedDecimator::MultiChannelDecimated& decimated_data) {
     lock_guard<mutex> lock(accumulator_.buffer_mutex);
     
-    if (accumulator_.buffer.rows() != num_elements_ || accumulator_.buffer.cols() == 0) {
+    if (accumulator_.channels != num_elements_ || accumulator_.buffer_size == 0) {
         cout << "ERROR: Accumulator buffer not properly initialized" << endl;
         return;
     }
-    
-    size_t new_sample_count = decimated_data.min_samples;
-    
-    // Limit to buffer size
-    new_sample_count = min(new_sample_count, accumulator_.buffer_size);
-    
-    // OPTIMIZATION: Use bit masking instead of modulo for power-of-2 buffer
-    size_t write_idx = accumulator_.write_index;
+
+    // At most the buffer (its size is a power of two: masks, no modulo)
+    const size_t new_sample_count = min(decimated_data.min_samples, accumulator_.buffer_size);
+    const size_t write_idx = accumulator_.write_index;
     const size_t mask = accumulator_.buffer_size_mask;
-    
-    // Process samples in two chunks to handle wrap-around efficiently
-    size_t chunk1_size = min(new_sample_count, accumulator_.buffer_size - write_idx);
-    size_t chunk2_size = new_sample_count - chunk1_size;
-    
-    // First chunk (no wrap-around) - use move semantics where possible
+
+    // One contiguous float stream per antenna, copied in at most two pieces
+    const size_t chunk1 = min(new_sample_count, accumulator_.buffer_size - write_idx);
     for (int ch = 0; ch < num_elements_; ch++) {
-        auto& channel = decimated_data.channels[ch];  // Non-const reference since we own the data
-        const std::complex<float>* src_ptr = channel.samples.data();
-        
-        for (size_t i = 0; i < chunk1_size && i < channel.samples.size(); i++) {
-            accumulator_.buffer(ch, write_idx + i) = src_ptr[i];
-        }
+        const auto& x = decimated_data.channels[ch].samples;
+        const size_t have = min(new_sample_count, x.size());
+        std::complex<float>* dst = accumulator_.channel(ch);
+        const size_t first = min(chunk1, have);
+        std::copy_n(x.data(), first, dst + write_idx);
+        std::copy_n(x.data() + first, have - first, dst);
     }
-    
-    // Second chunk (wrapped around to beginning)
-    if (chunk2_size > 0) {
-        for (int ch = 0; ch < num_elements_; ch++) {
-            auto& channel = decimated_data.channels[ch];
-            if (chunk1_size < channel.samples.size()) {
-                const std::complex<float>* src_ptr = channel.samples.data() + chunk1_size;
-                
-                size_t copy_size = min(chunk2_size, channel.samples.size() - chunk1_size);
-                for (size_t i = 0; i < copy_size; i++) {
-                    accumulator_.buffer(ch, i) = src_ptr[i];
-                }
-            }
-        }
-    }
-    
+
     // stream positions of these samples (talker DoA frame tap)
     acc_pos_.push_back({accumulator_.global_sample_index, decimated_data.stream_pos, new_sample_count});
 
@@ -379,9 +341,7 @@ uint64_t MUSICProcessor::streamPosOf(size_t g) const {
     return acc_pos_.empty() ? 0 : acc_pos_.front().pos;
 }
 
-bool MUSICProcessor::extractSnapshotsOptimized() {
-    lock_guard<mutex> lock(accumulator_.buffer_mutex);
-
+MUSICProcessor::FramePlan MUSICProcessor::planFrame() const {
     // Effective snapshot length. At narrow bandwidths even MIN_NARROW_SNAPSHOTS
     // configured-length snapshots can exceed the frame cap (4 x 2048 at 1 kHz
     // = 6.6 s per bearing): shorten them so MIN_NARROW_SNAPSHOTS fit in
@@ -397,8 +357,6 @@ bool MUSICProcessor::extractSnapshotsOptimized() {
             snap_len = fit_len;
         }
     }
-    eff_snapshot_len_ = snap_len;
-
     size_t step_size = (snap_len > overlap) ? (snap_len - overlap) : snap_len;
 
     // Snapshots per frame. At narrow bandwidths the configured minimum
@@ -417,173 +375,80 @@ bool MUSICProcessor::extractSnapshotsOptimized() {
         min_snaps = min(min_snaps, fit);
     }
 
-    size_t samples_needed = min_snaps * snap_len;
-    if (overlap > 0 && min_snaps > 1) {
-        samples_needed -= (min_snaps - 1) * overlap;
+    return {snap_len, step_size, min_snaps};
+}
+
+// A block that holds a full frame: more samples arrive per block than a frame
+// uses (one frame per block), so the accumulator would only fill up, overwrite
+// most of what was copied into it unread, and give frames a buffer length old.
+// The rest of the block goes unused, as it did there.
+bool MUSICProcessor::frameFromBlock(const SharedDecimator::MultiChannelDecimated& decimated_data) {
+    const FramePlan plan = planFrame();
+    const size_t count = config_.num_snapshots;
+    if (plan.len == 0 || count == 0 || count < plan.min_count) return false;
+    const size_t need = (count - 1) * plan.step + plan.len;
+    if (decimated_data.min_samples < need) return false;
+    for (int ch = 0; ch < num_elements_; ch++)
+        if (decimated_data.channels[ch].samples.size() < need) return false;
+
+    clearAccumulatorLocked();   // (what it holds is older than this block)
+    {
+        lock_guard<mutex> lock(accumulator_.buffer_mutex);
+        accumulator_.total_samples += decimated_data.min_samples;
+        accumulator_.global_sample_index += decimated_data.min_samples;
     }
-    
-    if (accumulator_.samples_available < samples_needed) {
+    eff_snapshot_len_ = plan.len;
+    frame_.count = count;
+    frame_.len = plan.len;
+    frame_.step = plan.step;
+    frame_.block = &decimated_data;
+    frame_a_ = decimated_data.stream_pos;
+    frame_b_ = decimated_data.stream_pos + need;
+    return true;
+}
+
+bool MUSICProcessor::extractFrame() {
+    lock_guard<mutex> lock(accumulator_.buffer_mutex);
+
+    const auto [snap_len, step_size, min_snaps] = planFrame();
+    eff_snapshot_len_ = snap_len;
+    const size_t samples_needed = min_snaps > 0 ? (min_snaps - 1) * step_size + snap_len : 0;
+
+    if (snap_len == 0 || accumulator_.samples_available < samples_needed) {
         return false;
     }
     
-    snapshot_mgr_.snapshots.clear();
-    snapshot_mgr_.snapshots.reserve(config_.num_snapshots);
-
-    size_t start_offset = 0;
-    
-    // Pre-check if working matrix needs resizing (do once, not in loop)
-    if (snapshot_working_matrix_.rows() != num_elements_ || 
-        snapshot_working_matrix_.cols() != static_cast<Eigen::Index>(snap_len)) {
-        snapshot_working_matrix_.resize(num_elements_, snap_len);
-    }
-    
-    for (size_t snap = 0; snap < config_.num_snapshots; snap++) {
-        if (start_offset + snap_len > accumulator_.samples_available) {
-            break;
-        }
-        
-        // Use optimized snapshot extraction
-        getSnapshotWindowOptimized(start_offset, snapshot_working_matrix_);
-        snapshot_mgr_.snapshots.emplace_back(snapshot_working_matrix_);
-        start_offset += step_size;
-    }
-    
-    snapshot_mgr_.snapshots_ready = (snapshot_mgr_.snapshots.size() >= min_snaps);
-    
-    if (snapshot_mgr_.snapshots_ready && snapshot_mgr_.snapshots.size() > 0) {
-        size_t consumed_samples = step_size * (snapshot_mgr_.snapshots.size() - 1) + snap_len;
-        consumed_samples = min(consumed_samples, accumulator_.samples_available);
-        // the frame's samples in the VFO stream (the oldest ones are consumed)
-        const size_t oldest = accumulator_.global_sample_index - accumulator_.samples_available;
-        frame_a_ = streamPosOf(oldest);
-        frame_b_ = streamPosOf(oldest + consumed_samples - 1) + 1;
-        accumulator_.samples_available -= consumed_samples;
-    }
-    
-    return snapshot_mgr_.snapshots_ready;
-}
-
-void MUSICProcessor::getSnapshotWindowOptimized(size_t start_offset, MatrixXcd& output) {
-    // OPTIMIZATION: Use bit masking and block copying to minimize per-sample operations
-    
-    const size_t mask = accumulator_.buffer_size_mask;
-    
-    // Calculate starting position using bit mask
-    size_t oldest_sample_idx = (accumulator_.write_index + accumulator_.buffer_size - 
-                               accumulator_.samples_available) & mask;
-    size_t start_idx = (oldest_sample_idx + start_offset) & mask;
-    
-    // Check if we can do a contiguous copy
-    size_t contiguous_samples = min(eff_snapshot_len_, 
-                                   accumulator_.buffer_size - start_idx);
-    
-    if (contiguous_samples == eff_snapshot_len_) {
-        // Fast path: All data is contiguous, copy entire block at once
-        for (int ch = 0; ch < num_elements_; ch++) {
-            output.row(ch) = accumulator_.buffer.block(ch, start_idx, 1, eff_snapshot_len_);
-        }
-    } else {
-        // Slow path: Data wraps around, need two copies
-        size_t wrap_samples = eff_snapshot_len_ - contiguous_samples;
-        
-        for (int ch = 0; ch < num_elements_; ch++) {
-            // Copy first part (from start_idx to end of buffer)
-            output.block(ch, 0, 1, contiguous_samples) = 
-                accumulator_.buffer.block(ch, start_idx, 1, contiguous_samples);
-            
-            // Copy second part (from beginning of buffer)
-            output.block(ch, contiguous_samples, 1, wrap_samples) = 
-                accumulator_.buffer.block(ch, 0, 1, wrap_samples);
-        }
-    }
-}
-
-
-
-bool MUSICProcessor::processSnapshotCollectionOptimized() {
-    if (!snapshot_mgr_.snapshots_ready || snapshot_mgr_.snapshots.empty()) {
+    // The frame: count windows of snap_len samples, step_size apart, from the
+    // oldest sample on. Only noted here - the covariance reads them in place
+    frame_ = Frame{};
+    while (frame_.count < config_.num_snapshots &&
+           frame_.count * step_size + snap_len <= accumulator_.samples_available)
+        frame_.count++;
+    frame_.len = snap_len;
+    frame_.step = step_size;
+    frame_.start = (accumulator_.write_index + accumulator_.buffer_size - accumulator_.samples_available) &
+                   accumulator_.buffer_size_mask;
+    if (frame_.count < min_snaps || frame_.count == 0) {
+        frame_ = Frame{};
         return false;
     }
-    
+
+    const size_t consumed_samples = min(step_size * (frame_.count - 1) + snap_len, accumulator_.samples_available);
+    // the frame's samples in the VFO stream (the oldest ones are consumed)
+    const size_t oldest = accumulator_.global_sample_index - accumulator_.samples_available;
+    frame_a_ = streamPosOf(oldest);
+    frame_b_ = streamPosOf(oldest + consumed_samples - 1) + 1;
+    accumulator_.samples_available -= consumed_samples;   // (their data stays until the next block is added)
+    return true;
+}
+
+bool MUSICProcessor::processFrame() {
     // Double-check we're still enabled (config might have changed)
-    if (!processing_enabled) {
-        return false;
-    }
-    
-    // Start timing measurement
-    //startTiming();
-    
-    // Calculate total samples needed and validate all snapshots
-    size_t total_samples = 0;
-    size_t expected_snapshot_length = eff_snapshot_len_;  // see extractSnapshotsOptimized
-    
-    for (const auto& snapshot : snapshot_mgr_.snapshots) {
-        if (snapshot.rows() != num_elements_) {
-            cout << "ERROR: Snapshot has wrong number of rows: " << snapshot.rows() 
-                 << " expected: " << num_elements_ << endl;
-            //endTiming();
-            return false;
-        }
-        
-        if (snapshot.cols() != static_cast<Eigen::Index>(expected_snapshot_length)) {
-            cout << "ERROR: Snapshot has wrong length: " << snapshot.cols() 
-                 << " expected: " << expected_snapshot_length << endl;
-            //endTiming();
-            return false;
-        }
-        
-        total_samples += snapshot.cols();
-    }
-    
-    // Ensure we have valid snapshots
-    if (total_samples == 0) {
-        cout << "ERROR: No valid snapshot data" << endl;
-        //endTiming();
-        return false;
-    }
-    
-    // Verify combined matrix can handle the data
-    if (combined_snapshots_.rows() != num_elements_ || 
-        combined_snapshots_.cols() < static_cast<Eigen::Index>(total_samples)) {
-        // Resize if needed
-        combined_snapshots_.resize(num_elements_, total_samples);
-    }
-    
-    // Copy snapshots to combined matrix with extra validation
-    size_t col_offset = 0;
-    for (const auto& snapshot : snapshot_mgr_.snapshots) {
-        size_t snap_cols = snapshot.cols();
-        
-        // Final bounds check before block operation
-        if (col_offset + snap_cols > total_samples || 
-            col_offset + snap_cols > static_cast<size_t>(combined_snapshots_.cols())) {
-            cout << "ERROR: Block operation would exceed bounds: " 
-                 << "offset=" << col_offset << ", cols=" << snap_cols 
-                 << ", total=" << total_samples 
-                 << ", matrix_cols=" << combined_snapshots_.cols() << endl;
-            //endTiming();
-            return false;
-        }
-        
-        // Safe block copy
-        combined_snapshots_.block(0, col_offset, num_elements_, snap_cols) = snapshot;
-        col_offset += snap_cols;
-    }
-    
-    // Use only the actual data portion
-    auto data_view = combined_snapshots_.leftCols(total_samples);
-
-    // Verify data view is valid
-    if (data_view.rows() != num_elements_ || data_view.cols() != static_cast<Eigen::Index>(total_samples)) {
-        cout << "ERROR: Invalid data view dimensions: " << data_view.rows() << "x" << data_view.cols() << endl;
-        //endTiming();
-        return false;
-    }
+    if (frame_.count == 0 || !processing_enabled) return false;
 
     frame_published_ = true;
 
-    // Compute correlation matrix using optimized BLAS operations
-    computeCorrelationMatrixOptimized(data_view);
+    computeCorrelationMatrix();
 
     // Run MUSIC algorithm (use 2D version for 3D arrays)
     if (current_topology == ArrayTopology::CUSTOM && is_3d_array_) {
@@ -597,42 +462,51 @@ bool MUSICProcessor::processSnapshotCollectionOptimized() {
         frame_tap_(frame_R_, frame_a_, frame_b_, last_input_rate_hz_, static_cast<double>(current_frequency),
                    eigenvalue_ratio_.load(std::memory_order_relaxed));
     }
-    
-    // End timing measurement
-    //endTiming();
-    
+
     // Update statistics
     {
         lock_guard<mutex> lock(stats_mutex_);
-        stats_.snapshots_processed += snapshot_mgr_.snapshots.size();
+        stats_.snapshots_processed += frame_.count;
     }
-    
+
     return true;
 }
 
-void MUSICProcessor::computeCorrelationMatrixOptimized(const MatrixXcd& X) {
-    int M = X.rows();  // Number of elements (full array)
-    int N = X.cols();  // Number of samples
-
-    if (N == 0) {
-        correlation_matrix_.setZero(M, M);
-        return;
-    }
+// R of the frame's windows, straight from the accumulator or the block (a sample two windows
+// share counts twice, as when the windows were copied out one by one)
+void MUSICProcessor::computeCorrelationMatrix() {
+    const int M = num_elements_;
+    const size_t total = frame_.count * frame_.len;
 
     // Ensure correlation matrix is right size
     if (correlation_matrix_.rows() != M || correlation_matrix_.cols() != M) {
         correlation_matrix_.resize(M, M);
     }
 
-    // Standard covariance: Use Eigen's selfadjointView with rankUpdate
-    // This is specifically optimized for R = X * X^H and uses BLAS syrk/herk
-    double scale = 1.0 / static_cast<double>(N);
-    if (!simulateCovarianceLocked(N)) {   // (Educational mode's simulated source: no received sample is used)
-        correlation_matrix_.setZero();
-        correlation_matrix_.selfadjointView<Eigen::Lower>().rankUpdate(X, scale);
+    if (!simulateCovarianceLocked(static_cast<int>(total))) {   // (Educational mode's simulated source: no received sample is used)
+        cov::Sum sum;
+        const std::complex<float>* x[cov::COV_MAX];
+        for (size_t w = 0; frame_.block && w < frame_.count; w++) {
+            for (int ch = 0; ch < M; ch++) x[ch] = frame_.block->channels[ch].samples.data() + w * frame_.step;
+            cov::add(x, M, frame_.len, sum);
+        }
+        for (size_t w = 0; !frame_.block && w < frame_.count; w++) {
+            const size_t at = (frame_.start + w * frame_.step) & accumulator_.buffer_size_mask;
+            const size_t first = min(frame_.len, accumulator_.buffer_size - at);
+            for (int ch = 0; ch < M; ch++) x[ch] = accumulator_.channel(ch) + at;
+            cov::add(x, M, first, sum);
+            if (first < frame_.len) {   // the window wraps around
+                for (int ch = 0; ch < M; ch++) x[ch] = accumulator_.channel(ch);
+                cov::add(x, M, frame_.len - first, sum);
+            }
+        }
+        const double scale = 1.0 / static_cast<double>(total);
+        for (int j = 0; j < M; j++)
+            for (int i = j; i < M; i++)
+                correlation_matrix_(i, j) = {sum.re[i][j] * scale, i == j ? 0.0 : sum.im[i][j] * scale};
     }
 
-    // Copy lower triangle to upper for consistency (selfadjointView only fills lower)
+    // Copy lower triangle to upper for consistency (only the lower one is computed)
     correlation_matrix_.triangularView<Eigen::StrictlyUpper>() =
         correlation_matrix_.triangularView<Eigen::StrictlyLower>().adjoint();
 
@@ -1037,7 +911,7 @@ bool MUSICProcessor::getEducational(EduSpectra* out) const {
 
 
 void MUSICProcessor::resetAccumulator() {
-    // config_mutex_ too: snapshot_mgr_ is used by the processing pass under it
+    // config_mutex_ too: frame_ is used by the processing pass under it
     lock_guard<mutex> config_lock(config_mutex_);
     clearAccumulatorLocked();
 }
@@ -1047,8 +921,7 @@ void MUSICProcessor::clearAccumulatorLocked() {
     accumulator_.write_index = 0;
     accumulator_.samples_available = 0;
     acc_pos_.clear();
-    snapshot_mgr_.snapshots.clear();
-    snapshot_mgr_.snapshots_ready = false;
+    frame_ = Frame{};
 }
 
 size_t MUSICProcessor::getTotalSamplesProcessed() const {

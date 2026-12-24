@@ -663,6 +663,11 @@ What runs:
   puts the EQ back with the restored calibration (its taps are still there;
   a new generation restarts the history); tuners moved, the EQ turned off
   meanwhile, or another element count: STALE, as for any other change.
+- **The taps are published as one set** (`PerBinCalibration::publish()` /
+  `publish_again()`, `core/types.hpp`): a design works on a local set, and
+  `snapshot_conversion_state` copies the current one once per generation, so
+  a set being converted keeps its taps. Until 2026-12-24 the manual Apply
+  rewrote them in place under the conversion (ThreadSanitizer).
 - **Status**: 8092 `per_bin_eq` (switched on) and `per_bin_eq_applied` (in
   the stream now). The terminal dashboard shows the same.
 

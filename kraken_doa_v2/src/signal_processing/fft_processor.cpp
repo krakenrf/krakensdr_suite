@@ -260,7 +260,7 @@ void FFTProcessor::resize(int new_fft_size) {
 }
 
 void FFTProcessor::process_channel_fft(const std::complex<float>* iq_data, size_t num_samples, int channel,
-                                       uint32_t buffer_generation, double freq_hz, uint64_t seq) {
+                                       double freq_hz, uint64_t seq) {
     if (channel < 0 || channel >= MAX_CHANNELS) return;
 
     // CRITICAL: Check if resize is in progress - skip processing to allow safe resize
@@ -342,14 +342,6 @@ void FFTProcessor::process_channel_fft(const std::complex<float>* iq_data, size_
     // OPTIMIZATION: Use memset for efficient zero-padding
     if (max_samples < static_cast<size_t>(fft_size)) {
         std::memset(&ctx.fft_in[max_samples], 0, (fft_size - max_samples) * sizeof(kfft_complex));
-    }
-
-    // The windowing loop above was the last read of the shared persistent
-    // buffer. If the buffer wrapped while we were reading, the producer may
-    // have overwritten our region mid-copy - drop the (possibly torn) frame.
-    if (buffer_generation != 0 &&
-        persistent_buffer_generation.load(std::memory_order_acquire) != buffer_generation) {
-        return;
     }
 
     // Execute FFT using THIS channel's plan - TRUE PARALLEL with other channels!

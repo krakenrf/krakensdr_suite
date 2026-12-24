@@ -127,7 +127,7 @@ TCP servers for remote control and IQ data streaming.
 
 **Key Files:**
 - `tcp_common.{hpp,cpp}`: Shared TCP utilities and client management
-- `tcp_data_server.{hpp,cpp}`: Multi-channel IQ streaming on port 8091 (for FFT viewers)
+- `tcp_data_server.{hpp,cpp}`: Multi-channel IQ streaming on port 8091 (for FFT viewers); a kraken_doa on the same machine reads the samples from shared memory (`core/iq_shm.{hpp,cpp}`, *Shared memory to kraken_doa* below)
 - `tcp_control_server.{hpp,cpp}`: JSON command interface on port 8092
 - `rtl_tcp_server.{hpp,cpp}`: RTL-TCP compatible server on port 1234 with selectable source channel
 
@@ -299,7 +299,9 @@ one core. Final code (blocks of 2048):
   busiest by 25-65 % at an unchanged sum.
 - **With one client the worker stays busy** sending: the 8091 packet and
   send add ~36 points of a Pi 4 core and ~18 of a Pi 5 core to it (one
-  client minus none, EQ off, 1 thread) and do not split by channel.
+  client minus none, EQ off, 1 thread) and do not split by channel. (Nearly
+  all of that was the scalar uint8 packing of that day, 35.5 points alone; now
+  4.6, *Packing the samples to uint8* above.)
 - Why automatic = always 3 threads on a Pi: with blocks, the threads cost
   0.9-1.6 points with the EQ off and 2.5-7.3 with the faster EQs, and take
   14-66 % off the busiest thread; with today's EQ they are what keeps a Pi 4
@@ -340,6 +342,47 @@ Data: job scratch 14951841 `pi/` (`*_PAR.txt`, `*_AUTO.txt`, `*_BLK.txt`,
 `*_FIX.txt`, `run_*.sh`, `ab_cpu_t.py`, `par_report.py`, `mt_test.cpp`,
 `conv_ab*.out`), `blk/` (`conv_ab.cpp`, `stage_ab.cpp`, `eq_ab.cpp`,
 `mk_mtree.py`, `acc/`) and `tsan/`.
+
+### Shared memory to kraken_doa (2026-12-24)
+
+A kraken_doa on the same machine gets its samples through a ring in shared
+memory instead of the TCP payload; everything else - GNU Radio, other
+machines, older clients - stays on plain TCP. Wire contract:
+`../../../gr-krakensdr_v2/docs/heimdall_v2_data_protocol.md` section 1.7.
+
+- **Why**: measured on a Pi 4 with a prototype (real heimdall, 5 channels, a
+  client that converts every sample; heimdall + client, % of one core): TCP
+  68.0, ring 58.2. With the real kraken_doa and DoA beside it the saving was
+  6-14 points. Floats through the ring (no uint8 packing) cost more than uint8:
+  61.6. On an x86 PC the difference is within the noise.
+- **The product on a Pi 4** (its header over TCP costs a small send and
+  receive a packet; heimdall + kraken_doa, TCP -> ring): 2.4 MHz VFO
+  125 -> 119, in DIGITAL 106 -> 97, one narrow VFO 108 -> 104. kraken_doa's
+  resident memory +9 MB (the mapped ring). 9 minutes with 5 retunes and 8
+  element-count changes: one hand-over, never out of step.
+- **Why the connection stays**: it is the wake-up, the packet order, the gap
+  count, the client's 500 ms timeout and the sign that the other app is gone,
+  on every platform. The header packets need `TCP_NODELAY` (Nagle would hold
+  each for the ACK of the last).
+- **One ring per client, never overwritten while read**: the recorder, Signal
+  ID and the sweep read the slot in place, so a torn packet can't be taken
+  back afterwards. A client that stops reading fills only its own ring (it
+  loses whole packets, told in the header). Nothing is sent to it then, so
+  `broadcast_data()` looks at the socket itself for its end.
+- The samples are packed once, into the first client's ring or the TCP
+  packet; others get a copy.
+- The handshake runs on the accept thread; reserving the ring (16 MB,
+  `posix_fallocate`: a full `/dev/shm` must fail there, not as a SIGBUS) is
+  done without `clients_mutex`. The ring goes with its client.
+- `KRAKEN_IQ_SHM=0` (either app) turns it off. Both terminal
+  dashboards say on their NETWORK line `shared memory` or `TCP` after the data
+  port; both apps log the change once.
+- Tested on the fake-dongle rig: a shared-memory and a TCP client side by
+  side get bit-identical packets; a reader paused 2 s is told exactly what it
+  missed; frozen and killed clients, clients killed during the handshake, a
+  declined and an unanswered offer, 5 -> 4 -> 5 elements, heimdall stopped and
+  killed (-9): nothing left in `/dev/shm`; ThreadSanitizer: no report in this
+  code. Random commands to both real apps at once (TSan, ASan + UBSan): no report.
 
 ## Common Development Tasks
 

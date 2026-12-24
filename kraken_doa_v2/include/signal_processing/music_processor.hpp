@@ -378,7 +378,7 @@ private:
     // retuning; dropped packets) or a sample-rate change (bandwidth switch)
     // clears the accumulator, so a frame never mixes pre- and post-gap data.
     static constexpr std::chrono::milliseconds MAX_INPUT_GAP{200};
-    // Narrow-bandwidth frame cap (extractSnapshotsOptimized): a frame never
+    // Narrow-bandwidth frame cap (extractFrame): a frame never
     // waits for more than this much signal, nor uses fewer snapshots than this
     static constexpr double MAX_FRAME_SECONDS = 1.0;
     static constexpr size_t MIN_NARROW_SNAPSHOTS = 4;
@@ -511,7 +511,9 @@ private:
 
     // Optimized circular buffer accumulator
     struct OptimizedAccumulator {
-        Eigen::MatrixXcd buffer;                     // Pre-allocated circular buffer
+        std::vector<std::complex<float>> buffer;     // Circular, one contiguous stream per channel
+        int channels = 0;
+        std::complex<float>* channel(int ch) { return buffer.data() + static_cast<size_t>(ch) * buffer_size; }
         size_t write_index = 0;                      // Current write position
         size_t samples_available = 0;                // Available samples for processing
         size_t buffer_size_mask = 0;                 // Mask for fast modulo (size - 1)
@@ -539,24 +541,30 @@ private:
             // Round up to next power of 2 for efficient masking
             buffer_size = nextPowerOf2(requested_size);
             buffer_size_mask = buffer_size - 1;
-            buffer.resize(num_channels, buffer_size);
-            buffer.setZero();
+            channels = num_channels;
+            buffer.assign(static_cast<size_t>(num_channels) * buffer_size, {0.0f, 0.0f});
             write_index = 0;
             samples_available = 0;
         }
     } accumulator_;
 
     
-    // Snapshot management
-    struct SnapshotManager {
-        std::vector<Eigen::MatrixXcd> snapshots;     // Current snapshot collection
-        bool snapshots_ready = false;
-    } snapshot_mgr_;
-    
+    // The current frame: `count` windows of `len` samples, `step` apart, the first at
+    // buffer index `start` (extractFrame -> processFrame, under config_mutex_, which
+    // everything that writes the buffer holds). count 0: none. `block` set: the
+    // windows lie in that input block instead, from its first sample on (frameFromBlock)
+    struct Frame {
+        size_t count = 0, len = 0, step = 0, start = 0;
+        const SharedDecimator::MultiChannelDecimated* block = nullptr;
+    } frame_;
+    // How a frame is cut from the stream at the current settings and rate
+    struct FramePlan { size_t len = 0, step = 0, min_count = 0; };
+    FramePlan planFrame() const;
+    // The whole frame from this block alone, read in place. false: too short
+    bool frameFromBlock(const SharedDecimator::MultiChannelDecimated& decimated_data);
+
     // Pre-allocated working matrices to avoid repeated allocations
-    Eigen::MatrixXcd snapshot_working_matrix_;       // Working space for snapshot extraction
     Eigen::MatrixXcd correlation_matrix_;            // Pre-allocated correlation matrix
-    Eigen::MatrixXcd combined_snapshots_;            // Combined snapshot data
     Eigen::MatrixXcd EH_S_working_;                  // Pre-allocated for noise subspace projection
 
     // Pre-allocated eigensolver to avoid repeated construction
@@ -613,14 +621,13 @@ private:
     void detect3DArray();  // caller holds config_mutex_
 
     // Private methods - Optimized accumulation (read-only input)
-    void addToAccumulatorOptimized(const SharedDecimator::MultiChannelDecimated& decimated_data);
-    bool extractSnapshotsOptimized();
-    void getSnapshotWindowOptimized(size_t start_offset, Eigen::MatrixXcd& output);
+    void addToAccumulator(const SharedDecimator::MultiChannelDecimated& decimated_data);
+    bool extractFrame();
     
     // Private methods - Optimized MUSIC processing with timing
-    void computeCorrelationMatrixOptimized(const Eigen::MatrixXcd& X);
+    void computeCorrelationMatrix();
     void computeMUSICSpectrumOptimized();
-    bool processSnapshotCollectionOptimized();
+    bool processFrame();
 
     // Eigenvalue-dominance estimate of the source count from ascending
     // eigenvalues: grow the noise set from the smallest eigenvalue upward and

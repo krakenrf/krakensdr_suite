@@ -205,21 +205,23 @@ extern std::atomic<bool> squelch_open;
 extern std::atomic<bool> manual_steering_enabled;         // When true, use manual angle instead of DoA
 extern std::atomic<float> manual_steering_angle;          // Manual steering angle in degrees (0-360)
 
-// Persistent data buffer (stores complex<float> to avoid wasteful conversions)
-extern std::vector<std::complex<float>> persistent_data_buffer;
-extern size_t persistent_buffer_size;
-extern std::mutex persistent_buffer_mutex;
-// Bumped each time the write position wraps to 0. FFT work items carry the
-// generation they were written under; a worker that observes a different
-// generation after reading discards the (possibly overwritten) frame.
-extern std::atomic<uint32_t> persistent_buffer_generation;
+// A pointer one thread sets once and others use: whoever sees it also sees the
+// finished object behind it (a plain pointer doesn't promise that on ARM)
+template <class T>
+class PublishedPtr {
+    std::atomic<T*> p_{nullptr};
+public:
+    PublishedPtr& operator=(T* p) { p_.store(p, std::memory_order_release); return *this; }
+    operator T*() const { return p_.load(std::memory_order_acquire); }
+    T* operator->() const { return p_.load(std::memory_order_acquire); }
+};
 
-// uWS globals
-extern uWS::Loop* loop;
+// uWS globals (the web server thread sets them)
+extern PublishedPtr<uWS::Loop> loop;
 extern struct us_timer_t* broadcast_timer;
 extern struct us_timer_t* audio_timer;
 extern struct us_timer_t* doa_timer;
-extern uWS::SSLApp* global_ssl_app;
+extern PublishedPtr<uWS::SSLApp> global_ssl_app;
 
 // C timer functions
 extern "C" {

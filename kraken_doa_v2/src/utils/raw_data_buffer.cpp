@@ -1,6 +1,7 @@
 #include "utils/raw_data_buffer.hpp"
 #include <iostream>
 #include <iomanip>
+#include <sstream>
 #include <algorithm>
 
 using namespace std;
@@ -162,15 +163,17 @@ void RawDataBuffer::reset_stats() {
 void RawDataBuffer::print_stats(const string& prefix) const {
     auto stats = get_stats();
     
-    cout << prefix << " Stats:" << endl;
-    cout << "  Queue: " << stats.current_queue_size << "/" << max_queue_size 
-         << " (" << fixed << setprecision(1) << stats.fill_percentage << "%)" << endl;
-    cout << "  Memory: " << fixed << setprecision(2) << (stats.memory_usage_bytes / (1024.0f * 1024.0f)) 
-         << "/" << max_memory_mb << " MB" << endl;
-    cout << "  Added: " << stats.packets_added << ", Consumed: " << stats.packets_consumed << endl;
-    cout << "  Dropped (full): " << stats.packets_dropped_full 
+    ostringstream o;   // (cout's own format settings stay as they are)
+    o << prefix << " Stats:" << '\n';
+    o << "  Queue: " << stats.current_queue_size << "/" << max_queue_size 
+         << " (" << fixed << setprecision(1) << stats.fill_percentage << "%)" << '\n';
+    o << "  Memory: " << fixed << setprecision(2) << (stats.memory_usage_bytes / (1024.0f * 1024.0f)) 
+         << "/" << max_memory_mb << " MB" << '\n';
+    o << "  Added: " << stats.packets_added << ", Consumed: " << stats.packets_consumed << '\n';
+    o << "  Dropped (full): " << stats.packets_dropped_full 
          << ", Dropped (stale): " << stats.packets_dropped_stale
-         << ", Dropped upstream (heimdall): " << stats.sets_dropped_upstream << endl;
+         << ", Dropped upstream (heimdall): " << stats.sets_dropped_upstream << '\n';
+    cout << o.str() << flush;
 }
 
 void RawDataBuffer::set_max_queue_size(size_t size) {

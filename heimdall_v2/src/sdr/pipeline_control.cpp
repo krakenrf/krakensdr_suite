@@ -28,6 +28,10 @@
 #endif
 
 std::atomic<bool> pipeline_running{false};
+// The first start_pipeline_threads() is through: until then an element-count
+// change (the control port answers earlier) would take the pipeline for a
+// failed one and restart it while main is still starting it
+static std::atomic<bool> pipeline_started{false};
 std::atomic<bool> reconfig_in_progress{false};
 
 // USB readers of the running pipeline: started / ended on their own (stream
@@ -286,6 +290,7 @@ void start_pipeline_threads() {
                 [ch]() { channel_lag_compensation_processor(ch, correlation_result); });
         }
     }
+    pipeline_started.store(true, std::memory_order_release);
 }
 
 void stop_pipeline_threads() {
@@ -363,6 +368,10 @@ bool reconfigure_num_elements_precheck(int new_n, std::string& err) {
         err = GENERIC_NUM_ELEMENTS_ERR;
         return false;
     }
+    if (!pipeline_started.load(std::memory_order_acquire)) {
+        err = "heimdall is still starting - retry in a moment";
+        return false;
+    }
     const int max_n = static_cast<int>(expected_serials.size());
     if (new_n < 2 || new_n > max_n) {
         err = "num_elements must be between 2 and " + std::to_string(max_n);
@@ -389,6 +398,10 @@ bool reconfigure_num_elements_precheck(int new_n, std::string& err) {
 bool reconfigure_num_elements(int new_n, std::string& err) {
     if (generic_rtlsdr()) {
         err = GENERIC_NUM_ELEMENTS_ERR;
+        return false;
+    }
+    if (!pipeline_started.load(std::memory_order_acquire)) {
+        err = "heimdall is still starting - retry in a moment";
         return false;
     }
     const int max_n = static_cast<int>(expected_serials.size());
