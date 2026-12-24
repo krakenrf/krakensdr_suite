@@ -74,9 +74,10 @@ PY = find_python()
 
 
 def port_block(i):
-    """100 free ports of the suite's own (33000-39900)."""
-    for k in range(69):
-        base = 33000 + 100 * ((i + k * 7) % 69)
+    """100 free ports of the suite's own. Below 32768, where Linux takes the ports of outgoing connections
+    from: one of those on a port keeps a server off it, 60 s longer than it lasts."""
+    for k in range(47):
+        base = 28000 + 100 * ((i + k * 7) % 47)
         try:
             for off in (0, 34, 70, 79, 80, 81, 91, 92):
                 with socket.socket() as s:
@@ -84,7 +85,7 @@ def port_block(i):
             return base
         except OSError:
             continue
-    sys.exit('no free block of ports in 33000-39900')
+    sys.exit('no free block of ports in 28000-32700')
 
 
 def live_from_here():
