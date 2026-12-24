@@ -1,0 +1,28 @@
+# Shared by the cross-build scripts (sourced).
+TC=${KRAKEN_TOOLCHAINS:-$HOME/.cache/kraken_toolchains}
+say() { echo "==> $*"; }
+die() { echo "Error: $*" >&2; exit 1; }
+
+# in_arch CMD...: runs CMD in the Arch folder as its root (this user outside).
+# It sees nothing else of this PC but what ARCH_OPTS (bubblewrap options) binds.
+ARCH_OPTS=()
+in_arch() {
+    bwrap --bind "$TC/arch" / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run \
+        --ro-bind /etc/resolv.conf /etc/resolv.conf --unshare-user --uid 0 --gid 0 --unshare-pid --die-with-parent \
+        --clearenv --setenv PATH /usr/bin --setenv HOME /root --setenv LANG C.UTF-8 --setenv XDG_RUNTIME_DIR /run \
+        --setenv WINEDEBUG -all "${ARCH_OPTS[@]}" "$@"
+}
+
+# copy_tree DEST: this checkout as it is (committed or not, without anything
+# git ignores) plus the fetched sources, so a test build never touches the
+# checkout's own objects
+copy_tree() {
+    local dest=$1
+    rm -rf "$dest"; mkdir -p "$dest"
+    (cd "$ROOT" && git ls-files -co --exclude-standard -z | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done |
+        tar c --null -T - ) | tar x -C "$dest"
+    cp -a "$TC/src/librtlsdr" "$dest/librtlsdr"
+    cp -a "$TC/src/uWebSockets" "$dest/heimdall_v2/uWebSockets"
+    cp -a "$TC/src/uWebSockets" "$dest/kraken_doa_v2/uWebSockets"
+    cp -a "$TC/src/liquid-dsp" "$dest/kraken_doa_v2/liquid-dsp"
+}

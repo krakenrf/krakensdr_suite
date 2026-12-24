@@ -1,0 +1,1 @@
+{"title": "C++ test programs of kraken_doa and heimdall", "tier": "quick", "cmd": ["python3", "run.py"], "cores": 4, "timeout_s": 600, "build": ["kraken_doa_v2", "heimdall_v2"]}

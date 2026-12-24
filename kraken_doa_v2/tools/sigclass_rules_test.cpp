@@ -4,7 +4,7 @@
 // Build and run (from kraken_doa_v2):
 //   g++ -std=c++20 -O2 -Wall -Wextra -pthread -Iinclude tools/sigclass_rules_test.cpp src/sigclass/tracker.cpp
 //     -o /tmp/sigclass_rules_test   (with the core's tracker: R10 on its own tracks; R5's hops run on threads)
-//   /tmp/sigclass_rules_test [ROUNDS] [SEED]   (default 200000 12345: ~30 s)
+//   /tmp/sigclass_rules_test [ROUNDS] [SEED]   (default 200000 12345: minutes; tests/suites/sigclass-rules)
 // Exit 0: every invariant held on every input and every mutant was caught.
 //
 // The verdict does not depend on the seed: each mutant has DIRECTED inputs -
@@ -4463,7 +4463,7 @@ void run_sweep(int rounds, uint64_t seed) {
     run_merge(rounds, seed);
     run_merge_tracker(rounds, seed);
     run_cap(rounds, seed);
-    run_busy(rounds, seed, t);
+    if (!std::getenv("SIGCLASS_NO_BUSY")) run_busy(rounds, seed, t);   // (=1: without R5's Monte Carlo, minutes on every core)
     if (t) std::fclose(t);
 }
 
