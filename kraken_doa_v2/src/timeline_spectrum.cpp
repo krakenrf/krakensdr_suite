@@ -91,7 +91,7 @@ std::atomic<bool> g_on{false}, g_ram{false};
 std::atomic<double> g_mb{DEFAULT_MB};
 std::atomic<int> g_rate{1};
 std::atomic<bool> g_by_time{false}, g_tight{false};
-std::atomic<int64_t> g_keep_cut_ms{0};
+std::atomic<int64_t> g_keep_cut_ms{0}, g_keep_h{0};
 std::atomic<bool> g_running{false}, g_restored{false};
 std::atomic<bool> g_have_file{false};        // the store's file is open (its readers may look)
 std::atomic<int64_t> g_final{0};
@@ -893,6 +893,25 @@ struct Writer {
             if (scalar(st.db, "PRAGMA freelist_count") >= fl) break;
         }
     }
+    // (By time) the end of what is past the newest keep_h hours of spectrum (ms; 0: nothing is). Read again every 10
+    // minutes, or when the hours changed
+    int64_t own_at = 0, own_h = 0, own_ms = 0;
+    int64_t own_cut() {
+        const int64_t h = g_keep_h.load(), ts = steady_ms();
+        if (h <= 0) return 0;
+        if (own_h == h && ts - own_at < 600000) return own_ms;
+        own_at = ts, own_h = h, own_ms = 0;
+        const int64_t keep = h * 3600000;
+        if (scalar(st.db, "SELECT t_end FROM chunks ORDER BY t DESC LIMIT 1") - scalar(st.db, "SELECT t FROM chunks ORDER BY t LIMIT 1") <= keep) return 0;
+        sqlite3_stmt* q = nullptr;
+        if (sqlite3_prepare_v2(st.db, "SELECT t, t_end FROM chunks ORDER BY t DESC", -1, &q, nullptr) == SQLITE_OK)
+            for (int64_t sum = 0; !own_ms && sqlite3_step(q) == SQLITE_ROW;) {
+                if (sum >= keep) own_ms = sqlite3_column_int64(q, 1);
+                sum += std::max<int64_t>(0, sqlite3_column_int64(q, 1) - sqlite3_column_int64(q, 0));
+            }
+        if (q) sqlite3_finalize(q);
+        return own_ms;
+    }
     // the limit: the oldest chunks go until the used bytes are under TRIM_TO of it - or, By time, those that end before
     // the cut (baud's bound(), with its floors: the newest PROTECT_MS, what a zip being written on still takes)
     void bound() {
@@ -901,7 +920,7 @@ struct Writer {
         const bool timed = g_by_time.load(), tight = timed && g_tight.load();
         if (tight) spare_back();
         const int64_t limit = timed ? INT64_MAX : static_cast<int64_t>(g_mb.load() * 1e6);
-        const int64_t cut = timed ? g_keep_cut_ms.load() : 0;
+        const int64_t cut = timed ? std::max(g_keep_cut_ms.load(), own_cut()) : 0;
         int64_t used = st.used_bytes();
         const int64_t target = used > limit ? static_cast<int64_t>(TRIM_TO * static_cast<double>(limit)) : INT64_MAX;
         if (used <= limit && !(cut > 0 && scalar(st.db, "SELECT IFNULL(MIN(t), 0) FROM chunks") < cut)) return;
@@ -1427,12 +1446,13 @@ bool delete_all() {
     }, true);
     return true;
 }
-void set_time_rule(bool by_time, int64_t cut_ms, bool tight) {
+void set_time_rule(bool by_time, int64_t cut_ms, bool tight, int64_t keep_h) {
     const bool c = g_tight.exchange(by_time && tight) != (by_time && tight);
     const bool a = g_by_time.exchange(by_time) != by_time;
     cut_ms = by_time ? std::max<int64_t>(0, cut_ms) : 0;
-    const bool b = g_keep_cut_ms.exchange(cut_ms) != cut_ms;
-    if (a || b || c || (by_time && tight)) push_job([] { if (g_writer) g_writer->limit_dirty = true; });
+    keep_h = by_time ? std::max<int64_t>(0, keep_h) : 0;
+    const bool b = g_keep_cut_ms.exchange(cut_ms) != cut_ms, d = g_keep_h.exchange(keep_h) != keep_h;
+    if (a || b || c || d || (by_time && tight)) push_job([] { if (g_writer) g_writer->limit_dirty = true; });
 }
 void settings_restored() {
     if (!playback::active()) g_restore_gen.fetch_add(1);
@@ -1582,7 +1602,8 @@ int64_t first_ms_from(int64_t floor_ms) {
 }
 int64_t oldest_s() {
     std::lock_guard<std::mutex> lk(s_mu);
-    return g_st.oldest_s;
+    const int64_t r = g_st.ram_from / 1000;
+    return g_st.oldest_s && r ? std::min(g_st.oldest_s, r) : std::max(g_st.oldest_s, r);
 }
 int64_t deletions() { return g_deletions.load(); }
 int64_t oldest_ms() { return first_ms_from(0); }

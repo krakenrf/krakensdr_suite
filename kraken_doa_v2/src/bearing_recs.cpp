@@ -58,14 +58,14 @@ int64_t test_free(int64_t avail) {
     // (W17) a test switch: KRAKEN_REC_TEST_FREE_MB=<n> - the disk seen as having at most n MB free (read at each call)
     if (const char* t = std::getenv("KRAKEN_REC_TEST_FREE_MB"); t && *t) avail = std::min(avail, std::max<int64_t>(0, std::atoll(t)) << 20);
     // (W24) KRAKEN_REC_TEST_DISK_MB=<n> - a disk of n MB holding only the recordings in the working directory (the
-    // bearing_* files and the archive folder): free = n MB less their bytes
+    // bearing_* and timeline_spectrum* files and the archive folder): free = n MB less their bytes
     if (const char* t = std::getenv("KRAKEN_REC_TEST_DISK_MB"); t && *t) {
         int64_t used = 0;
         std::error_code ec;
         for (auto it = std::filesystem::directory_iterator(".", ec); !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
             const std::string n = it->path().filename().string();
             std::error_code e2;
-            if (n.rfind("bearing_", 0) == 0 && it->is_regular_file(e2)) used += static_cast<int64_t>(it->file_size(e2));
+            if ((n.rfind("bearing_", 0) == 0 || n.rfind("timeline_spectrum", 0) == 0) && it->is_regular_file(e2)) used += static_cast<int64_t>(it->file_size(e2));
         }
         for (auto it = std::filesystem::recursive_directory_iterator("bearing_archive", ec); !ec && it != std::filesystem::recursive_directory_iterator();
              it.increment(ec)) {

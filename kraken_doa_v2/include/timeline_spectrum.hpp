@@ -48,7 +48,8 @@ void set_ram(bool on);         // off: what the memory holds is let go
 bool delete_all();             // BRG_SPEC_DELETE, BRG_HIST_DELETE:-1: every line, stored and in memory (false: a playback runs)
 // (By time) the bearings' rule in force, as baud::set_time_rule: no size limit, the lines before cut_ms go; tight: the
 // disk under its margin, the free pages go back to it
-void set_time_rule(bool by_time, int64_t cut_ms, bool tight = false);
+// disk is short. keep_h: never more than so many hours of spectrum either (it is recorded without the bearings too)
+void set_time_rule(bool by_time, int64_t cut_ms, bool tight = false, int64_t keep_h = 0);
 // the settings replay is done: recording may begin; after a playback also the end of its sandbox (nothing recorded,
 // written or deleted from the playback's start until this call)
 void settings_restored();
@@ -82,7 +83,7 @@ bool next_file(int64_t* pos, int64_t b_ms, File* f, std::string* err, const std:
 std::string file_name(int64_t t0_ms);                 // "spectrum/spectrum_<YYYYMMDDTHHMMSS>Z.ksp"
 // about how many bytes the lines of each span [a, b) (ms) take, stored or (where not) in memory. false: not readable
 bool span_bytes(const std::vector<std::pair<int64_t, int64_t>>& spans, std::vector<int64_t>* bytes, const std::atomic<bool>* stop = nullptr);
-int64_t oldest_s();                                   // (s) as the status says it - cheap, the uWS loop may ask
+int64_t oldest_s();                                   // (s) stored or in memory, as the status says it - cheap: the uWS loop asks
 int64_t deletions();                                  // how many times everything was deleted since the start
 int64_t oldest_ms();                                  // the oldest line held, stored or in memory (0: none)
 int64_t first_ms_from(int64_t floor_ms);              // ... at or after floor_ms

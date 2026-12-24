@@ -9909,7 +9909,7 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
         const int64_t tc = p.keep_s > 0 && r.kept_s >= 0 ? r.cut_s : 0;
         const int64_t dc = std::max(r.disk_t, disk_t);   // (the last disk cut holds while the disk is tight)
         baud::set_time_rule(L.keep_h > 0 || L.amb < 0, std::max(tc, dc) * 1000, dc > tc, tight);
-        tspec::set_time_rule(L.keep_h > 0 || L.amb < 0, std::max(tc, dc) * 1000, tight);
+        tspec::set_time_rule(L.keep_h > 0 || L.amb < 0, std::max(tc, dc) * 1000, tight, L.keep_h);
     }
     if (g_need_recover) {
         std::lock_guard<std::mutex> lk(SH().mu);
