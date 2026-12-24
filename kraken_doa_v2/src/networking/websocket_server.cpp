@@ -1229,8 +1229,12 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 if (st->up) rec::upload_abort(st->up);
                 st->up = nullptr;
             });
+            // (as the map upload below: a slow phone link or a card busy for
+            // seconds doesn't end it)
+            if (loop) loop->defer([res, st]() { if (!st->aborted && st->up) up_idle(res); });
             res->onData([res, st](std::string_view chunk, bool last) {
                 if (!st->up) return;
+                if (!last) up_idle(res);
                 bool pause = false;
                 std::string e;
                 if (!rec::upload_data(st->up, chunk, &pause, &e)) {
@@ -1255,7 +1259,7 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                     res->pause();
                     rec::upload_on_drain(st->up, [res, st]() {
                         if (!loop) return;
-                        loop->defer([res, st]() { if (!st->aborted) res->resume(); });
+                        loop->defer([res, st]() { if (!st->aborted) { res->resume(); up_idle(res); } });
                     });
                 }
             });
