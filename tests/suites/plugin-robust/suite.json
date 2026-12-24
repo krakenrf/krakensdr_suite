@@ -1,1 +1,1 @@
-{"title": "Decoder plugins under ASan / UBSan: parsers behind the CRC, damaged signals, resets", "tier": "full", "cmd": ["python3", "run.py"], "cores": 6, "timeout_s": 3000, "build": ["kraken_doa_v2"], "tools": ["g++", "make"], "python": ["numpy", "scipy"]}
+{"title": "Decoder plugins under ASan / UBSan: parsers behind the CRC, damaged signals, resets", "tier": "full", "after": ["decoders"], "cmd": ["python3", "run.py"], "cores": 6, "timeout_s": 3000, "build": ["kraken_doa_v2"], "tools": ["g++", "make"], "python": ["numpy", "scipy"]}
