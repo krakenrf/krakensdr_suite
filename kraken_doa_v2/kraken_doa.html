@@ -11362,8 +11362,8 @@ function updateFreqDisplay(freq, force = false) {
     const digitVal = Math.floor(freqKhz / divisor) % 10;
     // Find and update only the text node, preserve hover spans
     const textNode = Array.from(digit.childNodes).find(n => n.nodeType === Node.TEXT_NODE);
-    if (textNode) {
-      textNode.textContent = digitVal;
+    if (textNode) {   // (comes with every spectrum frame: written only when it changed)
+      if (textNode.data !== String(digitVal)) textNode.data = digitVal;
     } else {
       // Append text node if missing
       digit.appendChild(document.createTextNode(digitVal));
@@ -12037,7 +12037,15 @@ function buildSpacingInfo(factor, extra, apertureM, wavelength) {
   return html + warn;
 }
 
-// Calculate and display spacing factor (d/lambda)
+// Calculate and display spacing factor (d/lambda). Comes with every spectrum
+// frame: a line is written only when it changed (a rewrite lays the page out
+// again and takes the tooltip under the mouse away)
+const spacingShown = {};
+function putSpacing(el, html) {
+  if (spacingShown[el.id] === html && el.firstChild) return;
+  spacingShown[el.id] = html;
+  el.innerHTML = html;
+}
 function updateSpacingFactor() {
   const c = 299792458; // Speed of light in m/s
   const freqHz = currentCenterFreq * 1e6; // Convert MHz to Hz
@@ -12053,8 +12061,8 @@ function updateSpacingFactor() {
     const radiusM = radiusMm / 1000; // Convert mm to meters
     const ucaSpacing = 2 * radiusM * Math.sin(Math.PI / numElements);
     const ucaFactor = ucaSpacing / wavelength;
-    ucaEl.innerHTML = buildSpacingInfo(
-      ucaFactor, ` (${(ucaSpacing*1000).toFixed(1)}mm)`, 2 * radiusM, wavelength);
+    putSpacing(ucaEl, buildSpacingInfo(
+      ucaFactor, ` (${(ucaSpacing*1000).toFixed(1)}mm)`, 2 * radiusM, wavelength));
   }
 
   // ULA: inter-element spacing is directly the spacing value,
@@ -12064,8 +12072,8 @@ function updateSpacingFactor() {
     const spacingMm = parseFloat($id('els').value) || 30;
     const spacingM = spacingMm / 1000; // Convert mm to meters
     const ulaFactor = spacingM / wavelength;
-    ulaEl.innerHTML = buildSpacingInfo(
-      ulaFactor, '', (numElements - 1) * spacingM, wavelength);
+    putSpacing(ulaEl, buildSpacingInfo(
+      ulaFactor, '', (numElements - 1) * spacingM, wavelength));
   }
 
   // Patch / 3D: spacing = the largest nearest-neighbour distance (as in the
@@ -12079,8 +12087,8 @@ function updateSpacingFactor() {
     const apV = (Math.max(...zs) - Math.min(...zs)) / 1000;
     let html = buildSpacingInfo(dM / wavelength, ` (${(dM*1000).toFixed(1)}mm)`, apH / 1000, wavelength);
     if (apV > 0) html += `<br>Elevation resolution ~${Math.min(90, (wavelength / apV) * (180 / Math.PI) / 10).toFixed(1)}°`;
-    layEl.innerHTML = html;
-  } else if (layEl) layEl.innerHTML = '';
+    putSpacing(layEl, html);
+  } else if (layEl && layEl.firstChild) layEl.innerHTML = '';
 }
 
 // UCA element ordering: antenna rings are wired CLOCKWISE (ANT0 on +x, ANT1
