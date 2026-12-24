@@ -222,7 +222,10 @@ void Grid::add_rect(const Record& r, int i0, int i1, int j0, int j1) {
                 float x = xb + xoff[k];
                 x -= BINS * std::floor(x / BINS);
                 int i = static_cast<int>(x);
-                if (i >= BINS) i -= BINS;
+                if (i >= BINS) {   // (a hair under north rounds up to BINS: x goes round with i, or the fraction below is 720)
+                    i -= BINS;
+                    x -= BINS;
+                }
                 float v;
                 if (o_.interpolate) {
                     const float f = x - i;

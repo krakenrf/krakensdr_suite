@@ -31,6 +31,13 @@ commit than the checkout: `CROSSBUILD_REV=<commit> tests/crossbuild/windows.sh
 WORK_DIR` (or `linux.sh arm64 WORK_DIR`). Not covered: real USB, drivers,
 speed on a Pi, Windows' own console and firewall.
 
+The decoder suites keep the signals they generated in
+`~/.cache/kraken_tests/signals` (~26 GB; `KT_SIGNAL_CACHE` = another folder,
+`KT_SIGNAL_CACHE_GB` = its limit, 40): the first `full` run makes them all and
+takes far longer. A signal is made again when its generator or its entry in
+`testsignals.json` changes. Decoders run in real time: on an overloaded
+machine a miss is tried again alone, and the result says so.
+
 ## Writing a suite
 
 `tests/suites/<name>/suite.json`:

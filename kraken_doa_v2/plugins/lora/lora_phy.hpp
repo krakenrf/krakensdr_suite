@@ -200,6 +200,7 @@ private:
 
     // demod a symbol starting at absolute index `a` with the down/up chirp;
     // returns the argmax bin (0..N-1, aliased) and fills pk/mean power.
+    double tone_energy(int64_t a, double tone, double t0) const;
     int demod_bin(int64_t a, bool use_up, float* pk, float* mean, float* frac, double derot_bins = 0);
     int detect_bin(int64_t a, float* pk, float* mean);   // the cheap detector's dechirp
     // 1 = decoded (out appended), 0 = failed/not a packet, 2 = need more samples

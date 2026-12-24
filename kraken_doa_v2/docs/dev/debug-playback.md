@@ -97,7 +97,15 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   dropped whole packets: a test kraken_doa next to the live stack on the
   Pi 5 lost 25-40 % of a wide scene's packets with DoA on, and the ism
   plugin's bursts (cut in pieces) failed their checks - 2 of 6 devices -
-  while ADS-B / DME's microsecond packets passed
+  while ADS-B / DME's microsecond packets passed. Its packets don't age either:
+  the decimation thread's 1.5 s limit cut 16 at a time out of the signal after
+  each stall (2026-12-24). A decoder process that reads slower than real time
+  still loses samples after 1 s, as from a receiver - unless the environment
+  has `KRAKEN_DOA_PLAYBACK_WAIT`: then the playback waits for the decoders too
+- `tests/run.py full -k decoders` plays every entry and judges it as the
+  page's Check does (`pbCheckRows`), with that wait on and gnss's governor off
+  (`GNSS_GOVERNOR=0`): at a load of 50 on 16 cores 22 of 93 entries failed
+  without them, on the decoders' starved input alone
 - `DataReceiver::send_control_command`: dropped (logged "[playback] not
   sent to heimdall") while active - the single choke point, heimdall's
   tuning / heimdall_settings.conf are never touched. `handle_websocket_message`
@@ -201,8 +209,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   4 probed · paused (CPU budget)" - the search's share is wall-clock time
   per stream time, and with the live stack + the test build on the Pi
   (load 5-9) it passed its 12 % limit and stopped probing (once the one
-  link learned at 446.069 instead of 446.100: 0 / 5) - open, for the lora
-  plugin. Settings file identical after every run, 0 notices
+  link learned at 446.069 instead of 446.100: 0 / 5; fixed 2026-12-24, the
+  carrier was known modulo half the bandwidth only). Settings file identical after every run, 0 notices
 - Test 2026-11-16 (ysf, x86_64 scratch test build, ports 4708x, no
   heimdall): `ysf-three-radios`, 45 s, Check 3 / 3 - talkers ZL1AAA 50.0,
   ZL2BBB 170.0, ZL3CCC 285.0 (each +0.0), 0 packets dropped, the plugin

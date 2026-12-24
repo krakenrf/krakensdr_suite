@@ -19,12 +19,15 @@
 //     offset. Build it first:
 //       g++ -std=c++20 -O2 -Iinclude tools/rdf_cmp.cpp src/rdf_engine.cpp -o rdf_cmp
 //     Run this after changing either engine: the two must stay alike.
+// --only 1,2,3,4,5: these parts alone (4 = the CSV drive's records against the C++, needs 1; 5 = the
+//     long drive's) - a machine with several cores runs 1,2,4 and 3 and 5 side by side
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import {execFileSync} from 'child_process';
+import {spawn} from 'child_process';
 
 const arg = k => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : null; };
+const only = arg('--only'), part = n => !only || only.split(',').includes(String(n));
 const page = arg('--page') || 'kraken_doa.html', cpp = arg('--cpp');
 let html = fs.readFileSync(page, 'utf8');
 const a = html.indexOf('  function lrWorkerMain() {'), b = html.indexOf('  // (end of lrWorkerMain)');
@@ -100,7 +103,7 @@ const layouts = {
 };
 function excelTs(t) { const s = t.toExponential(5).toUpperCase(); return s.replace(/0+E/, 'E').replace('.E', 'E'); }
 let job = 0, gpsRecs = null;
-for (const [lab, write] of [...Object.entries(layouts).map(([l, w]) => [l, () => w(gpsRows)]), ['COMPASS heading mode', () => layouts['newest (DOA_value.html line)'](cmpRows)]]) {
+if (part(1)) for (const [lab, write] of [...Object.entries(layouts).map(([l, w]) => [l, () => w(gpsRows)]), ['COMPASS heading mode', () => layouts['newest (DOA_value.html line)'](cmpRows)]]) {
   const m = load(lab, write());
   if (m.op !== 'loaded') { check(false, `${lab}: ${m.error}`); continue; }
   const h = await heat({job: ++job, sig: 0});
@@ -113,7 +116,7 @@ for (const [lab, write] of [...Object.entries(layouts).map(([l, w]) => [l, () =>
 }
 
 // ---- 2. damaged input
-for (const [lab, buf] of [['empty file', new ArrayBuffer(0)], ['binary', new Uint8Array(2000).buffer], ['text, no DoA rows', new TextEncoder().encode('a,b\n1,2,3\n').buffer],
+if (part(2)) for (const [lab, buf] of [['empty file', new ArrayBuffer(0)], ['binary', new Uint8Array(2000).buffer], ['text, no DoA rows', new TextEncoder().encode('a,b\n1,2,3\n').buffer],
                           ['SQLite header only', new TextEncoder().encode('SQLite format 3\0' + ' '.repeat(600)).buffer]]) {
   self.onmessage({data: {op: 'load', id: 1, name: lab, buf}});
   const m = replies.pop();
@@ -136,7 +139,7 @@ const longRecs = [];
     longRecs.push({t: i * 3000, lat, lon, conf: 1, frames: 5, p: T.rdfBearingLobe(b, 3)});
   }
 }
-{
+if (part(3)) {
   const S = new T.RdfSolver(10, 256), t0 = Date.now();
   let jump = 0, prev = null, frames = new Set(), reanchorJump = 0;
   for (const r of longRecs) {
@@ -157,7 +160,7 @@ const longRecs = [];
 }
 
 // ---- 4. the port vs the C++ engine: the CSV drive's records (part 1) and the long drive's
-function cmpCpp(recs, lab) {
+async function cmpCpp(recs, lab) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rdfcmp-'));
   const buf = Buffer.alloc(4 + recs.length * (8 * 3 + 8 + 720 * 4));
   let o = buf.writeUInt32LE(recs.length, 0);
@@ -167,26 +170,35 @@ function cmpCpp(recs, lab) {
     for (let k = 0; k < 720; k++) o = buf.writeFloatLE(r.p[k], o);
   }
   fs.writeFileSync(path.join(tmp, 'recs.bin'), buf);
-  const off = execFileSync(path.resolve(cpp), [path.join(tmp, 'recs.bin'), tmp]).toString().trim().split(' ').map(Number);
-  const est = fs.readFileSync(path.join(tmp, 'est.txt'), 'utf8').trim().split('\n').map(l => l.split(' ').map(Number));
+  // the C++ works through them while this thread runs the JavaScript
+  const child = spawn(path.resolve(cpp), [path.join(tmp, 'recs.bin'), tmp], {stdio: ['ignore', 'pipe', 'inherit']});
+  let said = '';
+  child.stdout.on('data', d => { said += d; });
+  const ended = new Promise((res, rej) => { child.on('error', rej); child.on('close', code => code ? rej(new Error(cpp + ': exit code ' + code)) : res()); });
+  ended.catch(() => {});   // (awaited below)
   // (the records as the C++ reads them: float32 lobes)
   const S = new T.RdfSolver(10, 256);
+  const mine = recs.map(r => {
+    S.add(Object.assign({}, r, {p: Float32Array.from(r.p)}));
+    return {e: Object.assign({}, S.est), cc: S.coarse.centre(), fine: !!S.fine, cell: S.estGrid && S.estGrid.cell};
+  });
+  await ended;
+  const off = said.trim().split(' ').map(Number);
+  const est = fs.readFileSync(path.join(tmp, 'est.txt'), 'utf8').trim().split('\n').map(l => l.split(' ').map(Number));
   // (an estimate AT THE GRID'S EDGE - the transmitter outside it - is the top of a flat ridge along the
   // border: float32 vs double picks another cell of it; those are counted, the confident ones compared)
   // (a confident estimate whose top cell ties with a neighbour to float precision may sit one cell over:
   // allowed for < 1 % of them, never more than that cell)
   let worst = 0, worstR = 0, worstC = 0, flags = 0, edgeOff = 0, confN = 0, cellOff = 0, overCell = 0;
-  recs.forEach((r0, i) => {
-    S.add(Object.assign({}, r0, {p: Float32Array.from(r0.p)}));
-    const e = S.est, c = est[i], cc = S.coarse.centre();
+  mine.forEach(({e, cc, fine, cell}, i) => {
+    const c = est[i];
     worstC = Math.max(worstC, T.rdfDistM(cc[0], cc[1], c[11], c[12]));
     if (!!e.valid !== !!c[0]) { flags++; return; }
     if (!e.valid) return;
-    if (!!e.edge !== !!c[9] || !!S.fine !== !!c[10]) flags++;
+    if (!!e.edge !== !!c[9] || fine !== !!c[10]) flags++;
     const d = T.rdfDistM(e.lat, e.lon, c[1], c[2]);
     if (e.edge || e.mass <= 0.5) { if (d > 1) edgeOff++; return; }
     confN++;
-    const cell = S.estGrid.cell;
     if (d > 0.05 * cell) { cellOff++; if (d > 1.01 * Math.SQRT2 * cell) overCell++; }
     else worst = Math.max(worst, d);
     worstR = Math.max(worstR, Math.abs(e.r95 - c[4]) / c[4]);
@@ -208,8 +220,8 @@ function cmpCpp(recs, lab) {
   fs.rmSync(tmp, {recursive: true, force: true});
 }
 if (cpp) {
-  if (gpsRecs) cmpCpp(gpsRecs, 'CSV drive');
-  cmpCpp(longRecs, '120 km drive');
+  if (gpsRecs && part(4)) await cmpCpp(gpsRecs, 'CSV drive');
+  if (part(5)) await cmpCpp(longRecs, '120 km drive');
 } else console.log('(the C++ comparison: build tools/rdf_cmp.cpp and pass --cpp ./rdf_cmp)');
 console.log(fail ? `${fail} of ${n} FAILED` : `all ${n} passed`);
 process.exit(fail ? 1 : 0);

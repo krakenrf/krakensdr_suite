@@ -45891,7 +45891,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
               let x = xb + xoff[k];
               x -= RB * Math.floor(x / RB);
               let i = x | 0;
-              if (i >= RB) i -= RB;
+              if (i >= RB) { i -= RB; x -= RB; }   // (x goes round with i, or the fraction is 720)
               L[k * cells + c] += ell[i] + (x - i) * (ell[i + 1] - ell[i]);
             }
           }
