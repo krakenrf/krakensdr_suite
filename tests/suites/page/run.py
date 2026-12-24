@@ -247,13 +247,29 @@ def journeys(port):
 
     def vfo(cond, what):
         """until the receiver's list says so (asked for: single changes are told in other messages)"""
-        for left in range(40):
+        end = time.time() + 20
+        while time.time() < end:
             ws.send('GET_DECIMATOR_INFO')
             try:
                 return ws.wait(lambda: vfos() and cond(vfos()), 0.5, what)
             except AssertionError:
-                if not left < 39:
-                    raise
+                r.check()
+        raise AssertionError('waited 20 s for %s; the VFOs: %s' % (what, vfos()))
+
+    def on_air(mhz):
+        """the fake heimdall takes seconds to make its signals for a new frequency, and streams the old one till then"""
+        end = time.time() + 90
+        while True:
+            with open(os.path.join(r.run, 'run', 'fh.log')) as f:
+                built = re.findall(r'^scene built.*centre ([0-9.]+) MHz', f.read(), re.M)
+            if built and float(built[-1]) == mhz:
+                break
+            r.check()
+            if time.time() > end:
+                raise AssertionError('waited 90 s for the fake heimdall at %g MHz: %s' % (mhz, built))
+            time.sleep(0.1)
+        c.frames()
+        c.wait("currentCenterFreq === %g" % mhz, 'the page at %g MHz' % mhz)
 
     # tune: the upper half of the 1 MHz digit (the page shows 100 MHz until the first spectrum comes)
     c.wait("currentCenterFreq === 446", 'the receiver\'s frequency on the page')
@@ -263,8 +279,10 @@ def journeys(port):
     with open(os.path.join(r.run, 'run', 'fh_cmds.jsonl')) as f:
         got = [x for x in f if 'set_frequency' in x and '447000000' in x]
     check('a click on a digit tunes the receiver', got)
+    on_air(447)
     p.mouse(x, y + hgt * 0.75)
     ws.wait(lambda: ws.settings.get('FREQ', '').startswith('446'), 20, 'the receiver back at 446 MHz')
+    on_air(446)
 
     # a second VFO, and away with it
     p.click('.sb-section[data-sb="vfos"] .btn.primary')

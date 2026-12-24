@@ -33,6 +33,11 @@ KIT = os.path.join(KD, 'tools', 'pagetest')
 sys.path.insert(0, KIT)
 import stack  # noqa: E402
 
+# the kit's port register: one of this process (the runner gave us the ports; a run by hand takes them
+# again while the last one's connections time out)
+stack.REG = os.path.join(os.environ.get('KT_OUT') or os.path.join(rig.ROOT, 'tests', 'out', 'by-hand'), 'ports-%d' % os.getpid())
+stack.port_free = lambda port: True
+
 
 def alive(pid):
     try:
@@ -50,8 +55,6 @@ class Receiver:
         assert name.startswith('kt_')
         os.makedirs(run, exist_ok=True)
         self.run, self.name = run, name
-        stack.REG = os.path.join(run, 'ports')      # (its port register: the runner gave us these, a run by hand
-        stack.port_free = lambda port: True         #  reuses them while the last one's connections time out)
         # (nothing may ask the internet for the road data's list)
         e = {'KRAKEN_ROADS_CATALOG': 'http://127.0.0.1:%d/none.json' % (port + 7)}
         if heimdall:

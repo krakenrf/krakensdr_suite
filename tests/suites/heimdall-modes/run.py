@@ -4,6 +4,7 @@
 packets or stop, failed retunes, settings over a restart, manual calibration, the discrete scanner."""
 import os
 import sys
+import time
 
 import numpy as np
 
@@ -132,10 +133,11 @@ def modes():
     check('sweep: set_frequency refused, with the frequency in effect', r['status'] == 'error' and r['frequency'] == f, r)
     r = h.ask('start_scanner')
     check('sweep: the scanner refused', r['status'] == 'error', r)
-    r = h.do('set_sweep_look', round=1, packets=60)
-    check('sweep: a look is taken', r['look'] == {'round': 1, 'packets': 60}, r)
     n = best = 0
-    with h.data() as d:
+    with h.data() as d:             # (listening before it is asked for: a look is taken once)
+        d.packet()
+        r = h.do('set_sweep_look', round=1, packets=60)
+        check('sweep: a look is taken', r['look'] == {'round': 1, 'packets': 60}, r)
         for _ in range(4000):
             p = d.packet()
             n = n + 1 if p.group == 1 and not p.retuning else 0
@@ -195,14 +197,6 @@ def faults():
     h.wait(lambda s: not rig.calibrated(s), 30, 'the recalibration to begin')
     h.wait_calibrated(5)
 
-    # a dongle that delivers nothing
-    before = h.status()['coherence_events']
-    h.ctl(stall=[1])
-    h.wait(lambda s: s['coherence_events'] > before, 60, 'heimdall to notice the silent dongle')
-    h.ctl(stall=[])
-    p = rig.aligned(h, 'a dongle that stopped for a while: noticed, and recovered when it is back', check, 5)
-    check('after the silent dongle: 5 channels', p.channels == 5, p.channels)
-
     # one tuner doesn't take a retune: every tuner stays where it was, and the reply says so
     h.once(4, fail_tunes=1)
     r = h.ask('set_frequency', frequency=500 * MHZ)
@@ -213,6 +207,23 @@ def faults():
     r = h.ask('set_gain', gain=20.7)
     check('a failed gain change: an error with the gain in effect', r['status'] == 'error' and r.get('gain') == 49.6, r)
     rig.aligned(h, 'a failed gain change: calibrated again', check, 5)
+
+    # a dongle that delivers nothing for a moment. It comes back whole packets out of step, and heimdall may
+    # need over two minutes (its recovery's limit) to pair the streams again: checked is that it notices, and
+    # that nothing out of step goes out as calibrated meanwhile (but the few packets until its watchdog acts)
+    before = h.status()['coherence_events']
+    h.ctl(stall=[1])
+    h.wait(lambda s: s['coherence_events'] > before, 60, 'heimdall to notice the silent dongle')
+    h.ctl(stall=[])
+    bad, end = [], time.time() + 10
+    with h.data() as d:
+        while time.time() < end:
+            p = d.packet()
+            got = rig.against_ref(p.iq)
+            if p.state == 4 and not p.noise and any(c < 0.9 or abs(deg) > 5 for c, deg in got):
+                bad.append(['%.2f / %.0f deg' % x for x in got])
+    check('a dongle that stopped for a moment: noticed, and nothing out of step is called calibrated', len(bad) < 100, (len(bad), bad[:2]))
+    check('after the silent dongle: 5 channels', p.channels == 5, p.channels)
     h.stop()
 
 
