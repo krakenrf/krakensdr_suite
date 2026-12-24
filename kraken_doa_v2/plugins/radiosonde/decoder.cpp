@@ -63,6 +63,7 @@ constexpr double MAP_TTL_S = 10800;          // landed sondes go on transmitting
 // least recently heard goes
 constexpr double FORGET_S = 86400;
 constexpr size_t MAX_SONDES = 500;
+constexpr double MAX_MPS = 500;              // a faster one is a damaged frame
 const double LEVELS_HPA[] = {1000, 925, 850, 700, 500, 400, 300, 250, 200, 150, 100, 70, 50, 30, 20, 10, 7, 5, 3, 2, 1};
 constexpr int NLEVELS = sizeof LEVELS_HPA / sizeof LEVELS_HPA[0];
 const char* FIXED_KEYS[] = {"Sonde",       "Frame",       "Time",        "Position",       "Altitude",
@@ -186,6 +187,10 @@ private:
 
     void record(Record& r, double tin) {
         if (r.serial.empty()) return;
+        // the frame checks are 16 bits: a damaged frame passes now and then, and
+        // some families' fields reach past the pole
+        if (!(std::fabs(r.lat) <= 90 && std::fabs(r.lon) <= 180 && r.alt > -1000 && r.alt < 80000))
+            r.lat = r.lon = r.alt = r.vh = r.hdg = r.vv = NAN;
         if (dump_)
             fprintf(stderr,
                     "FRAME %s %s %lld t=%.2f tod=%.0f utc=%.0f lat=%.5f lon=%.5f alt=%.1f vh=%.2f hdg=%.1f vv=%.2f T=%.1f RH=%.1f "
@@ -202,6 +207,7 @@ private:
         const bool fresh = sondes_.find(key) == sondes_.end();
         Sonde& s = sondes_[key];
         derive_velocity(s, r, tin);
+        if (!(r.vh >= 0 && r.vh < MAX_MPS && r.hdg >= 0 && r.hdg <= 360)) r.vh = r.hdg = NAN;
         if (fresh) {
             s.key = key;
             s.first = tin;

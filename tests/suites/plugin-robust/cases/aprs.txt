@@ -1,0 +1,2 @@
+# NAME HEX: inputs that once broke this plugin's parsers (fuzz/<id>.cpp says what the bytes are)
+symbol-7f 27572727278a272727272727272727275827272727272727ff7f27272c
