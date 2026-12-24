@@ -194,7 +194,8 @@ Performance
 
 ## Checking a change
 
-No automated suite. On hardware: every channel CONVERGED within ~25-30 s,
+`tests/run.py -k heimdall` runs the real heimdall on simulated dongles
+(`tests/rig/README.md` says what they don't model). On hardware: every channel CONVERGED within ~25-30 s,
 Check Calibration (`check_calibration`) reports |lag| 0 and |phase| < 1 deg,
 and `coherence_events` stays 0 (`lag_no_peak` empty) across retunes, gain
 and element-count changes. Measurements: scripts that drive 8092 and read

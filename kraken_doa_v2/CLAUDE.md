@@ -179,7 +179,8 @@ Sandboxes and secrets
 
 ## Testing a change
 
-No automated suite in the repo; the harness is `tools/pagetest/` (read its
+`tests/run.py` (`tests/README.md`): the page, bearings, HTTP routes, every
+decoder signal. For a test of your own the harness is `tools/pagetest/` (read its
 README), the tests themselves go in the job's scratch directory (not
 committed):
 - A TEST receiver: any build, started by `tools/pagetest/stack.py` on a

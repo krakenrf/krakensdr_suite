@@ -23,6 +23,7 @@ disagree with the code, the code wins.
 | Long-form suite overview | `docs/dev/suite-reference.md` |
 | Version indicator; station identity (both apps) | `docs/dev/version.md`, `docs/dev/station-identity.md` |
 | 8091 data / 8092 control wire protocols | `gr-krakensdr_v2/docs/heimdall_v2_data_protocol.md`, `..._control_protocol.md` |
+| Regression tests: running them, writing a suite, the other systems' builds | `tests/README.md` |
 | User docs | `README.md`, `DOCKER.md`, `WINDOWS.md` |
 
 ## Layout
@@ -37,6 +38,7 @@ gr-krakensdr_v2/  GNU Radio source for heimdall's stream
 librtlsdr/        krakenrf/librtlsdr checkout (gitignored; built by make / install.sh)
 windows/          MSYS2 setup, build.sh, package.sh, krakensdr.cpp (the launcher)
 pi-image/         SD card image for the Pi 4 / 5 (pi-gen stage)
+tests/            regression tests (tests/run.py); tests/rig = heimdall on simulated dongles
 docker/ scripts/ .githooks/ .github/   install.sh run.sh Dockerfile docker-compose.yml
 ```
 
@@ -246,6 +248,13 @@ once). Every consumer masks the low byte.
   `*.exe` / `*.dll`.
 - Voice codecs (ETSI TETRA, AMBE / mbelib, libfdk-aac) are never committed
   or packaged. Codec 2 (LGPL) is dlopened from the distro package.
+
+### Testing
+- `tests/run.py` (quick, ~2 min) after a change; `tests/run.py full` (every
+  decoder signal, both apps end to end, the page) before a merge;
+  `tests/run.py final`, last, also makes the Windows, macOS, Raspberry Pi and
+  Arch builds on this PC (`tests/crossbuild/setup.sh` once). A fixed bug gets
+  a check that failed before the fix. No suite covers real dongles.
 
 ### Testing run.sh
 - A copy of run.sh still stops the live stack (tmux session `krakensdr`,
