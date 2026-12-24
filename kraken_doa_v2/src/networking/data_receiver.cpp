@@ -842,7 +842,7 @@ void DataReceiver::decimation_processor_thread() {
         // what heimdall told missing before this packet, and the packets dropped before it here:
         // lost, whether or not this packet is used (a stale one below is lost on top)
         lost_raw += dropped_before + raw_packet.upstream_lost;
-        if (raw_packet.is_stale(milliseconds(1500))) {
+        if (!playback::active() && raw_packet.is_stale(milliseconds(1500))) {   // (a file's packets don't age)
             global_stats.increment_errors(thread_idx);
             lost_raw += raw_packet.samples_per_channel;
             continue;

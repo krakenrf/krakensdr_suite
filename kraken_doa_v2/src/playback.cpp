@@ -43,6 +43,7 @@
 #include "decimator_manager.hpp"
 #include "scanner_manager.hpp"
 #include "digital/dig_plugin.hpp"
+#include "digital/digital_decoder.hpp"
 #include "decoder_secrets.hpp"
 #include "../plugins/sdk/kraken_plugin.hpp"   // kp::wire::secret_label_ok / secret_value_ok
 #include "geo_address.hpp"   // geo::json_parse
@@ -1267,6 +1268,7 @@ std::string start(const std::string& id) {
         g_active_title = src->title;
         g_started_ms = now_ms();
     }
+    dig::wait_for_plugins = getenv("KRAKEN_DOA_PLAYBACK_WAIT") != nullptr;   // (a test on a busy machine)
     g_active.store(true);
     std::cout << "Playback: " << id << " (" << src->M << " antennas, " << src->tuner_hz / 1e6 << " MHz, "
               << src->N / src->rate << " s loop" << (src->narrow ? ", interpolated x" + std::to_string(src->L) : "")
@@ -1284,6 +1286,7 @@ std::string start(const std::string& id) {
 
 void stop() {
     if (!g_active.exchange(false)) return;
+    dig::wait_for_plugins = false;
     station_info.clearPlaybackOverride();
     {
         std::lock_guard<std::mutex> lk(g_mu);

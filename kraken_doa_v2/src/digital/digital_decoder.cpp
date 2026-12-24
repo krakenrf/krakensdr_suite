@@ -356,7 +356,7 @@ public:
             r.array_rate = rate;
             send_settings(r);
             const size_t per = (MAX_PAYLOAD - 32) / (4 * static_cast<size_t>(m));
-            const size_t backlog = sync_io_ ? SIZE_MAX : static_cast<size_t>(rate) * 4 * static_cast<size_t>(m);   // ~1 s
+            const size_t backlog = whole_input() ? SIZE_MAX : static_cast<size_t>(rate) * 4 * static_cast<size_t>(m);   // ~1 s
             for (size_t a = 0; a < n; a += per) {
                 const size_t k = std::min(per, n - a);
                 float mx = 1e-9f;
@@ -393,7 +393,7 @@ public:
                 r.array_next = at + k;
             }
             auto handler = [this, i](uint32_t type, const char* pp, size_t len) { on_message(i, type, pp, len); };
-            if (sync_io_) r.proc->flush_blocking(handler, 60000);
+            if (whole_input()) r.proc->flush_blocking(handler, 60000);
             else r.proc->poll(handler);
         }
         housekeeping();
@@ -653,6 +653,7 @@ private:
     Report& report_;
     DigitalDecoder* owner_;
     const bool sync_io_;
+    bool whole_input() const { return sync_io_ || wait_for_plugins.load(std::memory_order_relaxed); }
     const bool streams_on_;            // the caller makes internal streams (DigitalDecoder::internal_streams)
     Mode mode_ = Mode::OFF;
     std::string plugin_;
@@ -1300,7 +1301,7 @@ private:
         if (mc && ny) {
             // every antenna: SAMPLES_MC = uint32 m + n x m complex int16 (the
             // stream's rate: step 1 on the VFO's own)
-            const size_t backlog = sync_io_ ? SIZE_MAX : static_cast<size_t>(r.prate()) * 4 * static_cast<size_t>(mc_m);
+            const size_t backlog = whole_input() ? SIZE_MAX : static_cast<size_t>(r.prate()) * 4 * static_cast<size_t>(mc_m);
             const size_t n = std::min<size_t>(mc_n, ny);
             for (size_t p = 0; p < n; p += PLUGIN_CHUNK) {
                 const size_t k = std::min<size_t>(PLUGIN_CHUNK, n - p);
@@ -1317,7 +1318,7 @@ private:
             }
             ny = 0;   // (sent)
         }
-        const size_t backlog = sync_io_ ? SIZE_MAX : static_cast<size_t>(r.prate()) * 8;   // 1 s
+        const size_t backlog = whole_input() ? SIZE_MAX : static_cast<size_t>(r.prate()) * 8;   // 1 s
         for (size_t p = 0; p < ny; p += PLUGIN_CHUNK) {
             size_t k = std::min<size_t>(PLUGIN_CHUNK, ny - p);
             if (!send_gap(r, backlog) || !r.proc->send(W_SAMPLES, y + p, k * sizeof(std::complex<float>), backlog)) {
@@ -1332,7 +1333,7 @@ private:
         while (r.pos_map.size() > 1 && r.pos_map.front().p0 + r.pos_map.front().n + keep < r.written)
             r.pos_map.pop_front();
         auto handler = [this, idx](uint32_t type, const char* p, size_t len) { on_message(idx, type, p, len); };
-        if (sync_io_) r.proc->flush_blocking(handler, 60000);
+        if (whole_input()) r.proc->flush_blocking(handler, 60000);
         else r.proc->poll(handler);
         check_exit(idx);
     }
@@ -2570,6 +2571,13 @@ void DigitalDecoder::push(const std::complex<float>* x, size_t n, float rate_hz,
 // MHz internal stream is 19 MB a second). A decoder that fell behind (CPU
 // starved) loses the oldest blocks
 void DigitalDecoder::enqueue(Block&& b) {
+    while (wait_for_plugins.load(std::memory_order_relaxed)) {
+        {
+            std::lock_guard<std::mutex> lk(q_mu_);
+            if (queued_s_ < 0.5 || stop_ || b.sel != selection()) break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
     {
         std::lock_guard<std::mutex> lk(q_mu_);
         if (b.sel != selection()) return;   // the decoder was switched meanwhile
