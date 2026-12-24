@@ -7,6 +7,7 @@ import shutil
 import socket
 import sqlite3
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -141,6 +142,29 @@ def plugins(port, check):
         check('plugins: the receiver still runs', r.alive(), r.log()[-1500:])
     finally:
         check('plugins: the receiver stops', r.stop(), 'not within its time')
+
+
+def children(r):
+    """the command lines of the receiver's processes"""
+    out = subprocess.run(['ps', '--ppid', str(r.state['pids']['receiver']), '-o', 'args='], stdout=subprocess.PIPE).stdout
+    return out.decode(errors='replace')
+
+
+def narrow(port, check):
+    """The narrowest VFO into the decoder with the highest rate: 1 kHz made 2.4 MHz (it wrote past its buffer)."""
+    r = rx.Rx('narrow', port, heimdall=True, env={'MALLOC_CHECK_': '3', 'MALLOC_PERTURB_': '165'}).start(120)
+    try:
+        p = Page(r)
+        p.w.send('SET_DECIMATOR_BW_HZ:0:1000')
+        p.w.send('DIGITAL_MODE:0:PLUGIN:adsb')
+        on = p.until(lambda: 'adsb/build/decoder' in children(r), 30)
+        t0 = time.time()
+        p.until(lambda: time.time() - t0 > 12, 15)
+        check('narrow: ADS-B on a 1 kHz VFO, the receiver goes on', on and not p.gone and r.alive(),
+              'decoder started: %s, page gone: %s, log: %s' % (on, p.gone, r.log()[-400:]))
+        p.close()
+    finally:
+        r.stop()
 
 
 def serve(port, talk):
@@ -567,4 +591,4 @@ def cases_of_recordings():
             'an archive cut short': c.archive()[:-3000]}
 
 
-GROUPS = {'maps': maps, 'disk': disk, 'plugins': plugins, 'stream': stream, 'gps': gps, 'heimdall': heimdall}
+GROUPS = {'maps': maps, 'disk': disk, 'plugins': plugins, 'stream': stream, 'gps': gps, 'heimdall': heimdall, 'narrow': narrow}
