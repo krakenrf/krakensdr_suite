@@ -356,6 +356,20 @@ def journeys(port):
     nothing_refused('journeys', r)
 
 
+def early(port):
+    """before heimdall has sent anything the page doesn't know the frequency: a click on its digits tunes nothing"""
+    r = start('early', port, heimdall=False)
+    c = Chrome(r.run, 'early')
+    c.p.goto(r.url)
+    c.wait(READY, 'the page to start')
+    c.p.ev("window.sent = []; { const s = ws.send.bind(ws); ws.send = m => { sent.push(String(m)); s(m); }; } 1")
+    x, y = c.p.xy('.freq-digit[data-pos="3"]')
+    c.p.mouse(x, y - 8)
+    sent = [m for m in json.loads(c.p.ev('JSON.stringify(sent)')) if 'FREQ' in m]
+    check('no tuning by the digits before the first spectrum', not sent, sent)
+    c.stop()
+
+
 def decoder(port):
     """Debug Playback, by clicks: a decoder's test signal made, played, decoded, and each talker at its bearing"""
     r = start('decoder', port)
@@ -383,7 +397,7 @@ def decoder(port):
 
 
 OUT, PORT, check = rig.suite()
-GROUPS = {'loads': (loads, 0), 'phone': (phone, 10), 'modes': (modes, 20), 'journeys': (journeys, 40), 'decoder': (decoder, 50)}
+GROUPS = {'loads': (loads, 0), 'phone': (phone, 10), 'modes': (modes, 20), 'journeys': (journeys, 40), 'decoder': (decoder, 50), 'early': (early, 60)}
 want = sys.argv[1:] or ['commands'] + list(GROUPS)
 if 'commands' in want:
     check.group('commands', commands)

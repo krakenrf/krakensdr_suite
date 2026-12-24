@@ -11341,7 +11341,9 @@ function getFreqFromDigits() {
 
 // Update digit display from frequency value (preserves hover spans)
 // Set force=true for user-initiated changes that should always update
+let freqKnown = false;   // false: the digits are still the page's own 100.000, not the receiver's
 function updateFreqDisplay(freq, force = false) {
+  freqKnown = true;
   // Skip update if user is actively changing (prevents flicker from server echo)
   if (freqUserChanging && !force) return;
 
@@ -11377,6 +11379,7 @@ function updateFreqDisplay(freq, force = false) {
 
 // Change frequency by adjusting a specific digit position
 function changeFreqDigit(pos, delta) {
+  if (!freqKnown) return;   // (a step from there would tune the receiver to ~100 MHz)
   const change = delta * Math.pow(10, pos) / 1000;  // Convert kHz position to MHz change
   let newFreq = getFreqFromDigits() + change;
 
