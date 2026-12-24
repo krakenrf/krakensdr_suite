@@ -156,7 +156,7 @@ void pax_parse(const std::string& rec, std::string* path, uint64_t* size, bool* 
         const size_t sp = rec.find(' ', p);
         if (sp == std::string::npos) break;
         const size_t len = static_cast<size_t>(strtoull(rec.c_str() + p, nullptr, 10));
-        if (len == 0 || p + len > rec.size()) break;
+        if (len == 0 || len > rec.size() - p) break;
         const std::string kv = rec.substr(sp + 1, p + len - sp - 2);   // without the \n
         const size_t eq = kv.find('=');
         if (eq != std::string::npos) {
@@ -308,11 +308,15 @@ bool tar_index(const std::string& path, std::vector<TarMember>* out, std::string
         long_name.clear();
         pax_path.clear();
         pax_have_size = false;
+        // (a member never reaches past the file: a pax size near 2^64 would
+        // wrap the offset and read the same header for ever)
+        const bool past = size > fsize - off - 512;
         if (type == '0' || type == '\0' || type == '7') {
             while (name.rfind("./", 0) == 0) name.erase(0, 2);
-            if (off + 512 + size > fsize) { ok = false; *err = "the archive is cut short (" + name + ")"; break; }
+            if (past) { ok = false; *err = "the archive is cut short (" + name + ")"; break; }
             out->push_back({name, off + 512, size, static_cast<int64_t>(mtime)});
         }
+        if (past) break;
         off += 512 + size + tar_pad(size);
     }
     ::close(fd);
