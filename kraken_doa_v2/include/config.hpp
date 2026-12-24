@@ -282,6 +282,11 @@ constexpr int BRG_AUD_KBPS = 16;
 constexpr int BRG_AUD_KBPS_MIN = 6;
 constexpr int BRG_AUD_KBPS_MAX = 64;
 
+// Timeline spectrum (timeline_spectrum.hpp): the points of a recorded line over
+// the whole band, max-pooled as a spectrum view of that many (docs/dev/
+// timeline-spectrum.md: the contract with the page)
+constexpr int TSPEC_POINTS = 2048;
+
 // File Configuration
 constexpr const char* HTML_FILE = "kraken_doa.html";
 constexpr const char* SSL_CERT_FILE = "server.crt";

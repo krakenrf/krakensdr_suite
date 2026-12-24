@@ -17,6 +17,7 @@
 #include "rdf_mapper.hpp"
 #include "bearing_history.hpp"
 #include "bearing_audio.hpp"
+#include "timeline_spectrum.hpp"
 #include "bearing_recs.hpp"
 #include "array_cal.hpp"
 #include "voice2text.hpp"
@@ -1515,6 +1516,43 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
             });
             if (!ok) res->writeStatus("503 Service Unavailable")->end("busy: too many audio requests waiting");
         })
+        .get("/bearing_spectrum", [](auto* res, auto* req) {
+            if (!request_allowed(req)) { refuse_request(res, req); return; }
+            // The spectrum recorded for the Timeline (timeline_spectrum.hpp):
+            // ?t0=<epoch ms>&t1=<epoch ms>[&src=auto|disk|ram] -> a KSP1 of the
+            // chunks in that span (about 4 MB at most: next_ms). /bearing_audio's
+            // protections
+            if (auth_required() && !token_matches(req->getHeader("x-kraken-token"))) {
+                res->writeStatus("401 Unauthorized")->end("Access token required");
+                return;
+            }
+            if (req->getHeader("x-kraken-export") != "1") {
+                res->writeStatus("403 Forbidden")->end("X-Kraken-Export: 1 required");
+                return;
+            }
+            tspec::Fetch f;
+            std::string err;
+            if (!tspec::parse_fetch(std::string(req->getQuery("t0")), std::string(req->getQuery("t1")), std::string(req->getQuery("src")), &f, &err)) {
+                res->writeStatus("400 Bad Request")->end(err);
+                return;
+            }
+            auto aborted = std::make_shared<bool>(false);
+            res->onAborted([aborted]() { *aborted = true; });
+            const bool ok = tspec::fetch(f, [res, aborted](int code, std::string body) {
+                if (!loop) return;
+                loop->defer([res, aborted, code, body = std::move(body)]() {
+                    if (*aborted) return;
+                    if (code != 200) {
+                        baud_error(res, code, body);
+                        return;
+                    }
+                    res->writeHeader("Content-Type", "application/octet-stream");
+                    res->writeHeader("Cache-Control", "no-store");
+                    res->end(body);
+                });
+            });
+            if (!ok) res->writeStatus("503 Service Unavailable")->end("busy: too many spectrum requests waiting");
+        })
         .get("/bearing_archive/*", [](auto* res, auto* req) {
             if (!request_allowed(req)) { refuse_request(res, req); return; }
             // An archive of the DoA recording (bearing_archive/<name>.bha: the store's
@@ -1970,6 +2008,7 @@ void WebSocketServer::web_server_main() {
                     // Sweep mode: the sweep frames only - no regular spectrum
                     // (nothing is FFT'd but the sweep's hops)
                     if (sweep_mode_enabled.load(std::memory_order_relaxed)) {
+                        tspec::tap(nullptr);
                         if (global_ssl_app && !g_sweep_sockets.empty()) send_sweep_views();
                         return;
                     }
@@ -1983,6 +2022,7 @@ void WebSocketServer::web_server_main() {
                         const bool legacy = global_ssl_app->numSubscribers(TOPIC_FFT) > 0;
                         auto message = MessageBuilders::build_fft_message(&snap, legacy);
                         MessageBuilders::note_spectrum();
+                        tspec::tap(&snap);   // the Timeline's spectrum (timeline_spectrum.hpp)
                         if (legacy && !message.empty())
                             global_ssl_app->publish(TOPIC_FFT, message, uWS::BINARY, true);
 

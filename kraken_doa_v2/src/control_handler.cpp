@@ -32,6 +32,7 @@
 #include "bearing_history.hpp"
 #include "bearing_recs.hpp"
 #include "bearing_audio.hpp"
+#include "timeline_spectrum.hpp"
 #include "networking/data_receiver.hpp"
 #include "networking/web_mapper.hpp"
 #include "networking/websocket_server.hpp"
@@ -351,6 +352,7 @@ static bool is_query_command(string_view msg) {
            msg.starts_with("BRG_REC_") ||
            // bearing audio: the deletion answers with the status (not persisted, not echoed)
            msg == "BRG_AUD_DELETE" || msg.starts_with("BRG_AUD_Q:") || msg.starts_with("BRG_AUD_ENV:") ||
+           msg == "BRG_SPEC_DELETE" ||         // the Timeline's spectrum: the same
            // the archives' list / deletion / export: {"brg_arch":..} and the status' arch.last
            msg == "BRG_ARCH_LIST" || msg.starts_with("BRG_ARCH_DELETE:") || msg.starts_with("BRG_ARCH_EXPORT:") ||
            msg.starts_with("SF_") ||           // 📻 saved frequencies + map markers: {"savedfreq":...} broadcasts
@@ -380,14 +382,14 @@ static int bh_status_effect(string_view m) {
     // (the recordings' list and a delete's preview: a page's own questions, they change nothing)
     if (m == "BRG_REC_LIST" || m.starts_with("BRG_REC_DELQ:")) return 0;
     // the deletions, the cancels and the archives' jobs: done on their threads
-    if (m.starts_with("BRG_HIST_DELETE:") || m == "BRG_AUD_DELETE" || m == "BRG_HIST_EXPORT_CANCEL" || m == "BRG_REC_SAVE_CANCEL" ||
+    if (m.starts_with("BRG_HIST_DELETE:") || m == "BRG_AUD_DELETE" || m == "BRG_SPEC_DELETE" || m == "BRG_HIST_EXPORT_CANCEL" || m == "BRG_REC_SAVE_CANCEL" ||
         m.starts_with("BRG_ARCH_DELETE:") || m.starts_with("BRG_ARCH_EXPORT:"))
         return 1;
     // the switches, the limits, the audio's quality, the recordings' marks (new, name, delete, keep, save), an export's
     // start; the gate and its interval; a DoA session (its log member); the station's place and heading (gate.why, hdg)
     if (m.starts_with("BRG_HIST:") || m.starts_with("BRG_HIST_IDS:") || m.starts_with("BRG_HIST_MB:") || m.starts_with("BRG_HIST_EXPORT:") ||
         m.starts_with("BRG_ARCH_MB:") || m.starts_with("BRG_ARCH_DAYS:") || m.starts_with("BRG_KEEP_H:") || m.starts_with("BRG_AUD:") || m.starts_with("BRG_AUD_MB:") ||
-        m.starts_with("BRG_AUD_KBPS:") || m.starts_with("BRG_REC_") || m.starts_with("LOG_INTERVAL:") || m.starts_with("LOG_GATE:") ||
+        m.starts_with("BRG_AUD_KBPS:") || m.starts_with("BRG_SPEC") || m.starts_with("BRG_REC_") || m.starts_with("LOG_INTERVAL:") || m.starts_with("LOG_GATE:") ||
         m.starts_with("LOG_GATE_M:") || m.starts_with("LOG_GATE_SQL:") || m.starts_with("LOG_START") || m.starts_with("LOG_STOP") || m.starts_with("LOCATION_SOURCE:") ||
         m.starts_with("STATIC_LOCATION:") || m.starts_with("GPS_HEADING:"))
         return 2;
@@ -2788,6 +2790,44 @@ void ControlHandler::handle_message_impl(string_view message) {
         if (!baud::delete_all()) throw CommandRejected("not while a playback runs");
         brec::data_changed();
     }
+    // The Timeline's spectrum (timeline_spectrum.hpp): the store's switch, size
+    // limit and rate, the last 30 minutes in memory (all persisted), deleting
+    // it all (answered by the {"brg_hist":..} status' spectrum member)
+    else if (message.starts_with("BRG_SPEC:")) {
+        const bool on = parse_int(message, 9) != 0;
+        tspec::set_enabled(on);
+        g_applied_cmd = string("BRG_SPEC:") + (on ? "1" : "0");
+    }
+    else if (message.starts_with("BRG_SPEC_RAM:")) {
+        const bool on = parse_int(message, 13) != 0;
+        tspec::set_ram(on);
+        g_applied_cmd = string("BRG_SPEC_RAM:") + (on ? "1" : "0");
+    }
+    else if (message.starts_with("BRG_SPEC_MB:")) {
+        const double mb = std::stod(string(message.substr(12)));
+        if (!is_finite_value(mb)) throw CommandRejected("size limit must be a number of MB");
+        const double v = std::round(std::clamp(mb, tspec::MIN_MB, tspec::MAX_MB));
+        tspec::set_max_mb(v);
+        set_applied("BRG_SPEC_MB:", v, 0);
+    }
+    else if (message.starts_with("BRG_SPEC_RATE:")) {
+        // (a bad value in the settings file - the replay -: the default, as BRG_AUD_KBPS)
+        const string_view sv = message.substr(14);
+        int v = 0;
+        const auto r = std::from_chars(sv.data(), sv.data() + sv.size(), v);
+        if (sv.empty() || r.ec != std::errc() || r.ptr != sv.data() + sv.size() || !tspec::rate_ok(v)) {
+            const string why = "Spectrum lines a second must be 1, 2, 5, 10 or 20.";
+            if (!g_replaying_settings.load()) throw CommandRejected(why);
+            cerr << "Settings: brg_spec_rate is not valid, using 1. " << why << endl;
+            v = 1;
+        }
+        tspec::set_rate(v);
+        set_applied("BRG_SPEC_RATE:", v, 0);
+    }
+    else if (message == "BRG_SPEC_DELETE") {
+        if (!tspec::delete_all()) throw CommandRejected("not while a playback runs");
+        brec::data_changed();
+    }
     else if (message.starts_with("BRG_AUD_Q:") || message.starts_with("BRG_AUD_ENV:")) {
         // (a page's own question, answered on its socket - websocket_server.cpp; from elsewhere: nothing)
     }
@@ -3738,6 +3778,7 @@ void ControlHandler::apply_persisted_settings() {
         declog::settings_restored();
         bhist::settings_restored();
         baud::settings_restored();
+        tspec::settings_restored();
         wb_board_settings_restored();
         return;
     }
@@ -3758,4 +3799,5 @@ void ControlHandler::apply_persisted_settings() {
     wb_board_settings_restored();   // ... and the telemetry logs' (WB_LOG_KEEP / WB_LOG_ZIP)
     bhist::settings_restored();   // the tuning is known: the bearing history may store
     baud::settings_restored();    // ... and the bearing audio record (its gate)
+    tspec::settings_restored();   // ... and the Timeline's spectrum
 }
