@@ -2149,7 +2149,7 @@ bool download(const std::string& rel, Download* d, std::string* status, std::str
 
 // --- upload ----------------------------------------------------------------------
 struct Upload {
-    std::string name, part, final_path;
+    std::string dir, base, part;   // stored as <base>.sigmf, or <base>_2.sigmf ... when that is taken
     uint64_t length = 0, got = 0;
     int fd = -1;
     std::mutex mu;
@@ -2220,14 +2220,21 @@ void upload_main(Upload* u) {
         std::string err;
         if (!sigmf::open_recording(u->part, &r, &err)) msg = "not a usable SigMF archive: " + err;
     }
-    if (msg.empty()) {
-        // fs_replace = rename() as on Linux; on Windows it also waits out a
-        // virus scanner that still has the just-written file open
-        if (fs_replace(u->part.c_str(), u->final_path.c_str()) != 0) msg = std::string("can't rename: ") + strerror(errno);
-        else ok = true;
+    std::string name = u->base + ".sigmf";
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (msg.empty()) {
+            // (the free name is taken here, not when the upload began: another
+            // upload of the same name may have finished since)
+            name = unique_folder(u->dir, u->base) + ".sigmf";
+            // fs_replace = rename() as on Linux; on Windows it also waits out a
+            // virus scanner that still has the just-written file open
+            if (fs_replace(u->part.c_str(), (u->dir + "/" + name).c_str()) != 0) msg = std::string("can't rename: ") + strerror(errno);
+            else ok = true;
+        }
+        if (!ok) unlink(u->part.c_str());
     }
-    if (!ok) unlink(u->part.c_str());
-    std::cout << "Recorder: upload " << u->name << (ok ? " stored" : " failed: " + msg) << std::endl;
+    std::cout << "Recorder: upload " << name << (ok ? " stored" : " failed: " + msg) << std::endl;
     if (ok) bump_list();
     auto done = std::move(u->done);
     const bool aborted = u->abort;
@@ -2268,12 +2275,11 @@ Upload* upload_begin(const std::string& filename, uint64_t length, std::string* 
         *err = "the drive is FAT32: a file can't reach 4 GB";
         return nullptr;
     }
-    std::string base = filename.substr(0, filename.size() - 6);
-    const std::string name = unique_folder(dir, base);
+    static unsigned serial = 0;   // (g_mu: two uploads can begin in one millisecond)
     auto* u = new Upload;
-    u->name = name + ".sigmf";
-    u->final_path = dir + "/" + u->name;
-    u->part = dir + "/.upload-" + std::to_string(detail::now_ms()) + "-" + u->name;   // still ends in .sigmf
+    u->dir = dir;
+    u->base = filename.substr(0, filename.size() - 6);
+    u->part = dir + "/.upload-" + std::to_string(detail::now_ms()) + "-" + std::to_string(++serial) + "-" + filename;   // still ends in .sigmf
     u->length = length;
     u->fd = ::open(u->part.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
     if (u->fd < 0) {
@@ -2283,7 +2289,7 @@ Upload* upload_begin(const std::string& filename, uint64_t length, std::string* 
         return nullptr;
     }
     u->th = std::thread(upload_main, u);
-    std::cout << "Recorder: receiving " << u->name << " (" << length / 1000000 << " MB)" << std::endl;
+    std::cout << "Recorder: receiving " << filename << " (" << length / 1000000 << " MB)" << std::endl;
     return u;
 }
 
