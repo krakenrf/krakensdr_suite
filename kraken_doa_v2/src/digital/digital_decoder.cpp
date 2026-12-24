@@ -634,8 +634,8 @@ public:
         std::lock_guard<std::mutex> lk(st_mu_);
         Status s;
         s.detected = detected_;
-        s.offset_hz = afc_hz_ + residual_hz_;
-        s.rate = in_rate_;
+        s.offset_hz = shown_offset_.load(std::memory_order_relaxed);
+        s.rate = shown_rate_.load(std::memory_order_relaxed);
         int64_t t = now_ms();
         for (const auto& kv : totals_) s.frames[kv.first] = {0, kv.second};
         for (const auto& v : valid_)
@@ -665,6 +665,7 @@ private:
     int64_t check_ms_ = 0;
 
     float in_rate_ = 0;
+    std::atomic<float> shown_rate_{0}, shown_offset_{0};   // for status(), as of the last housekeeping()
     double rf_hz_ = 0;
     uint64_t next_pos_ = 0;            // VFO stream position after the last block
     double nco_phase_ = 0;
@@ -2270,6 +2271,8 @@ private:
     }
 
     void housekeeping() {
+        shown_offset_.store(afc_hz_ + residual_hz_, std::memory_order_relaxed);
+        shown_rate_.store(in_rate_, std::memory_order_relaxed);
         heard_ = false;
         int64_t t = now_ms();
         std::string old, now;
@@ -2456,6 +2459,7 @@ void DigitalDecoder::set_mode(Mode m, const std::string& plugin) {
         if (changed) {
             // what is queued was captured for the previous selection
             queue_.clear();
+            spare_.clear();
             queued_s_ = lost_pending_ = lost_pos_pending_ = 0;
             selection_.fetch_add(1);
             reset_pending_.store(true);
@@ -2531,7 +2535,7 @@ void DigitalDecoder::push(const std::complex<float>* x, size_t n, float rate_hz,
         naux = 0;
     }
     // the copies are made outside the queue's lock (the worker takes it per block)
-    Block b;
+    Block b = take_block();
     b.sel = sel;
     b.x.assign(x, x + n);
     b.rate = rate_hz;
@@ -2545,13 +2549,17 @@ void DigitalDecoder::push(const std::complex<float>* x, size_t n, float rate_hz,
         b.mc.assign(mc, mc + n * static_cast<size_t>(mc_m));
         b.m = mc_m;
     }
-    if (aux && naux && internal_streams_) {
-        b.aux.resize(naux);
+    if (!aux || !internal_streams_) naux = 0;
+    b.aux.resize(naux);
+    if (naux) {
         for (size_t k = 0; k < naux; k++) {
             AuxBlock& a = b.aux[k];
             a.w = aux[k].width_hz;
             a.rate = aux[k].rate_hz;
             a.pos = aux[k].pos;
+            a.m = 0;   // (a finished block's, take_block)
+            a.x.clear();
+            a.mc.clear();
             if (aux[k].x) a.x.assign(aux[k].x, aux[k].x + aux[k].n);
             if (aux[k].mc && aux[k].mc_m >= 2) {
                 a.mc.assign(aux[k].mc, aux[k].mc + aux[k].n * static_cast<size_t>(aux[k].mc_m));
@@ -2567,6 +2575,23 @@ void DigitalDecoder::push(const std::complex<float>* x, size_t n, float rate_hz,
         if (d > 0) b.dur = d;
     }
     enqueue(std::move(b));
+}
+
+DigitalDecoder::Block DigitalDecoder::take_block() {
+    Block b;
+    {
+        std::lock_guard<std::mutex> lk(q_mu_);
+        if (spare_.empty()) return b;
+        b = std::move(spare_.back());
+        spare_.pop_back();
+    }
+    // (aux keeps its entries: push fills or drops them)
+    b.x.clear();
+    b.mc.clear();
+    b.m = b.am = 0;
+    b.cal = false;
+    b.lost = b.lost_pos = 0;
+    return b;
 }
 
 // The queue holds at most QUEUE_MAX_SECONDS of signal - the VFO's block and
@@ -2656,7 +2681,7 @@ void DigitalDecoder::push_array(const std::complex<float>* const* ch, int m, siz
     // only the plugin's bursts (stream time): a block whose first sample is in one
     const double burst = arr_burst_.load(std::memory_order_relaxed), period = arr_period_.load(std::memory_order_relaxed);
     if (burst < period && std::fmod(static_cast<double>(pos) / rate_hz, period) >= burst) return;
-    Block b;
+    Block b = take_block();
     b.sel = sel;
     b.am = m;
     b.ns = n;
@@ -2816,6 +2841,8 @@ void DigitalDecoder::run() {
                 engine_->process(b.x.data(), b.x.size(), b.rate, b.rf, b.pos, b.m ? b.mc.data() : nullptr, b.m, b.bw,
                                  aux, naux, b.cal, b.lost, b.lost_pos);
             }
+            std::lock_guard<std::mutex> lk(q_mu_);
+            if (spare_.size() < MAX_SPARE && mode() != Mode::OFF) spare_.push_back(std::move(b));
         }
         pending = engine_->flush_pending();
     }

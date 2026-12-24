@@ -455,6 +455,11 @@ private:
     double queued_s_ = 0;   // seconds queued (QUEUE_MAX_SECONDS)
     double lost_pending_ = 0, lost_pos_pending_ = 0;   // (q_mu_) for the next VFO block queued
     void enqueue(Block&& b);
+    // Finished blocks, for the next push: at 2.4 MHz with every antenna two new blocks a packet
+    // are 67 MB/s of fresh pages. A backlog's further ones go back to the system (main.cpp, mallopt)
+    static constexpr size_t MAX_SPARE = 2;
+    std::vector<Block> spare_;   // (q_mu_)
+    Block take_block();          // an empty block, with a finished one's memory if there is one
     std::atomic<uint64_t> dropped_{0};
     bool stop_ = false;
     std::thread worker_;

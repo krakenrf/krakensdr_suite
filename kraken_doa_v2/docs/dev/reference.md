@@ -371,6 +371,7 @@ sudo perf top
 
 **Entry Point:**
 - `src/main.cpp` - main(): mallopt() for multi-threaded malloc performance, thread initialization
+  - Memory (2026-12-25): blocks of 128 KB and more get their own pages (`M_MMAP_THRESHOLD`, fixed). Left to glibc the limit rises with every big block freed, a decoder's backlog (at most a second: 67 MB at 2.4 MHz with five antennas) lands in the threads' arenas and stays there: 464 of 569 MB held were free after 6 h of changing setups on a 1 GB Pi 4, which swapped and dropped samples; `malloc_trim` gave little back (65 -> 56 MB on a PC). Every new block then costs page faults, so blocks made per packet must be reused: `sample_pool`, and `DigitalDecoder::take_block()` (without it a wide decoder VFO cost 13 points of a core more on a Pi 4; with it nothing measurable). PC, decoder thread starved, 32 setups: 154 MB before the Pi performance branch, 65-106 on it, 21 now.
 
 **Configuration:**
 - `include/config.hpp` - All compile-time constants
