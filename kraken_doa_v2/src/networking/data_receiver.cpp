@@ -617,6 +617,10 @@ void DataReceiver::data_receiver_thread() {
 
                     float frequency_hz = EndianUtils::read_le_float(buffer.data(), ch_info_offset);
                     float gain_db = EndianUtils::read_le_float(buffer.data(), ch_info_offset + 4);
+                    // (a header no heimdall sends: these become integers further on)
+                    if (!is_finite_value(frequency_hz) || frequency_hz < 0.0f || frequency_hz > 1e12f)
+                        frequency_hz = static_cast<float>(tuner_frequencies[ch].load(std::memory_order_relaxed));
+                    if (!is_finite_value(gain_db)) gain_db = 0.0f;
 
                     ch_freq_hz[ch] = frequency_hz;
                     raw_packet.freq_hz[ch] = frequency_hz;   // where its spectrum is (FFTWorkItem::freq_hz)
