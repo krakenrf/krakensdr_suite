@@ -30,6 +30,7 @@ every session needs and points here.
 | `noise-floor.md` | Noise floor (the spectrum's 0 dB) |
 | `trunk-following.md` | Trunk following: grants of a trunked system's control channel -> temporary voice VFOs (optionally retuning: excursions outside the span, voice tuners; the control-channel search, its memory, click to follow) |
 | `bearing-spectrum.md` | Bearing spectrum: the spectrum coloured by direction (type 9) |
+| `timeline-spectrum.md` | Timeline spectrum: the spectrum recorded for the Timeline (`BRG_SPEC*`), its store, memory, wire and playback |
 | `operating-modes.md` | Operating modes, VFO cards, VFO tuning step, spectrum zoom |
 | `osm-masts.md` | OpenStreetMap masts layer |
 | `overview.md` | Overview: build, architecture, threads, components |
