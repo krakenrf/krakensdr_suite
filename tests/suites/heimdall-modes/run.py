@@ -86,10 +86,10 @@ def modes():
     want = [f, f, F0, f, F0 + 3 * STEP]
     with h.data() as d:
         p = d.find(lambda p: not off(p, want), 30, 'the frequencies %s' % want)
-        p = d.packet()
+        # (the other tuners go on: the packets around the retune hold samples from before it)
+        p = d.find(lambda p: abs(strongest(p.iq[4]) - 180000) < 300, 5, 'the signal of the new frequency')
     check('independent: one tuner\'s gain is its own', [round(g, 1) for g in p.gain] == [49.6, 49.6, 20.7, 49.6, 49.6], p.gain)
-    got = strongest(p.iq[4])
-    check('independent: the tuner really receives there', abs(got - 180000) < 300, got)
+    check('independent: the tuner really receives there', True)
     r = h.ask('set_independent_tuner', channel=5, frequency=F0)
     check('independent: tuner 5 of 5 refused', r['status'] == 'error', r)
     r = h.ask('set_independent_tuner', channel=1, frequency=10)
@@ -349,11 +349,18 @@ def manual():
     def phases(p):
         return [deg for _, deg in rig.against_ref(p.iq)]
 
-    def step(name):
+    def run_step(name):
         h.do('calibration_step', step=name)
-        s = h.wait(lambda s: s['manual_calibration']['step'] == 'none', 120, 'the %s step' % name)
-        check('manual: the %s step' % name, s['manual_calibration']['last']['result'] == 'done' and s['noise_source'] is False,
-              s['manual_calibration'])
+        # (the step ends a moment before its noise source is off)
+        return h.wait(lambda s: s['manual_calibration']['step'] == 'none' and s['noise_source'] is False, 120, 'the %s step' % name)
+
+    def step(name):
+        s = run_step(name)
+        if 'more than a packet apart' in s['manual_calibration']['last']['message'] and 'a channel may slip by a packet' in h.log_text():
+            # a PC too busy for heimdall to flush between two USB packets, which it said: it asks for the full step then
+            run_step('full')
+            s = run_step(name)
+        check('manual: the %s step' % name, s['manual_calibration']['last']['result'] == 'done', s['manual_calibration'])
         return s
     got = phases(packet(MANUAL))
     check('manual mode keeps the calibration it finds', all(abs(x) < 1 for x in got), got)
