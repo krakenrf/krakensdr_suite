@@ -249,7 +249,7 @@ def https():
     names = list(A)
     srv = socket.socket()
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(('127.0.0.1', PORT + 60))
+    srv.bind(('127.0.0.1', PORT + 90))
     srv.listen(20)
 
     def serve(s):
@@ -284,7 +284,7 @@ def https():
         _, want, n = A[names[i]]
         name = 'https %s: %s' % (how, names[i])
         try:
-            r = subprocess.run(no_aslr([exe, str(PORT + 60), how, '/%d' % i]), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
+            r = subprocess.run(no_aslr([exe, str(PORT + 90), how, '/%d' % i]), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
         except subprocess.TimeoutExpired:
             return check(name, False, 'still running after 90 s')
         f = r.stdout.decode(errors='replace').split(' ', 3)

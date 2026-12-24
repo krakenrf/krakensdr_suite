@@ -1796,7 +1796,7 @@ void DataReceiver::decimation_processor_thread() {
                 park = "calibrating (noise source on)";   // (not with Debug on)
             else if (doa_retune_hold_active()) park = "settling after a retune";
             else if (server_cal_stale.load(std::memory_order_relaxed)) park = "calibration stale";
-            else if (loadguard::level() >= 3) park = "paused: the computer can't keep up";
+            else if (loadguard::level() >= 3) park = "the computer can't keep up";
             const uint64_t chz = coherent_tuner_hz();
             bin_doa::on_packet(std::move(raw_packet.channel_iq_data), ne, raw_packet.seq,
                                chz ? static_cast<double>(chz) : static_cast<double>(raw_packet.freq_hz[0]), park);

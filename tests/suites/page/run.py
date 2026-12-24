@@ -54,7 +54,19 @@ class Chrome:
         if not self.p.wait(js, sec):
             self.check()
             r.check() if (r := getattr(self, 'receiver', None)) else None
-            raise AssertionError('waited %d s for %s; the page\'s errors: %s' % (sec, what, self.p.errors()[self.seen:][:3]))
+            raise AssertionError('waited %d s for %s; %s; the page\'s errors: %s' % (sec, what, self.stuck(), self.p.errors()[self.seen:][:3]))
+
+    def stuck(self):
+        """what a page that didn't get there is doing"""
+        n = len(self.p.ws_rx)
+        try:
+            up = self.p.ev("[performance.now() | 0, ws && ws.readyState, document.visibilityState].join(' ')", timeout=10)
+        except cdp.CdpError as e:
+            return 'its main thread does not answer (%s), %d messages in 10 s' % (e, len(self.p.ws_rx) - n)
+        try:
+            return 'it runs (%s), screenshot %s' % (up, self.p.shot('stuck'))
+        except cdp.CdpError as e:
+            return 'it runs (%s), no screenshot: %s' % (up, e)
 
     def frames(self, n=30):
         """n more frames from the receiver drawn: what the page does with its data has run"""
@@ -377,7 +389,7 @@ def saving(port):
     c.open(r)
     p, says = c.p, "document.getElementById('hw-stats').innerText.includes('Saving load')"
     c.wait(says, 'the top bar to say it')
-    c.wait("document.body.innerText.includes(\"paused: the computer can't keep up\")", 'the reason at the bearing spectrum')
+    c.wait("document.body.innerText.includes(\"Paused: the computer can't keep up\")", 'the reason at the bearing spectrum')
     check('load saving: the switch is on', p.ev("document.getElementById('load-save').checked") is True)
     p.ev("document.getElementById('load-save').scrollIntoView({block: 'center'}); 1")
     p.shot('saving.png')
