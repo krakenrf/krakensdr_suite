@@ -19,6 +19,7 @@
 //     refreshed when angle changes >0.1 deg or frequency >1000 Hz
 
 #include "signal_processing/beamformer.hpp"
+#include "utils/sample_pool.hpp"
 #include "array_cal.hpp"
 #include "utils/parse_num.hpp"
 #include "utils/fast_log.hpp"
@@ -394,6 +395,14 @@ size_t Beamformer::gatherChannels(const SharedDecimator::MultiChannelDecimated& 
 // Delay-and-sum (time domain, narrowband)
 // ============================================================================
 
+// A full-rate VFO's block (128 KB) is a recycled one, returned by the audio
+// thread or at the end of the packet: a fresh one costs page faults (main.cpp,
+// M_MMAP_THRESHOLD). n samples of OLD content: the caller writes all of them
+static void output_room(std::vector<std::complex<float>>& output, size_t n) {
+    if (output.capacity() < n) output = sample_pool::get(n);
+    else output.resize(n);
+}
+
 void Beamformer::delayAndSum(const SharedDecimator::MultiChannelDecimated& input,
                              std::vector<std::complex<float>>& output) {
     updateSteeringVector();
@@ -408,7 +417,7 @@ void Beamformer::delayAndSum(const SharedDecimator::MultiChannelDecimated& input
     // (A manual steering angle of ~0 deg used to switch to an undocumented
     // plain unweighted sum - no phase alignment - although 0 deg is a real
     // bearing. Every angle now steers.)
-    output.resize(n);
+    output_room(output, n);
 
     // out[i] = sum_k conj(w_k) * s_k[i]  - aligns each channel's phase to
     // the steering direction. Accumulate in double for precision.
@@ -501,7 +510,8 @@ void Beamformer::selectionDiversity(const SharedDecimator::MultiChannelDecimated
     selected_channel_.store(selected, std::memory_order_relaxed);
 
     // Output is a straight copy of the selected channel
-    output.assign(ch[selected], ch[selected] + n);
+    output_room(output, n);
+    std::copy(ch[selected], ch[selected] + n, output.begin());
 }
 
 // ============================================================================
@@ -595,7 +605,7 @@ void Beamformer::mvdrBeamform(const SharedDecimator::MultiChannelDecimated& inpu
         return;
     }
 
-    output.resize(n);
+    output_room(output, n);
     for (size_t i = 0; i < n; i++) {
         double acc_re = 0.0, acc_im = 0.0;
         for (int k = 0; k < num_elements_; k++) {
@@ -717,6 +727,9 @@ void Beamformer::freqDomainDAS(const SharedDecimator::MultiChannelDecimated& inp
     const size_t available = fdds_history_[0].size();
     if (available < FDDAS_FFT_SIZE) return; // Need a full frame
 
+    output_room(output, ((available - FDDAS_FFT_SIZE) / FDDAS_HOP + 1) * FDDAS_HOP);   // (every frame's hop)
+    std::complex<float>* out = output.data();
+
     const float scale = 1.0f / FDDAS_FFT_SIZE; // FFT round-trip normalization
     static thread_local std::vector<std::complex<float>> frame_sum;
     frame_sum.resize(FDDAS_FFT_SIZE);
@@ -749,7 +762,7 @@ void Beamformer::freqDomainDAS(const SharedDecimator::MultiChannelDecimated& inp
 
         // Overlap-add: first half overlaps the previous frame's tail
         for (int i = 0; i < FDDAS_HOP; i++) {
-            output.emplace_back(
+            *out++ = std::complex<float>(
                 fdds_overlap_[i].real() + fdds_ifft_out_[i][0] * scale,
                 fdds_overlap_[i].imag() + fdds_ifft_out_[i][1] * scale);
         }

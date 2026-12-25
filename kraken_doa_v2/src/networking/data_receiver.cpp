@@ -1703,11 +1703,13 @@ void DataReceiver::decimation_processor_thread() {
             }
             // (a full-rate VFO's blocks; smaller ones the pool leaves to the allocator)
             // - the packet's own ones back to it
-            for (auto& result : results)
+            for (auto& result : results) {
                 for (auto& c : result.decimated_data.channels) {
                     if (c.lender) c.samples.swap(*std::exchange(c.lender, nullptr));
                     else sample_pool::put(std::move(c.samples));
                 }
+                sample_pool::put(std::move(result.beamformed_samples));   // (empty when the audio took it)
+            }
 
         } else {
             // nothing decimated: no stream position moves and nobody reads one - a loss now is

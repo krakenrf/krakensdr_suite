@@ -251,11 +251,14 @@ struct CapInfo {
 
 struct Chunk {
     std::unique_ptr<uint8_t[]> buf;   // channel-major
+    uint64_t room = 0;                // bytes buf holds
     uint32_t n = 0;                   // samples per channel
     bool cap = false;                 // a capture segment starts here
     CapInfo ci;
     uint64_t gap = 0;                 // samples not recorded just before it
 };
+
+constexpr size_t MAX_SPARE = 32;      // written chunks kept (5 MB): an SD card takes them in bursts
 
 struct Seg {
     uint64_t start = 0, global = 0;
@@ -305,6 +308,7 @@ struct IqSession {
     std::mutex qmu;
     std::condition_variable qcv;
     std::deque<Chunk> q;
+    std::vector<Chunk> spare;         // written chunks whose memory the next ones take
     uint64_t queued = 0;
     bool stop_req = false;
     std::string reason;
@@ -341,6 +345,22 @@ struct IqSession {
     bool stopping() {
         std::lock_guard<std::mutex> lk(qmu);
         return stop_req;
+    }
+    // producer: room for a chunk (OLD bytes in it), a written one's when there is
+    // one: a fresh 160 KB block for every packet costs ~40 page faults each
+    // (main.cpp, M_MMAP_THRESHOLD)
+    void make_room(Chunk& c, uint64_t bytes) {
+        {
+            std::lock_guard<std::mutex> lk(qmu);
+            if (!spare.empty()) {
+                c.buf = std::move(spare.back().buf);
+                c.room = spare.back().room;
+                spare.pop_back();
+            }
+        }
+        if (c.room >= bytes) return;
+        c.buf.reset(new uint8_t[bytes]);
+        c.room = bytes;
     }
     // producer: queue a chunk; false = stopped (or the buffer is full: stops)
     bool push(Chunk&& c, uint64_t bytes) {
@@ -700,6 +720,7 @@ void writer_main(std::shared_ptr<IqSession> sp) {
                 std::lock_guard<std::mutex> lk(s.qmu);
                 s.queued -= std::min<uint64_t>(s.queued, per * static_cast<uint64_t>(s.M));
                 s.a_queued.store(s.queued, std::memory_order_relaxed);
+                if (s.spare.size() < MAX_SPARE) s.spare.push_back(std::move(c));
             }
         }
         const int64_t t = mono_ms();
@@ -1987,7 +2008,7 @@ void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const Pac
     }
     Chunk c;
     const uint64_t per = static_cast<uint64_t>(n) * 2;
-    c.buf.reset(new uint8_t[per * static_cast<uint64_t>(s.M)]);
+    s.make_room(c, per * static_cast<uint64_t>(s.M));
     for (int k = 0; k < s.M; k++)
         memcpy(c.buf.get() + per * static_cast<uint64_t>(k), iq + static_cast<size_t>(s.ants[static_cast<size_t>(k)]) * samples * 2, per);
     c.n = n;
@@ -2058,7 +2079,7 @@ void on_band_block(int vfo, uint64_t seq, uint32_t conn, const std::complex<floa
     (void)offset_hz;
     Chunk c;
     const uint64_t per = static_cast<uint64_t>(take) * 4;
-    c.buf.reset(new uint8_t[per * static_cast<uint64_t>(s.M)]);
+    s.make_room(c, per * static_cast<uint64_t>(s.M));
     const float mul = s.band_mul;   // the VFO's gain divided out: BAND_SCALE counts = the tuner's full scale
     for (int k = 0; k < s.M; k++) {
         auto* o = reinterpret_cast<int16_t*>(c.buf.get() + per * static_cast<uint64_t>(k));
