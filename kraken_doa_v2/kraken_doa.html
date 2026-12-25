@@ -4913,8 +4913,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 </div>
                 <div class="ctrl-row">
                   <label for="dr-spec-rate">Lines a second</label>
-                  <select id="dr-spec-rate" style="flex:1 1 0;min-width:0" title="More lines look smoother and take more space" onchange="tspSetRate(this)"></select>
                   <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">How often the spectrum is stored. More lines look <b>smoother</b> in playback and take <b>more space</b>. A line holds the peaks since the one before, so short bursts are never missed.</span></span>
+                  <select id="dr-spec-rate" style="flex:1 1 100%;min-width:0;max-width:none" title="More lines look smoother and take more space" onchange="tspSetRate(this)"></select>
                 </div>
                 <div class="ctrl-row">
                   <label for="dr-spec-ram">Keep the last 30 min in memory</label>
@@ -6330,7 +6330,7 @@ let specCovered = false, specCoveredSkips = 0;
 // an (the playhead between two ticks), raf / tm (its loop)
 let tspOn = false, tspReady = false;
 const tsp = {ui: null, src: null, zoom: {level: 1, off: 0}, pic: null, st: '', waitAt: 0, okAt: 0, an: {t: NaN, at: 0, p: NaN, play: false}, raf: 0, tm: 0, busyAt: 0,
-             said: false, fit: true, fill: 0, ids: 0, drop: 0, draws: 0, fetches: 0, full: 0};
+             seen: NaN, said: false, fit: true, fill: 0, ids: 0, drop: 0, draws: 0, fetches: 0, full: 0};
 const BH_MOMENT_COL = '#fdd89e';
 // The Bearings window's clock (bearing-history.md "The window as a timeline"): LIVE, or PAST at the playhead t (the
 // receiver's clock, s), playing or paused, at a speed - ONE owner, bhClockSet. Drawn on the graph by bhClockDraw: the
@@ -12813,7 +12813,7 @@ function applyClip(newFrame = false) {
 function specShowMain(newFrame) {
   // (covered by the maximised Bearings window, or the pane shows the Timeline's past: the waterfall keeps its line in
   // memory, nothing is drawn - specUncover)
-  tspSync();
+  if (bhMapPastOn() !== tspOn) tspSync();
   if (specCovered || tspOn) {
     if (newFrame && waterfall && waterfall.initialized && currentFrequencies.length > 0) waterfall.addLine(currentFrequencies, currentMagnitudes, noiseLive);
     specCoveredSkips++;
@@ -57302,7 +57302,10 @@ function tspHas() { return !!(bhStatus && bhStatus.spectrum && typeof bhStatus.s
 function tspSync() {
   if (!tspReady) return;
   const on = bhMapPastOn();
-  if (on === tspOn) { if (on) tspKick(); return; }
+  if (on === tspOn) {   // (the clock moved: drawn with the next refresh)
+    if (on) { const C = tspClock(); if (C.play || C.t !== tsp.seen) tspKick(); }
+    return;
+  }
   tspOn = on;
   const sc = $id('fp').parentElement;
   sc.classList.toggle('tsp-on', on);
@@ -57344,7 +57347,7 @@ function tspLoop() {
   tsp.raf = 0;
   if (!tspOn || specCovered) return;
   try { tspDraw(); } catch (e) { console.error('timeline spectrum:', e); }
-  if (!tspOn || specCovered) return;
+  if (!tspOn || specCovered || tsp.raf) return;   // (raf: drawing it asked for the next frame already)
   if (tspClock().play || (tsp.src && tsp.src.fly) || performance.now() - tsp.busyAt < 500) tsp.raf = requestAnimationFrame(tspLoop);
   else tsp.tm = setTimeout(() => { tsp.tm = 0; if (!tsp.raf && tspOn && !specCovered) tsp.raf = requestAnimationFrame(tspLoop); }, 200);
 }
@@ -57759,6 +57762,7 @@ function tspDraw() {
   const U = tspUi();
   if ((tsp.fit || !U.size) && !tspFit(U)) return;
   const C = tspClock(), sp = Math.max(1, Math.min(10, viewCommon.speed)), H = Math.ceil(U.wf.height / sp), now = performance.now();
+  tsp.seen = C.t;
   const B = TSP_TICK * (C.play ? C.sp : 1);   // (standing: the lines as recorded)
   const Q = tspHas() ? bhStatus.spectrum : null, S = tspSrcGet();
   // (an older receiver, nothing ever recorded, a file without spectrum: nothing to ask)
@@ -57833,7 +57837,7 @@ function tspDecs(c, r, sq) {
   for (const [a, l] of c.vf) if (a <= r) V = l;
   return (V || []).slice(0, 32).map((v, k) => {
     if (!v || !Number.isInteger(v.id) || !(v.bw > 0) || !Number.isFinite(v.hz) || v.on === false) return null;
-    const open = !v.sq || !!(sq >>> k & 1), mode = typeof v.mode === 'string' ? v.mode : '', dig = typeof v.dig === 'string' && v.dig !== 'OFF' ? v.dig : '';
+    const open = !v.sq || !!(sq >>> k & 1), mode = typeof v.mode === 'string' ? v.mode : '', dig = typeof v.dig === 'string' && v.dig && v.dig !== 'OFF' && v.dig !== 'AUTO' ? (digShort(digName(v.dig)) || v.dig) : '';
     return {id: v.id, freq_offset_hz: v.hz - c.hz.center, bandwidth_hz: v.bw, bandwidth_mhz: v.bw / 1e6, demod_mode: mode, squelch_enabled: !!v.sq && Number.isFinite(v.sql),
             squelch_level: Math.round(v.sql), squelch_method: 'FFT', digital_mode: dig || 'OFF', open,
             tag: `D${v.id}` + (dig || mode ? ' ' + (dig || mode) : '') + (v.name ? ' ' + String(v.name).slice(0, 24) : '') + (v.sq && open ? ' ●' : '')};
@@ -57965,8 +57969,7 @@ function tspOnStatus(m) {
 }
 
 // --- the recording controls (drRender) --------------------------------------------------------------------------------------
-// lines a second and what they take, MB an hour about (measured: timeline-spectrum.md)
-const TSP_RATES = [[1, 5], [2, 10], [5, 24], [10, 47], [20, 93]];
+const TSP_RATES = [1, 2, 5, 10, 20];   // lines a second
 const tspMb = b => b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : b >= 1e7 ? Math.round(b / 1e6) + ' MB' : (b / 1e6).toFixed(1) + ' MB';
 function tspRecRender(force) {
   const A = tspHas() ? bhStatus.spectrum : null, c = $id('dr-spec'), box = $id('dr-spec-box');
@@ -57983,7 +57986,11 @@ function tspRecRender(force) {
   const u = tspMb(+A.bytes || 0);
   if (used.textContent !== u) used.textContent = u;
   if (force || document.activeElement !== mb) { const v = +drPendVal('BRG_SPEC_MB', +A.mb); if (+mb.value !== v) mb.value = v; }
-  if (!sel.options.length) for (const [v, m] of TSP_RATES) { const o = document.createElement('option'); o.value = String(v); o.textContent = `${v} (~${m} MB an hour)`; sel.appendChild(o); }
+  // (each with what it takes: from the receiver's own figure, h_bytes for the rate it has now; else 1 kB a line)
+  if (document.activeElement !== sel || !sel.options.length) TSP_RATES.forEach((v, i) => {
+    const o = sel.options[i] || sel.appendChild(document.createElement('option')), t = `${v} · ~${Math.max(1, Math.round((+A.h_bytes > 0 && +A.rate > 0 ? +A.h_bytes / +A.rate : 3.6e6) * v / 1e6))} MB/h`;
+    if (o.textContent !== t) { o.value = String(v); o.textContent = t; }
+  });
   if (sel.value !== String(rate)) sel.value = String(rate);
   const day = s => escapeHtml(bhTime(s, false, true)), h = [];
   if (A.err) h.push(`<div class="e">${icon('warn')} ${escapeHtml(String(A.err))}</div>`);
@@ -57998,7 +58005,7 @@ function tspRecRender(force) {
 function tspSend(cmd, v, shown) { if (tspHas()) { send(cmd + ':' + v); drPendSet(cmd, shown); } tspRecRender(true); }
 function tspSetRec(v) { tspSend('BRG_SPEC', v ? 1 : 0, !!v); }
 function tspSetRam(cb) { tspSend('BRG_SPEC_RAM', cb.checked ? 1 : 0, cb.checked); }
-function tspSetRate(sel) { const v = +sel.value; if (TSP_RATES.some(r => r[0] === v)) tspSend('BRG_SPEC_RATE', v, v); }
+function tspSetRate(sel) { const v = +sel.value; if (TSP_RATES.includes(v)) tspSend('BRG_SPEC_RATE', v, v); }
 function tspSetMb(inp) {
   const v = Math.round(+inp.value);
   if (Number.isFinite(v) && v > 0) tspSend('BRG_SPEC_MB', v, Math.min(100000, Math.max(20, v))); else tspRecRender(true);
@@ -58013,7 +58020,7 @@ async function tspDelete() {
 // the storage popup's lines (bhRecLine)
 function tspFigs(A, timed) {
   const out = [], lim = (+A.mb || 0) * 1e6;
-  if (A.on || +A.bytes > 0) out.push(['Spectrum', tspMb(+A.bytes || 0) + (timed ? '' : ` of ${lim >= 1e9 ? (lim / 1e9).toFixed(1) + ' GB' : Math.round(lim / 1e6) + ' MB'}`)]);
+  if (A.on || +A.bytes > 0) out.push(['Spectrum', timed ? tspMb(+A.bytes || 0) : `${(+A.bytes / 1e6 || 0).toFixed(1)}/${Math.round(lim / 1e6)} MB`]);
   if (A.on && +A.h_bytes > 0) out.push(['Spectrum writes', tspMb(+A.h_bytes) + '/h']);
   if (A.ram && +A.ram_bytes > 0) out.push(['Spectrum in memory', tspMb(+A.ram_bytes)]);
   return out;
