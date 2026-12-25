@@ -12315,6 +12315,7 @@ BEARINGS - not live", the clock, "Map and DoA plot show recorded bearings; audio
 bar" no longer holds; that file is not edited here). The
 map's rule is the bar's: `bhMapPastOn()` is what stops `rdfDraw` drawing the live DoA, and the DoA plot's past
 (`bhDoaPastOn`) lies within it. The cases:
+(Since 2026-12-25: the live audio is muted and the live spectrum hidden all the time in the past - `timeline-spectrum.md`.)
 
 | What is shown | Map / DoA plot | The bar |
 |---|---|---|

@@ -2724,7 +2724,9 @@ not live", the lane and the frequency it was on then, the moment played
 colour is the "Past" badges' (the map's, the DoA windows': the warn
 tokens), not the Debug bar's red: the spectrum and the waterfall stay live,
 only the audio is the past's - the bar's tooltip says so, and there is no
-overlay on the spectrum for the same reason.
+overlay on the spectrum for the same reason. (Since 2026-12-25 no longer so: in the past the
+live audio is muted all the time and the spectrum shows its recording, or
+black - `timeline-spectrum.md`.)
 
 `baBanner()` is called from `baSync` right after `baLiveMute`, so the bar
 and the muting cannot disagree: shown while `baS` is the clock's session
