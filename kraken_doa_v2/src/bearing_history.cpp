@@ -238,7 +238,7 @@ BH_TESTABLE int EXPORT_CHUNK = 500;
 BH_TESTABLE int64_t CHUNK_MAX_BYTES = rot::CHUNK_BYTES;   // a chunk ends when it holds about this much (bearing_rotate.hpp)
 constexpr size_t HANDOFF_MAX = 10000;       // rows waiting for a session's file at most (~3 KB each: ~30 MB)           // rows read + written per step of an export
 constexpr double CSV_ROW_BYTES = 2400, SQL_ROW_BYTES = 460;   // an exported row's size (estimates for the free-space check)
-constexpr int64_t FREE_RESERVE = 100LL << 20; // an export leaves this much of the disk free
+constexpr int64_t FREE_RESERVE = sqspace::RESERVE; // an export leaves this much of the disk free
 constexpr double BASE_SIGMA_DEG = 2.0;      // as rdf_mapper: MUSIC / site spread of one frame
 // hist encoding (mins): u = 20 log2(1 + 16 v), v = confidence-weighted frames in the bin
 constexpr double HIST_K = 20.0, HIST_S = 16.0;
@@ -805,9 +805,22 @@ struct Db {
     sqlite3_stmt *ins_idp = nullptr, *get_idp = nullptr, *ins_ids = nullptr, *get_ids = nullptr;   // (IDs)
     sqlite3_stmt* upd_idp = nullptr;   // (fix round 3, H1: a row's points rewritten, its stored lobes left as they are)
     std::string why;   // open() failed: the reason (the status' err)
+    int fails = 0;      // ... how often in a row (the worker tries again: a reason is logged once)
+    std::string said_;
+    void say_why() {
+        if (why != said_) std::cerr << "Bearing history: " << why << std::endl;
+        said_ = why;
+    }
     bool open() {
+        why.clear();
+        if (open_()) return true;
+        fails++;
+        return false;
+    }
+    bool open_() {
         if (sqlite3_open(DB_FILE, &db) != SQLITE_OK) {
-            std::cerr << "Bearing history: cannot open " << DB_FILE << ": " << (db ? sqlite3_errmsg(db) : "?") << std::endl;
+            why = std::string("cannot open ") + DB_FILE + ": " + (db ? sqlite3_errmsg(db) : "?");
+            say_why();
             if (db) sqlite3_close(db);
             db = nullptr;
             return false;
@@ -819,7 +832,7 @@ struct Db {
             const std::string f0 = text("SELECT value FROM meta WHERE key='format'");
             if (!f0.empty() && std::atoi(f0.c_str()) > 3) {
                 why = std::string(DB_FILE) + " is from a newer kraken_doa (format " + f0 + "): move it away to record";
-                std::cerr << "Bearing history: " << why << std::endl;
+                say_why();
                 sqlite3_close(db);
                 db = nullptr;
                 return false;
@@ -831,6 +844,7 @@ struct Db {
             "PRAGMA auto_vacuum=INCREMENTAL;"
             "PRAGMA journal_mode=WAL;"
             "PRAGMA synchronous=NORMAL;"
+            "PRAGMA secure_delete=FAST;"           // (deleted pages not written over with zeros: SD cards)
             "PRAGMA journal_size_limit=4194304;"   // the WAL back to <= 4 MB after a checkpoint
             "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);"
             "CREATE TABLE IF NOT EXISTS tracks(id INTEGER PRIMARY KEY, freq_hz INTEGER, tid TEXT, first_s INTEGER, last_s INTEGER);"
@@ -874,7 +888,7 @@ struct Db {
             !add_cols("mins", {"k INTEGER", "hraw BLOB", "hgps BLOB", "hcmp BLOB", "hfix BLOB", "ngps INTEGER", "ncmp INTEGER", "nfix INTEGER"}) ||
             !add_cols("idp", {"lb BLOB"})) {
             why = std::string("cannot open ") + DB_FILE + ": " + (e ? e : sqlite3_errmsg(db));
-            std::cerr << "Bearing history: " << why << std::endl;
+            say_why();
             sqlite3_free(e);
             sqlite3_close(db);
             db = nullptr;
@@ -914,7 +928,7 @@ struct Db {
                          "an export of the time before gives rows rebuilt from the stored seconds" << std::endl;
         if (fmt0 != "3" && !migrate3(fmt0.empty())) {
             why = std::string("cannot convert ") + DB_FILE + " to format 3: " + sqlite3_errmsg(db);
-            std::cerr << "Bearing history: " << why << std::endl;
+            say_why();
             sqlite3_close(db);
             db = nullptr;
             return false;
@@ -2301,7 +2315,8 @@ struct Worker {
         }
         // every statement's result counts (a full disk, a read-only medium):
         // the first failure is the status' error, the transaction rolled back
-        int rc_bad = SQLITE_OK;
+        disk_look();
+        int rc_bad = disk_low_ ? SQLITE_FULL : SQLITE_OK;   // (the disk under its reserve: given up as a write that failed)
         auto chk = [&](int rc) {
             if (rc != SQLITE_DONE && rc != SQLITE_OK && rc != SQLITE_ROW && rc_bad == SQLITE_OK) rc_bad = rc;
         };
@@ -2878,7 +2893,8 @@ struct Worker {
         }
         std::string werr;
         if (rc_bad != SQLITE_OK) {
-            werr = std::string("cannot write ") + DB_FILE + ": " + sqlite3_errstr(rc_bad);
+            werr = disk_low_ ? std::string("the disk is full: bearings are not recorded - free some room")
+                             : std::string("cannot write ") + DB_FILE + ": " + sqlite3_errstr(rc_bad);
             sqlite3_exec(db.db, "ROLLBACK", nullptr, nullptr, nullptr);
             const int64_t t = steady_ms();
             if (t - werr_logged_ms > 60000) {
@@ -2924,6 +2940,19 @@ struct Worker {
         }
     }
     bool reflush_ = false;
+    // the disk's reserve (2026-12-26), as the audio's and the spectrum's (check_reserve): under rot::RESERVE free nothing
+    // more is written, in both limit modes - the store never takes a card's last room; it goes on by itself once there is
+    // room. Looked at before every write
+    bool disk_low_ = false;
+    void disk_look() {
+        std::error_code ec;
+        const auto sp = std::filesystem::space(".", ec);
+        int64_t fr = static_cast<int64_t>(sp.available);
+#ifdef BHIST_TEST
+        if (g_test_avail) fr = g_test_avail();
+#endif
+        disk_low_ = !ec && brec::test_free(fr) < rot::RESERVE;
+    }
     void hand_to_session();
     // rows numbered up to the last swap are written (or dropped): a session
     // ending at a number below it is complete
@@ -2934,6 +2963,10 @@ struct Worker {
     // this thread deletes: drop()). Far more free pages than the rolling
     // deletes need (the limit was lowered, a delete): given back (a file made
     // with auto_vacuum INCREMENTAL - the ones this code creates; older ones keep the size)
+    int64_t back_to_ = -1;   // free pages to keep, the rest being given back (-1: nothing to do)
+    void back_step() {       // (a part of it each turn of the worker)
+        if (back_to_ >= 0 && (!db.db || !sqspace::give_back(db.db, back_to_, 300))) back_to_ = -1;
+    }
     void stats() {
         if (!db.db) return;
         const double mb = g_mb.load();
@@ -2949,8 +2982,8 @@ struct Worker {
                 if (db.scalar("PRAGMA freelist_count") >= fl) break;
             }
         } else if (ps > 0 && freep * ps > std::max(5e6, 0.1 * mb * 1e6)) {
-            const std::string sql = "PRAGMA incremental_vacuum(" + std::to_string(freep - static_cast<int64_t>(0.05 * mb * 1e6 / ps)) + ")";
-            db.exec(sql.c_str());
+            back_to_ = static_cast<int64_t>(0.05 * mb * 1e6 / ps);
+            back_step();
         }
         const double u = rot::used_bytes(db.db);
         const int64_t fb = db.scalar("PRAGMA page_count") * ps;
@@ -3566,13 +3599,23 @@ struct Worker {
     }
 
     // the start: the store opened (converted), the archives made to agree with it
+    static constexpr int64_t OPEN_RETRY_MS = 10000;
+    int64_t open_at_ = 0;
     bool begin() {
+        open_at_ = steady_ms();
         if (!db.open()) {
+            db.close();
             std::lock_guard<std::mutex> lk(SH().mu);
             SH().err = db.why.empty() ? std::string("cannot open ") + DB_FILE : db.why;
             mark_changed();
             return false;
         } else {
+            if (db.fails > 0) {
+                std::cout << "Bearing history: " << DB_FILE << " is open now" << std::endl;
+                db.fails = 0;
+                std::lock_guard<std::mutex> lk(SH().mu);
+                SH().err.clear();
+            }
             load();
             lane_load();
             k_next_ = std::max<int64_t>(1, std::atoll(db.text("SELECT value FROM meta WHERE key='k_next'").c_str()));
@@ -3731,6 +3774,9 @@ struct Worker {
                 stats_all();
                 bounded_ms = ts;
             }
+            back_step();
+            // (a store that could not be opened - no room at the start, a file held: again, as the audio's and spectrum's)
+            if (!db.db && !sandbox && ts - open_at_ >= OPEN_RETRY_MS) begin();
             // (lanes by decimator: the rebuild - steps of an hour of the span, ~100 ms of them a turn; not in a playback)
             if (!sandbox) rb_retry_tick();
             if (rb_on_ && !sandbox && db.db) {
@@ -8382,6 +8428,7 @@ struct Sess {
     uint64_t entries = 0, bytes = 0;
     std::string err;
     int64_t synced = 0;                              // steady ms
+    int64_t said = 0;                                // steady ms: a failure logged last (at most one a minute)
     bool dirty = false;
     std::vector<DoaRecord> pend;                     // its rows not written yet (export thread)
     std::atomic<uint64_t> dropped{0};                // rows that found the hand-off full (HANDOFF_MAX)
@@ -9442,8 +9489,17 @@ bool session_step() {
         }
         bool wrote = false, ok = true;
         if (x.opened && !rows.empty()) {
-            ok = x.w.write(rows, &err);
-            wrote = ok;
+            // (the disk's reserve, as the stores': nothing more is added while there is less)
+            std::error_code ec;
+            const std::string dir = std::filesystem::path(x.path).parent_path().string();
+            const auto sp = std::filesystem::space(dir.empty() ? "." : dir, ec);
+            if (!ec && brec::test_free(static_cast<int64_t>(sp.available)) < FREE_RESERVE) {
+                ok = false;
+                err = "the disk is full: nothing is added - free some room";
+            } else {
+                ok = x.w.write(rows, &err);
+                wrote = ok;
+            }
         }
         const int64_t ts = steady_ms();
         bool synced = false, sync_ok = true;
@@ -9488,7 +9544,10 @@ bool session_step() {
             sess_cv.notify_all();
             more = true;   // (the next one)
         }
-        if (!ok) std::cerr << "DoaLogger: " << x.name << ": " << err << std::endl;
+        if (!ok && (!x.said || ts - x.said >= 60000)) {
+            x.said = ts;
+            std::cerr << "DoaLogger: " << x.name << ": " << err << std::endl;
+        }
     }
     return more;
 }

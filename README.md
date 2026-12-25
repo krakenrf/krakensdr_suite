@@ -647,7 +647,8 @@ Direction finding needs Coherent mode.
     next button skips silence). **Mark** (or M) adds the transmission you
     just heard to the ranges - select by ear; pressed again it takes it out.
     **Audio quality** (Setup Settings → Timeline) trades sound for disk
-    space; it applies to audio recorded from then on.
+    space; it applies to audio recorded from then on. Recording pauses while
+    less than 512 MB of the disk is free, and goes on by itself after.
   - **Recordings**: the timeline shows one recording at a time. **New**
     starts an empty one; **Recordings** → **Show** shows an earlier one (**LIVE** returns),
     **Show all** every recording on one timeline.
@@ -772,7 +773,7 @@ paused in Sweep mode.
 - **DoA Recording**: every VFO's bearings, always kept in coherent mode up to a
   size limit, or for the last hours or days (**Limits: By time**, for a big
   disk) (the **Timeline**; **Rec: Audio** at the top of the window adds the
-  audio, the settings under the gear); any span or range exported to CSV or
+  audio, the settings in Setup Settings → Timeline); any span or range exported to CSV or
   SQLite (**Export**).
 - **Voice to Text**: tick **Transcribe** on a VFO and what is said there
   is written down by a speech-to-text model running on the receiver. No

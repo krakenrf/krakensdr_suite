@@ -11308,7 +11308,7 @@ function updateFreqDisplay(freq, force = false) {
     // Find and update only the text node, preserve hover spans
     const textNode = Array.from(digit.childNodes).find(n => n.nodeType === Node.TEXT_NODE);
     if (textNode) {
-      textNode.textContent = digitVal;
+      if (textNode.data !== String(digitVal)) textNode.data = String(digitVal);
     } else {
       // Append text node if missing
       digit.appendChild(document.createTextNode(digitVal));
@@ -11998,8 +11998,8 @@ function updateSpacingFactor() {
     const radiusM = radiusMm / 1000; // Convert mm to meters
     const ucaSpacing = 2 * radiusM * Math.sin(Math.PI / numElements);
     const ucaFactor = ucaSpacing / wavelength;
-    ucaEl.innerHTML = buildSpacingInfo(
-      ucaFactor, ` (${(ucaSpacing*1000).toFixed(1)}mm)`, 2 * radiusM, wavelength);
+    const h = buildSpacingInfo(ucaFactor, ` (${(ucaSpacing*1000).toFixed(1)}mm)`, 2 * radiusM, wavelength);
+    if (ucaEl._h !== h) { ucaEl._h = h; ucaEl.innerHTML = h; }
   }
 
   // ULA: inter-element spacing is directly the spacing value,
@@ -12009,8 +12009,8 @@ function updateSpacingFactor() {
     const spacingMm = parseFloat($id('els').value) || 30;
     const spacingM = spacingMm / 1000; // Convert mm to meters
     const ulaFactor = spacingM / wavelength;
-    ulaEl.innerHTML = buildSpacingInfo(
-      ulaFactor, '', (numElements - 1) * spacingM, wavelength);
+    const h = buildSpacingInfo(ulaFactor, '', (numElements - 1) * spacingM, wavelength);
+    if (ulaEl._h !== h) { ulaEl._h = h; ulaEl.innerHTML = h; }
   }
 
   // Patch / 3D: spacing = the largest nearest-neighbour distance (as in the
@@ -45179,6 +45179,8 @@ function bhMaxApply() {
   specCovered = on;
   if (!on) specUncover();
   if (typeof lrPanelFit === 'function') lrPanelFit();
+  // (a phone's page scrolls: the panel's top, with the button that restores it, stays in sight)
+  if (on && bhLnPhone()) p.scrollIntoView({block: 'start'});
   setTimeout(() => window.dispatchEvent(new Event('resize')), 0);
 }
 // (a phone: the window as tall as the content area under the top bar - the page scrolls there, the panel is as tall as
@@ -52234,7 +52236,7 @@ function bhHmBar() {
 // watched); otherwise the CSS place - drive mode hides the column: its own --dv-ot
 function mapOffPlace() {
   const ob = $id('map-offline'), mp = $id('map-past');
-  if (!ob) return;
+  if (!ob || ob.style.display === 'none' || ob.hidden) return;
   const top = mp && !mp.hidden && mp.offsetParent ? Math.round(mp.offsetTop + mp.offsetHeight + 6) + 'px' : '';
   if (ob.style.top !== top) ob.style.top = top;
   ob.classList.toggle('below', !!top);
@@ -57429,6 +57431,7 @@ function tspPut(S, c, f) {
     }
     P = Q;
   }
+  for (const e of S.ent) if (e.c.t0 === c.t0 && e.c.per === c.per && e.c.rng) c.rng = e.c.rng;
   tspCut(S, c.t0, c.t1, e => e.f === f && e.c.per < c.per);
   for (const [r0, r1] of P) S.ent.push({c, r0, r1, f});
   S.ent.sort((x, y) => tspT(x.c, x.r0) - tspT(y.c, y.r0));
@@ -57560,7 +57563,7 @@ function tspPump(S, C, B, H, W) {
   const Q = S.kind === 'rx' && tspHas() ? bhStatus.spectrum : null;
   const per = W.c ? W.c.per : Q && +Q.ram_from > 0 && C.t >= Q.ram_from ? 50 : Q ? 1000 / (+Q.rate || 1) : 1000;
   const back = Math.min(TSP_SPAN, Math.max(5000, (H + 2) * Math.max(B, per))), sp = Math.max(1, C.sp);
-  const lead = Math.min(TSP_SPAN, TSP_LEAD * sp * (C.play ? 1 : 0.5));
+  const lead = Math.min(TSP_SPAN, C.play ? TSP_LEAD * sp : TSP_LEAD * 0.5);
   const lim = S.kind === 'rx' ? bhNow() * 1000 + 500 : Infinity;
   const edgeOk = a => !(S.edge > 0 && a >= S.edge && now - S.edgeAt < TSP_EDGE);
   // (the end of what is known below t)
@@ -57624,11 +57627,9 @@ async function tspZip(S, F, dir, B) {
   for (let i = 0; i < Z.length; i++) {
     const f = Z[i], end = Number.isFinite(f.t1) ? f.t1 : i + 1 < Z.length && Number.isFinite(Z[i + 1].t0) ? Z[i + 1].t0 : Infinity;
     if (Number.isFinite(f.t0) && (f.t0 - 1000 >= F.b || end + 1000 <= F.a)) continue;
-    if (!f.idx) {
-      f.idx = [];
-      try { await tspIndex(f); } catch (e) { tspBad(S); }   // (what was read before the damage: kept)
-      if (F.dropped) return;
-    }
+    if (!f.ixp) { f.idx = []; f.ixp = tspIndex(f).catch(() => { tspBad(S); }); }
+    await f.ixp;
+    if (F.dropped) return;
     for (const x of f.idx) if (x.t0 < F.b && x.t1 > F.a) list.push({t0: x.t0, t1: x.t1, per: x.per, get: async B => tspChunk(new Uint8Array(await f.blob.slice(x.o, x.o + x.len).arrayBuffer()), B)});
   }
   await tspFill(S, F, list, F.a, F.b, dir, B);
@@ -57640,11 +57641,12 @@ async function tspIndex(f) {
     z = new Blob([await tspInflate(z, f.en.us, 'deflate-raw')]);
   }
   f.blob = z;
-  const h = new DataView(await z.slice(0, 24).arrayBuffer());
+  const all = z.size <= 64e6 ? new DataView(await z.arrayBuffer()) : null;   // (one read: a file is ~16 MB at most)
+  const h = all || new DataView(await z.slice(0, 24).arrayBuffer());
   if (h.byteLength < 24 || !tspMagic(h, 0, 'KSP1')) throw new Error('damaged');
   const n = h.getUint32(4, true);
   for (let k = 0, o = 24; k < n; k++) {
-    let v = new DataView(await z.slice(o, o + 16384).arrayBuffer());
+    let v = all ? new DataView(all.buffer, Math.min(o, z.size)) : new DataView(await z.slice(o, o + 16384).arrayBuffer());
     if (v.byteLength < 16) throw new Error('damaged');
     const len = v.getUint32(0, true), jl = v.getUint32(8, true);
     if (o + 4 + len > z.size || jl > len) throw new Error('damaged');
@@ -57960,7 +57962,7 @@ function tspStrip() {
 function tspSnap(zoom) {
   const P = tsp.pic, U = tsp.ui;
   if (!P || !U) return null;
-  const d = new Date(P.t), two = v => String(v).padStart(2, '0');
+  const d = new Date(P.t - (tsp.src && tsp.src.kind === 'rx' ? bhClockOff * 1000 : 0)), two = v => String(v).padStart(2, '0');   // (as bhTime)
   return {region: ['fp', 'wf-container'], layers: ['fp', 'fp-split', 'wf-container', 'tsp-fp', U.u.ctx.canvas, U.fo, U.wf.canvas, U.wf.overlay],
           cap: ['Recorded ' + `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`,
                 'Centre ' + snapMhz(P.center) + ' MHz', 'Shown ' + snapRange(P.ax[0], P.ax[1]), P.res + ' a point', zoom(tsp.zoom.level)],

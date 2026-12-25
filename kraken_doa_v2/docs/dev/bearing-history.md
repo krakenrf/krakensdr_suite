@@ -347,7 +347,7 @@ of their own, past which their oldest files are deleted.
     store (below, "What reads the archives"), so nothing is read twice;
   - archives off (`BRG_ARCH_MB:0`): the unit is deleted (the rule before,
     now in recording order) - not during the grace (below);
-  - the disk: an archive write leaves 100 MB free (`RESERVE`, as an
+  - the disk: an archive write leaves 512 MB free (`RESERVE`; 100 MB until 2026-12-26; as an
     export's) plus half the unit. Short of it: when deleting this store's
     OLDEST archive files can make that room, they go until it is there (the
     oldest data first: older than anything in the store); when it can't - the
@@ -537,7 +537,7 @@ of their own, past which their oldest files are deleted.
     one step; its download answers 503 "busy: the archive was being changed -
     try again"). A copy waits for a writer's step (one unit). The copies' bytes
     at one time are capped at 1 GB (503 "busy: other archive downloads are being
-    prepared"); 507 when a copy would take the disk under the reserve (100 MB)
+    prepared"); 507 when a copy would take the disk under the reserve (512 MB)
     plus one rotation unit. Held copies are NOT free space (round 6, finding 4:
     counted as free, they let the disk rule archive into a disk without room
     when it filled from elsewhere meanwhile): when the disk is short, the disk
@@ -1524,7 +1524,7 @@ The exports, the legacy session and the status below still hold.)
     final sync / checkpoint and the close succeeded, and the name is still
     free (a file of that name made meanwhile is not replaced: error "was
     created meanwhile"), so a half-written export never shows; free space
-    checked first (the estimate x rows + 100 MB reserve). A read error
+    checked first (the estimate x rows + the 512 MB reserve). A read error
     (BUSY, IOERR, CORRUPT) ends it as an error, never as a shorter "done". Progress / result in the status'
     `export`; when it is done the recordings list goes to every page again
     (`take_files_changed()` -> the bh timer runs `LOG_LIST`).
@@ -6890,7 +6890,7 @@ dev machine, load 13-20, recording on): the user's store copy (40 MB + 167 MB) 5
 the temp space about the zip's size (the bearings' temporary file is there too only while it is copied in).
 The thread is niced (Linux: `setpriority` on its own thread id, nice 10; the archive thread is NOT niced - the order
 assumed it was; elsewhere it runs at normal priority). Progress, Cancel and the result in `rec.save`. Free space:
-the audio's planned bytes + the reserve (100 MB) before the bearings are read, then + the bearings' file, else
+the audio's planned bytes + the reserve (512 MB) before the bearings are read, then + the bearings' file, else
 "not enough free disk space: N MB missing" (the command itself refuses only when even the reserve is missing - the
 sizes are known after planning, a second or two into the job). The present recording can be saved: up to the
 second the command arrives.
@@ -7825,7 +7825,7 @@ should show how many days/hours of recording we have left on disk based on what 
   the same cut: the bearings' oldest kept second (`keep.cut`) - audio ending before it goes, so both cover the same
   time. A file's estimate is a lower bound (a file is deleted only when the time without it still reaches N); the
   archive parts in By time span at most N / 8 (1 h - 1 day), so what is kept past N is at most an eighth more.
-- **The disk wins - one shortfall for both stores** (fix round 1). By time has no size bound, so under 100 MiB
+- **The disk wins - one shortfall for both stores** (fix round 1). By time has no size bound, so under 512 MiB
   (`RESERVE`) + 50 MiB (`DISK_SLACK`) free the rotation pass (`bearing_rotate.cpp` `disk_cut`, every 60 s) works out
   the shortfall less what both files give back (their free pages, and pages given back but not yet cut from the file
   - WAL mode: at the next checkpoint), then walks the oldest data of BOTH stores together - the store's chunks (their
@@ -12610,7 +12610,7 @@ the status' `append` member (`v:1` the capability; `ver` +1 each time the file o
 |---|---|---|
 | `.sqlite` / `.db` (a DoA log: SQLite with `entries` and `meta` format_version 1) | a bhist append session: the legacy DoA Recording's writer (`DoaFileWriter`) on the file, the rows handed by sequence number from the load on | SQLite transactions (WAL), a checkpoint every 30 s, at the stop; the old rows are never rewritten |
 | `.csv` of this layout (the last line 17+ fields, field 14 `P<flags>`) | the same session, CSV lines appended | fsync every 30 s and at the stop |
-| `.zip` of manifest version 1 (Save as one file, Export as one file) | bearings.sqlite taken out into a working file (`<name>.app-bearings.tmp`, a session on it); every commit: a snapshot of it (`VACUUM INTO`), a new zip beside it (`<name>.app.tmp`) - the old entries copied as they are (their compressed bytes, CRC), bearings.sqlite new, the audio of every track from the load on as new parts (`audio/...opus`, from the audio store), the manifest's `audio`, `bearings.rows` and `"appended":[{t0, t1, saved}]` - fsync, `fs_replace`, the folder fsynced | a commit at most every 60 s and at most 10 % of the time (`every_s`), the last one at the stop; a crash keeps the last commit (the receiver's own store has the rest) |
+| `.zip` of manifest version 1 (Save as one file, Export as one file) | bearings.sqlite taken out into a working file (`<name>.app-bearings.tmp`, a session on it); every commit: a snapshot of it (`VACUUM INTO`), a new zip beside it (`<name>.app.tmp`) - the old entries copied as they are (their compressed bytes, CRC), bearings.sqlite new, the audio of every track from the load on as new parts (`audio/...opus`, from the audio store), the manifest's `audio`, `bearings.rows` and `"appended":[{t0, t1, saved}]` - fsync, `fs_replace`, the folder fsynced | a commit at most every 60 s, at most 10 % of the time and (2026-12-26) writing at most 100 kB/s on average (`every_s`), the last one at the stop; a crash keeps the last commit (the receiver's own store has the rest) |
 
 Refused, with a reason of at most 80 characters: not in coherent mode, during a playback, a path in the
 name, another file being written ("<x> is being written: close it first"), a DoA Recording session running, the file
@@ -12743,3 +12743,42 @@ options), Export, the storage figures and the Rec chips stay on the Timeline's t
 
 The maximise button (`#bh-maxbtn`) is a neighbour of the panel's close button (`.info-tabs`, shown with `.brg` only), no
 part of `#bh-head`: `bhHeadFit` fits the line's own buttons and no longer looks where that button went.
+
+## The disk is never filled (2026-12-26)
+
+The user: "Make sure disk writes and safe (won't wear an SD), and that it won't completely fill an SD card and cause the
+Pi to not be able to boot." A review found four ways to 0 bytes free, each reproduced on a small tmpfs. The rules now
+(`include/utils/sqlite_space.hpp`):
+
+- **One reserve, 512 MiB** (`sqspace::RESERVE`; the IQ recorder's least; 100 MiB before - less than an apt upgrade takes),
+  for the stores, archives, exports, saves and files written on. In both limit modes: under it nothing more is written,
+  the status' `err` says so, recording goes on by itself when there is room. By time cuts the oldest under it + 50 MiB.
+- **The bearing store looks too** (`Worker::disk_look`, before every write). It had no check By size: audio and spectrum
+  stopped at the reserve, the bearings wrote on to the last byte.
+- **Free pages go back in 1 MB steps, a checkpoint after each** (`sqspace::give_back`, at most 300 ms a turn of the
+  writer, `back_step`). One `incremental_vacuum` of everything freed is one transaction: its WAL grew by the bytes given
+  back. A 274 MB spectrum store with its limit lowered to 100 MB on a disk with 136 MB free: before, a 136 MB WAL, 0 bytes
+  free, every store stopped for good; now a WAL of 2.6 MB, 175 MB given back.
+- **A bearing store that could not be opened is tried again every 10 s** (`OPEN_RETRY_MS`; a reason is logged once). The
+  audio and the spectrum wait for its id: a start on a full disk had meant no recording until the next start.
+- **A zip written on**: refused, or its commit put off, unless the bearings unpacked twice + the new zip + the reserve fit
+  (looked at before anything is written). A commit writes the whole file again (123 MB for a 60 MB zip, once a minute:
+  ~7 GB an hour), so `AP_RATE` spaces them: 100 kB/s on average, a 60 MB zip every ~20 min, a small one every minute as
+  before; the last one at Close. A crash between two loses nothing: the store has the rows.
+- **A .csv / .sqlite written on** stops at the reserve (`session_step`: its rows are left out, the file's state says
+  why); its failures are logged once a minute, not at every write.
+- **Every spectrum recording deleted** removes the file also when it cannot be opened (damaged).
+- **`secure_delete=FAST`** in the three stores: Debian's SQLite writes zeros over deleted pages. At the limit, where every
+  new chunk replaces an old one, that was 4.1 bytes written a byte stored, now 3.2 (a model: 30 kB rows, WAL).
+
+**What a receiver writes** (`/proc/<pid>/io`, dev PC, 3 WBFM VFOs, 7 min each, +-20 %): bearings 65 MB an hour, + audio 97,
++ spectrum at 1 line/s 135 (126 over 10 min in the review), at 20 lines/s 283 - about 1.6 / 2.3 / 3.2 / 6.8 GB a day. No fsync a
+commit, only at the WAL's checkpoints (every 4 MB).
+
+**Not bounded**: stores set aside (another bearing store's audio / spectrum) are never trimmed; By size a full disk stops the
+newest instead of deleting the oldest; the receiver does not compare the limits (2.5 GB by default, all four) with the card;
+in Docker it runs as root, so ext4's root reserve does not hold it back - the 512 MiB does.
+
+Tests: scratch `w27` (kit `disk/`): a disk filled by another program to 90 MB, 1.5 MB, 0; kill -9 and a start on it; room
+again (By size, By time); the limit lowered; a 45 MB zip written on; a recording with 200 MB of audio deleted at 136 MB free;
+a damaged spectrum store. Not tested: a real card, a power cut.

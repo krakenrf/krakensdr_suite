@@ -15,6 +15,7 @@
 #include "geo_address.hpp"
 #include "playback.hpp"
 #include "timeline_spectrum.hpp"
+#include "utils/sqlite_space.hpp"
 #include "utils/fs_compat.hpp"
 #include "utils/json_escape.hpp"
 #include "utils/parse_num.hpp"
@@ -80,7 +81,7 @@ int64_t test_free(int64_t avail) {
 namespace {
 
 constexpr const char* FILE_NAME = "bearing_recordings.json";
-constexpr int64_t FREE_RESERVE = 100LL << 20;   // as the export: a save leaves this much of the disk free
+constexpr int64_t FREE_RESERVE = sqspace::RESERVE;   // as the export: a save leaves this much of the disk free
 
 int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -1942,6 +1943,8 @@ namespace {
 
 constexpr const char* AP_MARK = "bearing_append.json";   // (cwd) the file being written on: a crash - cleaned at the start
 constexpr int64_t AP_COMMIT_MS = 60000;                  // a zip's commit at most this often
+constexpr int64_t AP_RATE = 100;                         // ... writing at most this many bytes a ms on average: a commit
+                                                         // writes the whole file again (SD cards) - a 60 MB zip every ~20 min
 constexpr int64_t AP_DUTY = 10;                          // ... and taking at most 1/AP_DUTY of the time
 constexpr int64_t AP_SYNC_MS = 30000;                    // (bhist's session: SYNC_MS)
 
@@ -2354,6 +2357,15 @@ struct ApSpec {
 
 // ---- a zip's commit: the new zip beside it, then put in place. *added: the audio entries it holds of this session
 // (the next commit writes them again, longer); false + *why: nothing changed (the file is the old one)
+int64_t file_len(const std::string& p) {
+    std::error_code ec;
+    const auto n = std::filesystem::file_size(p, ec);
+    return ec ? 0 : static_cast<int64_t>(n);
+}
+// how long until the next commit: what one writes - the zip, the bearings' snapshot - at AP_RATE
+int64_t ap_every(const std::string& name) {
+    return std::max(AP_COMMIT_MS, (file_len(doa_recordings_dir() + "/" + name) + file_len(ap_work(name))) / AP_RATE);
+}
 bool zip_commit(const std::string& name, int64_t since, int64_t until, std::set<std::string>* added, ApSpec* aspec, int64_t deadline, int64_t* rows_out,
                 std::string* why) {
     const std::string dir = doa_recordings_dir(), path = dir + "/" + name, tmp = path + ".app.tmp", snap = path + ".app-snap.tmp",
@@ -2373,6 +2385,8 @@ bool zip_commit(const std::string& name, int64_t since, int64_t until, std::set<
     auto late = [&] { return ap_cancel.load() || (deadline && now_ms() > deadline); };
     // 1. the bearings so far: a consistent copy of the working copy (its session writes on meanwhile)
     ap_rm(snap);
+    if (const int64_t fr = free_bytes(dir), need = 2 * file_len(work) + file_len(path) + FREE_RESERVE; fr < need)   // (before anything is written)
+        return fail("not enough disk space: free " + mb_text(need - fr) + " more");
     int64_t rows = 0;
     {
         sqlite3* db = nullptr;
@@ -2607,7 +2621,7 @@ void ap_main(uint64_t id, std::string name, std::string kind, int64_t since, uin
 #endif
     std::set<std::string> added;
     ApSpec aspec;
-    int64_t next = now_ms() + AP_COMMIT_MS, every = AP_COMMIT_MS;
+    int64_t every = kind == "zip" ? ap_every(name) : AP_COMMIT_MS, next = now_ms() + every;
     uint64_t last_syncs = 0;
     auto commit = [&](int64_t deadline) {
         const int64_t t0 = now_ms();
@@ -2615,7 +2629,7 @@ void ap_main(uint64_t id, std::string name, std::string kind, int64_t since, uin
         std::string why;
         const bool ok = zip_commit(name, since, t0 / 1000 * 1000, &added, &aspec, deadline, &rows, &why);
         const int64_t took = now_ms() - t0;
-        every = std::max(AP_COMMIT_MS, took * AP_DUTY);
+        every = std::max(ap_every(name), took * AP_DUTY);
         next = now_ms() + every;
         std::error_code ec;
         const int64_t sz = static_cast<int64_t>(std::filesystem::file_size(doa_recordings_dir() + "/" + name, ec));
@@ -2773,6 +2787,7 @@ std::string cmd_append(const std::string& file, bool coherent, bool recording) {
     std::error_code ec;
     if (!std::filesystem::is_regular_file(path, ec)) return "it is no longer on the receiver";
     std::string why;
+    int64_t need = FREE_RESERVE;
     if (kind == "sqlite") why = dlog_why(path);
     else if (kind == "csv") why = csv_why(path);
     else {
@@ -2780,9 +2795,11 @@ std::string cmd_append(const std::string& file, bool coherent, bool recording) {
         geo::Json man;
         if (!z.open(path, &why)) why = "not a zip file";
         else why = zip_why(z, &man);
+        // (the bearings unpacked beside it, and at each commit a copy of them and the new zip)
+        if (const ZipIn::Ent* b = z.find("bearings.sqlite")) need += static_cast<int64_t>(std::min<uint64_t>(b->us, 4ull << 30)) * 2 + file_len(path);
     }
     if (!why.empty()) return why;
-    if (free_bytes(dir) < FREE_RESERVE) return "not enough disk space";
+    if (const int64_t fr = free_bytes(dir); fr < need) return "not enough disk space: free " + mb_text(need - fr) + " more";
     // the session from now on: a zip's opens its working copy once it is made (held until then: its rows wait)
     const std::string target = kind == "zip" ? ap_work(name) : path;
     if (kind == "zip") ap_rm(target);
@@ -2804,7 +2821,7 @@ std::string cmd_append(const std::string& file, bool coherent, bool recording) {
         ap.state = kind == "zip" ? "opening" : "writing";
         ap.since = since;
         ap.sid = sid;
-        ap.every_ms = kind == "zip" ? AP_COMMIT_MS : AP_SYNC_MS;
+        ap.every_ms = kind == "zip" ? ap_every(name) : AP_SYNC_MS;
         ap_pin_locked();
         std::error_code e2;
         ap.bytes = static_cast<int64_t>(std::filesystem::file_size(path, e2));

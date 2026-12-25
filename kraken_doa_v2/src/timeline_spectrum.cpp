@@ -16,6 +16,7 @@
 #include "globals.hpp"
 #include "message_builders.hpp"
 #include "playback.hpp"
+#include "utils/sqlite_space.hpp"
 #include "utils/disk_util.hpp"
 #include "utils/json_escape.hpp"
 #include "utils/parse_num.hpp"
@@ -48,7 +49,7 @@ namespace {
 const char* const DB_FILE = "timeline_spectrum.sqlite";
 const char* const DB_STEM = "timeline_spectrum";
 constexpr int FORMAT = 1;
-constexpr int64_t RESERVE_BYTES = 100LL << 20;     // the disk keeps this much free (baud's, rot::RESERVE)
+constexpr int64_t RESERVE_BYTES = sqspace::RESERVE;     // the disk keeps this much free (baud's, rot::RESERVE)
 constexpr int64_t DISK_SLACK = 50LL << 20;         // (rot::DISK_SLACK)
 constexpr double TRIM_TO = 0.95;                   // the limit trims down to this share of it
 constexpr int TRIM_BATCH = 20, TRIM_BATCHES = 25;  // chunks a transaction, transactions a pass
@@ -640,6 +641,7 @@ struct Store {
             "PRAGMA auto_vacuum=INCREMENTAL;"
             "PRAGMA journal_mode=WAL;"
             "PRAGMA synchronous=NORMAL;"
+            "PRAGMA secure_delete=FAST;"   // (deleted pages not written over with zeros: SD cards)
             "PRAGMA journal_size_limit=4194304;"
             "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);"
             "CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY, t INTEGER NOT NULL, t_end INTEGER NOT NULL, n INTEGER NOT NULL,"
@@ -883,7 +885,12 @@ struct Writer {
     void give_back(int64_t limit) {   // free pages past a tenth of the limit
         const int64_t ps = scalar(st.db, "PRAGMA page_size"), fl = scalar(st.db, "PRAGMA freelist_count");
         if (ps <= 0 || fl * ps <= limit / 10) return;
-        st.exec(("PRAGMA incremental_vacuum(" + std::to_string(std::max<int64_t>(1, fl - limit / 20 / ps)) + ")").c_str());
+        back_to = limit / 20 / ps;
+        back_step();
+    }
+    int64_t back_to = -1;   // free pages to keep, the rest being given back (-1: nothing to do)
+    void back_step() {      // (a part of it each turn of the writer)
+        if (back_to >= 0 && (!st.db || !sqspace::give_back(st.db, back_to, 300))) back_to = -1;
     }
     void spare_back() {   // (By time, a tight disk) every free page, a step at a time
         for (int i = 0; i < 400; i++) {
@@ -982,9 +989,10 @@ struct Writer {
             clear_mem();
         }
         ensure_open(false);
-        if (st.db) {
-            // the file itself goes: at once whatever its size (rows deleted: every page of it read and written). Held by
-            // a reader (Windows): the rows
+        std::error_code fec;
+        if (st.db || std::filesystem::exists(DB_FILE, fec)) {
+            // the file itself goes: at once whatever its size (rows deleted: every page of it read and written) - also one
+            // that can't be opened (damaged, no room). Held by a reader (Windows): the rows
             g_have_file = false;
             st.close();
             std::error_code ec;
@@ -994,6 +1002,8 @@ struct Writer {
                 if (!ec) std::filesystem::remove(std::string(DB_FILE) + x, e2);
             }
             tried = false;
+            st.why.clear();
+            set_err();
             if (ec) {
                 ensure_open(false);
                 if (st.exec("DELETE FROM chunks")) give_back(1);
@@ -1138,6 +1148,7 @@ struct Writer {
             check_reserve(false);
             commit();
             bound();
+            back_step();
             publish(taken, am);
         }
         st.close();

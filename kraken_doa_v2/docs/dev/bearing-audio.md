@@ -140,7 +140,7 @@ orchestrating session). The implementers add their own sections after it
 - `BRG_AUD_MB` limits its size (used bytes): past the limit the oldest audio
   (smallest `t_ms`, any track) is deleted until it is under 95 %. The newest
   60 s are never deleted by the limit. No archives.
-- Disk reserve 100 MiB free (looked at every 5 s, so up to 5 s of audio
+- Disk reserve 512 MiB free (100 until 2026-12-26: bearing-history.md, "The disk is never filled"; looked at every 5 s, so up to 5 s of audio
   more): below it nothing is written and the status'
   `audio.err` says so; recording resumes by itself.
 - `BRG_HIST_DELETE:<vfo|-1>` also deletes the audio of the tracks it deletes.
@@ -366,7 +366,7 @@ newer page on a receiver without them shows `bytes` of `mb` only):
 
 ```
 "rate": <bytes / h | -1>, "rate_s": <s>, "wrote": <bytes>, "wrote_s": <s>,
-"last_w": <epoch s | 0>, "free": <bytes | -1>, "reserve": 104857600,
+"last_w": <epoch s | 0>, "free": <bytes | -1>, "reserve": 536870912,
 "cut": <epoch s | 0>
 ```
 
@@ -1423,7 +1423,7 @@ stacks). Now:
   beside it renames the copy (`rescue`); a packed store drops what is left
   of the log (`tidy`).
 - Disk: it begins only with room for what the copy still needs (the old
-  file's used bytes less the copy's) plus the 100 MiB reserve and 32 MiB
+  file's used bytes less the copy's) plus the 512 MiB reserve and 32 MiB
   (`PACK_MARGIN`); it gives up (the copy deleted, the triggers dropped, the
   old file as it was) when the room shrinks below the reserve; either way
   it looks again after 10 min. Never in a playback's sandbox.

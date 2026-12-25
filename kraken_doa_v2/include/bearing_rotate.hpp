@@ -35,6 +35,7 @@
 // them are deleted (units, oldest first), then the files before them; the
 // archives have no size bound; the disk's reserve still wins (oldest first).
 
+#include "utils/sqlite_space.hpp"
 #include "bearing_archive.hpp"
 
 #include <atomic>
@@ -58,7 +59,7 @@ constexpr int64_t UNIT_ID_MAX = 8LL << 20;    // (fix round 1, F1) and its IDs' 
                                               // keeps what it writes in memory - 1.2 MB of them a minute at 500 talkers:
                                               // a unit of ~7 minutes then. (Round 2, G4: 8 MB, not 2 - 4x fewer
                                               // segments; the step's added peak 24 MB at 3,000 talkers, its 5 MB rows)
-constexpr int64_t RESERVE = 100LL << 20;      // free disk an archive write leaves
+constexpr int64_t RESERVE = sqspace::RESERVE; // free disk an archive write leaves
 constexpr int64_t CHUNK_MS = 60000;           // a new chunk every this much writing (steady clock)
 constexpr int64_t CHUNK_BYTES = 1 << 20;      // ... or when it holds about this much (a unit is at least one chunk)
 constexpr double UNIT_FRAC = 0.04;            // with archives on a unit takes at most this share of the archive limit

@@ -24,6 +24,7 @@
 #include "globals.hpp"
 #include "playback.hpp"
 #include "signal_processing/music_processor.hpp"
+#include "utils/sqlite_space.hpp"
 #include "utils/disk_util.hpp"
 #include "utils/fs_compat.hpp"
 #include "utils/json_escape.hpp"
@@ -85,7 +86,7 @@ constexpr size_t PENDING_MAX = 64;           // chunks per VFO waiting for their
 constexpr int64_t PEND_MAX_MS = 60000;       // ... and this long at most (then decided as they stand)
 constexpr double QUEUE_S = 3.0;              // input per VFO waiting for the dsp thread at most ...
 constexpr size_t QUEUE_BYTES = 16u << 20;    // ... and every VFO's together
-constexpr int64_t RESERVE_BYTES = 100LL << 20;   // the disk keeps this much free (rot::RESERVE, voice2text's)
+constexpr int64_t RESERVE_BYTES = sqspace::RESERVE;   // the disk keeps this much free (rot::RESERVE)
 constexpr int64_t TRIM_BATCH = 400;          // chunks deleted per transaction by the limit
 constexpr int TRIM_BATCHES = 25;             // ... and per pass (the writer goes on between passes)
 constexpr double TRIM_TO = 0.95;             // the limit trims down to this share of it
@@ -1746,6 +1747,7 @@ struct Store {
             "PRAGMA auto_vacuum=INCREMENTAL;"
             "PRAGMA journal_mode=WAL;"
             "PRAGMA synchronous=NORMAL;"
+            "PRAGMA secure_delete=FAST;"   // (deleted pages not written over with zeros: SD cards)
             "PRAGMA journal_size_limit=4194304;"
             "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);"
             "CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY, track INTEGER NOT NULL, t INTEGER NOT NULL, t_end INTEGER NOT NULL,"
@@ -3388,9 +3390,12 @@ struct Writer {
     void give_back(int64_t limit) {
         const int64_t ps = Store::scalar(st.db, "PRAGMA page_size"), fl = Store::scalar(st.db, "PRAGMA freelist_count");
         if (ps <= 0 || fl * ps <= limit / 10) return;
-        const int64_t keep = limit / 20 / ps;
-        const std::string sql = "PRAGMA incremental_vacuum(" + std::to_string(std::max<int64_t>(1, fl - keep)) + ")";
-        st.exec(sql.c_str());
+        back_to = limit / 20 / ps;
+        back_step();
+    }
+    int64_t back_to = -1;   // free pages to keep, the rest being given back (-1: nothing to do)
+    void back_step() {      // (a part of it each turn of the writer; a store being packed: its copy has none)
+        if (back_to >= 0 && (!st.db || !sqspace::give_back(st.db, back_to, 300))) back_to = -1;
     }
 
     // a deletion: the audio before `cut` (and `and_where`) goes - a chunk across
@@ -3758,6 +3763,7 @@ struct Writer {
                 env_up_pass(et);   // (format 1 rows made again: what the dirty minutes left of the pass' budget)
             }
             bound();
+            back_step();
             stats(false);
             rate_tick();
             segs_idle(false);

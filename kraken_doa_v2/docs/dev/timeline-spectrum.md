@@ -177,3 +177,16 @@ places are read on first use, then only the chunks needed. A damaged chunk or fi
 | `t6` | a zip with spectrum (stored, deflated, no manifest rows), without, damaged; 8x and 500x |
 | `t7` | the bar's longest words at four widths, a finger, the camera, the divider, with recorded audio |
 | `r2`, `r3` | the real receiver: recorded, played, saved as one file, opened, deleted; a zip written on (`r3`) |
+
+## 9. Final check (2026-12-26)
+
+The disk: bearing-history.md, "The disk is never filled". The page:
+- `tspZip` waits for a file's one index read (`f.ixp`): a second question during it had taken the half-read index for the
+  whole and marked the place empty for good ("No spectrum recorded" in an opened zip). The index is read in one go
+  (`tspIndex`, up to 64 MB): 0.26 s instead of 0.6 - 1.2 s for 320 chunks.
+- `tspPut`: the growing chunk read again keeps its first contrast range (lines already drawn no longer change colour).
+- Paused at 20x / 50x the fetch ahead no longer scales with the speed (a click at 50x: 4.1 MB -> 0.3 MB).
+- The camera's caption uses the Timeline's clock (`bhClockOff`).
+- LIVE, any page: the frequency digits and the spacing notes are written only when they change - they had been at every
+  spectrum frame, each a layout (main thread 239 -> 166 ms a second, software drawing).
+- A phone: the Timeline expanded scrolls to its top, so the restore button stays in sight.
