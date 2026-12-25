@@ -440,6 +440,7 @@ private:
     // raw mode with the samples in wide_raw_ (16-bit, same layout as raw_)
     std::atomic<bool> want_wide_{false};
     bool wide_ = false;
+    void put16(const std::complex<float>* const* ch, int m, size_t n, float scale, uint64_t pos);
     std::vector<std::complex<int16_t>> wide_raw_;
     // a granted longer stream (rate <= RAW_MAX_RATE): raw mode with the samples
     // as 16-bit in wide_raw_ (x keep_scale_), raw_cap_ = the grant

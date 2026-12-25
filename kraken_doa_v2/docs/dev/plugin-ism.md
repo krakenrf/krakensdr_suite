@@ -146,6 +146,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   (7 devices, bursts ~40 % of the time; the 19 MB/s pipe included), ~7 %
   with 5 devices; kraken_doa no busier than with a 240 kHz VFO (no
   decimation at 2.4 MHz)
+- A burst's segment (`make_segment`: combine the antennas, mix, decimate) in
+  loops that vectorise, its FIR as eight partial sums (`dot`; 2026-12-25):
+  `ism-six-devices` 0.68 -> 0.55 s of CPU for its 6 s (PC), the same output
 - Generator in the repo (2026-10-16): `tools/ism_gen.py` (streamed 2.4 MHz
   scene, real framing + checks) + `tools/scene_six.json` = playback
   `ism-six-devices` (EV1527, PT2262, Acurite 592TXR, LaCrosse

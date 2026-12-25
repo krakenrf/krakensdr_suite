@@ -36,6 +36,7 @@
 #include "utils/ring_buffer.hpp"
 #include "utils/raw_data_buffer.hpp"
 #include "utils/sample_pool.hpp"
+#include "utils/pack16.hpp"
 #include "utils/iq_converter.hpp"
 #include "utils/iq_shm.hpp"
 #include "channel_manager.hpp"
@@ -1466,7 +1467,7 @@ void DataReceiver::decimation_processor_thread() {
                     // mode (each VFO has its own tuner), nor with DoA and
                     // beamforming off (one channel decimated); those decode
                     // the one channel as before
-                    const std::complex<int16_t>* mc = nullptr;
+                    std::vector<std::complex<int16_t>>* mc = nullptr;   // (push takes its memory)
                     int mc_m = 0;
                     const auto& chs = result.decimated_data.channels;
                     const size_t n = src ? src->size() : 0;
@@ -1478,14 +1479,10 @@ void DataReceiver::decimation_processor_thread() {
                         if (ok) {
                             thread_local vector<complex<int16_t>> mcbuf;
                             mcbuf.resize(n * static_cast<size_t>(m));
-                            const float sc = dig::DigitalDecoder::MC_SCALE;
-                            auto s16 = [](float v) { return static_cast<int16_t>(std::clamp(v, -32767.0f, 32767.0f)); };
-                            for (int k = 0; k < m; k++) {
-                                const complex<float>* q = chs[static_cast<size_t>(k)].samples.data();
-                                for (size_t i = 0; i < n; i++)
-                                    mcbuf[i * static_cast<size_t>(m) + static_cast<size_t>(k)] = {s16(q[i].real() * sc), s16(q[i].imag() * sc)};
-                            }
-                            mc = mcbuf.data();
+                            const complex<float>* q[8];
+                            for (int k = 0; k < m; k++) q[k] = chs[static_cast<size_t>(k)].samples.data();
+                            pack16::pack<false>(q, m, n, dig::DigitalDecoder::MC_SCALE, mcbuf.data());
+                            mc = &mcbuf;
                             mc_m = m;
                         }
                     }
@@ -1524,14 +1521,11 @@ void DataReceiver::decimation_processor_thread() {
                                 for (int k = 0; k < m; k++) ok = ok && o.channels[static_cast<size_t>(k)].samples.size() >= a.n;
                                 if (ok) {
                                     st.mcbuf.resize(a.n * static_cast<size_t>(m));
-                                    const float sc = dig::DigitalDecoder::MC_SCALE;
-                                    auto s16 = [](float v) { return static_cast<int16_t>(std::clamp(v, -32767.0f, 32767.0f)); };
-                                    for (int k = 0; k < m; k++) {
-                                        const complex<float>* q = o.channels[static_cast<size_t>(k)].samples.data();
-                                        for (size_t i = 0; i < a.n; i++)
-                                            st.mcbuf[i * static_cast<size_t>(m) + static_cast<size_t>(k)] = {s16(q[i].real() * sc), s16(q[i].imag() * sc)};
-                                    }
+                                    const complex<float>* q[8];
+                                    for (int k = 0; k < m; k++) q[k] = o.channels[static_cast<size_t>(k)].samples.data();
+                                    pack16::pack<false>(q, m, a.n, dig::DigitalDecoder::MC_SCALE, st.mcbuf.data());
                                     a.mc = st.mcbuf.data();
+                                    a.mc_take = &st.mcbuf;
                                     a.mc_m = m;
                                 }
                             }

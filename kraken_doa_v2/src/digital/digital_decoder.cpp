@@ -2514,7 +2514,7 @@ void DigitalDecoder::deliver_talker(const TalkerSpan& s) {
 }
 
 void DigitalDecoder::push(const std::complex<float>* x, size_t n, float rate_hz, double rf_hz, uint64_t pos,
-                          const std::complex<int16_t>* mc, int mc_m, int bw_hz, const AuxStream* aux, size_t naux,
+                          std::vector<std::complex<int16_t>>* mc, int mc_m, int bw_hz, const AuxStream* aux, size_t naux,
                           bool cal) {
     // n = 0 with internal streams: the VFO has no samples this block (the
     // beamformer held them back) - its internal streams still go, so they
@@ -2545,8 +2545,8 @@ void DigitalDecoder::push(const std::complex<float>* x, size_t n, float rate_hz,
     b.bw = bw_hz;
     b.cal = cal;
     b.dur = static_cast<double>(n) / rate_hz;
-    if (mc && mc_m >= 2) {
-        b.mc.assign(mc, mc + n * static_cast<size_t>(mc_m));
+    if (mc && mc_m >= 2 && mc->size() >= n * static_cast<size_t>(mc_m)) {
+        b.mc.swap(*mc);
         b.m = mc_m;
     }
     if (!aux || !internal_streams_) naux = 0;
@@ -2559,10 +2559,10 @@ void DigitalDecoder::push(const std::complex<float>* x, size_t n, float rate_hz,
             a.pos = aux[k].pos;
             a.m = 0;   // (a finished block's, take_block)
             a.x.clear();
-            a.mc.clear();
             if (aux[k].x) a.x.assign(aux[k].x, aux[k].x + aux[k].n);
             if (aux[k].mc && aux[k].mc_m >= 2) {
-                a.mc.assign(aux[k].mc, aux[k].mc + aux[k].n * static_cast<size_t>(aux[k].mc_m));
+                if (aux[k].mc_take) a.mc.swap(*aux[k].mc_take);
+                else a.mc.assign(aux[k].mc, aux[k].mc + aux[k].n * static_cast<size_t>(aux[k].mc_m));
                 a.m = aux[k].mc_m;
             }
         }
@@ -2587,8 +2587,7 @@ DigitalDecoder::Block DigitalDecoder::take_block() {
     }
     // (aux keeps its entries: push fills or drops them)
     b.x.clear();
-    b.mc.clear();
-    b.m = b.am = 0;
+    b.m = b.am = 0;   // (mc keeps its size: b.m says whether it counts)
     b.cal = false;
     b.lost = b.lost_pos = 0;
     return b;
