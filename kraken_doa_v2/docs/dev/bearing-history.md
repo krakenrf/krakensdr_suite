@@ -6625,7 +6625,7 @@ older page ignores it; this page on an older receiver shows the old "Since" line
 - `BRG_REC_LIST` (answered to the asking page only, websocket_server.cpp): `{"brg_rec":{"ver","now","cur",
   "oldest_b","oldest_a","recs":[newest first, at most 500: {"id","name","t0","start","t1" (null: the present one),
   "present"?,"del_at" (ms: when it may be deleted),"bk"?,"ak"?,"saved"?,"saved_bytes"?,"deleting"?,"del_pct"?,"part"?,"del_stopped"?,"saving"?,
-  "bb"?,"ab"?}],"more":n,"settle_s"}}` (round 4: `deleting` with `del_pct` while its delete runs or waits to go on;
+  "bb"?,"ab"?,"sb"?}],"more":n,"settle_s"}}` (round 4: `deleting` with `del_pct` while its delete runs or waits to go on;
   `settle_s` = `SETTLE_S`; round 5: a partly deleted recording - its delete stopped part way - `"part":true` and
   `del_stopped` (why, in a person's words: what is wrong and what to do); an older page shows `del_stopped` alone, as
   before; `saved` only while the file exists - checked at each list, so a zip deleted by the files list, by hand or
@@ -6634,7 +6634,8 @@ older page ignores it; this page on an older receiver shows the old "Since" line
   list's count while the list is as new as the status (`ver`), else the status' `n` - an acknowledgement's list comes
   up to ~1.4 s before the next status, and for that moment they disagreed (measured: 4-15 of ~78 samples at 50 ms
   after a New recording, 0.05-0.78 s; now 0).
-  `bb` / `ab` (round 3): about how many bytes of bearings and of audio it holds - absent until figured:
+  `bb` / `ab` (round 3) / `sb` (2026-12-25): about how many bytes of bearings, of audio, of the Timeline's spectrum
+  (`tspec::span_bytes`) it holds - absent until figured:
   - figured on a thread of its own (`size_main`, niced as the save), never on the uWS loop, with the stores' own
     read-only connections: `bhist::span_bytes` (the store's `chunks` table - a row a minute or a MB of writing, its
     bytes - and this store's archive files from the status' listing, each in proportion to its overlap with the

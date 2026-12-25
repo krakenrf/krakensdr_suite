@@ -538,7 +538,8 @@ went under at each moment.
 | `BRG_SPEC_DELETE` | Delete every line, stored and in memory. Refused during a playback. `BRG_HIST_DELETE:-1` does it too. |
 | `BRG_AUD_Q:<req>:<track>:<t0_ms>:<t1_ms>` | `{"brg_aud":{req, track, t0, t1, res, final, runs:[[a_ms, b_ms], ...]}}` to this connection: where audio of the track exists in `[t0, t1)` (<= 2000 entries, stretches closer than `res` ms merged). One question per connection waits; a newer one replaces it. A malformed question gets no answer. |
 
-The `brg_hist` status gains `audio`: `{on, mb, bytes, oldest, newest (epoch
+The `brg_hist` status has `spectrum` where the receiver knows `BRG_SPEC*`
+(`docs/dev/timeline-spectrum.md`, section 3). It gains `audio`: `{on, mb, bytes, oldest, newest (epoch
 s), rec: [VFO ids being recorded], dropped, err, final, env}`; a receiver without
 it has no bearing audio. `kbps` (2026-12-18, last member): the Audio quality in force (`BRG_AUD_KBPS`) - absent: a receiver
 without the setting (16 kbit/s, fixed). `env`: 1 the receiver answers `BRG_AUD_ENV`, 2 also its
@@ -587,7 +588,7 @@ belongs to one recording; `rec` = `{"v":1,"ver","n","cur":{"id","name",
 `BRG_REC_NEW:<name>`, `BRG_REC_NAME:<id>:<name>`, `BRG_REC_DELETE:<id>` (not
 the present one; an older receiver refuses it until 230 s after its end),
 `BRG_REC_SAVE:<id>` (a zip into the recordings folder: bearings.sqlite,
-audio/*.opus, manifest.json), `BRG_REC_SAVE_CANCEL`; questions answered to the
+audio/*.opus, spectrum/*.ksp, manifest.json), `BRG_REC_SAVE_CANCEL`; questions answered to the
 asking socket:
 `BRG_REC_LIST` -> `{"brg_rec":{..,"recs":[..]}}` (newest first, at most 500),
 `BRG_REC_DELQ:<id>` -> `{"brg_rec_delq":{..}}` (what a delete leaves in the

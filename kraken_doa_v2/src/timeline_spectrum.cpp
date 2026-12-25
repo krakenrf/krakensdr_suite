@@ -1163,7 +1163,7 @@ struct Span {
 std::vector<Piece> join(const std::vector<Piece>& first, const std::vector<Piece>& second) {
     std::vector<Span> cover;   // (disjoint, ascending)
     std::vector<Span> v;
-    for (const Piece& p : first) v.push_back({p.t0 - 1000 / p.rate, p.t1});   // (a line stands for the time since the one before)
+    for (const Piece& p : first) v.push_back({p.t0 - 1000 / p.rate + TICK_MS / 2, p.t1});   // (a line stands for the ticks since the one before)
     std::sort(v.begin(), v.end(), [](const Span& x, const Span& y) { return x.t0 < y.t0; });
     for (const Span& s : v) {
         if (!cover.empty() && s.t0 - cover.back().t1 <= COVER_GAP_MS) cover.back().t1 = std::max(cover.back().t1, s.t1);
