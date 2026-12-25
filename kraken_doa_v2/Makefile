@@ -234,6 +234,7 @@ APP_SRCS = \
 	$(SRCDIR)/rdf_mapper.cpp \
 	$(SRCDIR)/bearing_history.cpp \
 	$(SRCDIR)/bearing_audio.cpp \
+	$(SRCDIR)/timeline_spectrum.cpp \
 	$(SRCDIR)/bearing_recs.cpp \
 	$(SRCDIR)/bearing_rotate.cpp \
 	$(SRCDIR)/bearing_archive.cpp \

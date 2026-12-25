@@ -36,6 +36,7 @@
 #include "rdf_mapper.hpp"
 #include "bearing_history.hpp"
 #include "bearing_audio.hpp"
+#include "timeline_spectrum.hpp"
 #include "bearing_recs.hpp"
 #include "vfo_level.hpp"
 #include "array_cal.hpp"
@@ -402,6 +403,7 @@ int main(int argc, char* argv[]) {
             const long long v = std::strtoll(c.c_str() + 11, &end, 10);
             if (end == c.c_str() + 11 || *end != 0 || !bhist::set_keep_h(v, false)) bhist::set_keep_h(0, false);
             baud::set_time_rule(bhist::keep_h() > 0, 0);
+            tspec::set_time_rule(bhist::keep_h() > 0, 0);
         } else if (c.rfind("BRG_HIST_IDS:", 0) == 0) {
             bhist::set_ids_enabled(std::atoi(c.c_str() + 13) != 0);
         } else if (c.rfind("BRG_AUD_MB:", 0) == 0) {
@@ -413,6 +415,20 @@ int main(int argc, char* argv[]) {
             else baud::set_max_mb(std::clamp(v, baud::MIN_MB, baud::MAX_MB));
         } else if (c.rfind("BRG_AUD:", 0) == 0) {
             baud::set_enabled(std::atoi(c.c_str() + 8) != 0);
+        } else if (c.rfind("BRG_SPEC_MB:", 0) == 0) {
+            // (the Timeline's spectrum: the same - known before its first line and its first trim)
+            char* end = nullptr;
+            const double v = std::strtod(c.c_str() + 12, &end);
+            if (end == c.c_str() + 12 || *end != 0 || !is_finite_value(v)) tspec::set_max_mb(tspec::DEFAULT_MB);
+            else tspec::set_max_mb(std::clamp(v, tspec::MIN_MB, tspec::MAX_MB));
+        } else if (c.rfind("BRG_SPEC_RATE:", 0) == 0) {
+            char* end = nullptr;
+            const long v = std::strtol(c.c_str() + 14, &end, 10);
+            if (end == c.c_str() + 14 || *end != 0 || v < 1 || v > 1000 || !tspec::set_rate(static_cast<int>(v))) tspec::set_rate(1);
+        } else if (c.rfind("BRG_SPEC_RAM:", 0) == 0) {
+            tspec::set_ram(std::atoi(c.c_str() + 13) != 0);
+        } else if (c.rfind("BRG_SPEC:", 0) == 0) {
+            tspec::set_enabled(std::atoi(c.c_str() + 9) != 0);
         } else if (c.rfind("LOG_INTERVAL:", 0) == 0) {
             // missing, damaged (the settings file writes a non-number as 0) or
             // non-positive: the 1 s default, not every frame
@@ -424,6 +440,8 @@ int main(int argc, char* argv[]) {
     bhist::start();
     // its audio (bearing_audio.hpp): the store opens once the bearing store's id is known
     baud::start();
+    // the Timeline's spectrum (timeline_spectrum.hpp): its store too
+    tspec::start();
     // its recordings (bearing_recs.hpp): the marks of the store's recordings, a save's leftovers removed
     brec::start();
 
@@ -578,6 +596,7 @@ int main(int argc, char* argv[]) {
     declog::stop();
     brec::stop();      // a recording being saved: cancelled (its temporary file removed)
     baud::stop();      // its last chunks written (before the bearing history: its tracks pair them)
+    tspec::stop();     // its last lines written
     bhist::stop();     // its last rows written (frame() ignores what rdfmap still sends)
     rdfmap::stop();
     vlvl::stop();

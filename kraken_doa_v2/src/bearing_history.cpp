@@ -5,6 +5,7 @@
 #include "bearing_history.hpp"
 #include "bearing_archive.hpp"
 #include "bearing_audio.hpp"
+#include "timeline_spectrum.hpp"
 #include "bearing_rotate.hpp"
 #include "bearing_ids.hpp"
 #include "bearing_recs.hpp"
@@ -3641,6 +3642,7 @@ struct Worker {
                 aud_by_time = lims_parse(g_gr.on ? looser_text(g_gr.applied, now) : now, &l) && (l.keep_h > 0 || l.amb < 0);
             }
             baud::set_time_rule(aud_by_time, 0);
+            tspec::set_time_rule(aud_by_time, 0);
             grace_count();
             // the store whose archives these are (a new store continues them - migrate3)
             {
@@ -9851,6 +9853,15 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
         const int64_t fr = p.free_bytes();
         tight = fr >= 0 && fr < rot::RESERVE + rot::DISK_SLACK;
         if (tight && !baud::disk_items(&p.aud_min, &p.aud_spare)) p.aud_min.clear();
+        // (the Timeline's spectrum with it: its minutes added to the audio's - the same cut goes for both)
+        std::vector<std::pair<int64_t, int64_t>> sm;
+        int64_t ss = 0;
+        if (tight && tspec::disk_items(&sm, &ss) && !sm.empty()) {
+            std::map<int64_t, int64_t> all(p.aud_min.begin(), p.aud_min.end());
+            for (const auto& [t, b] : sm) all[t] += b;
+            p.aud_min.assign(all.begin(), all.end());
+        }
+        p.aud_spare += ss;
     }
     g_disk_tight = tight;
     static int64_t disk_at_ms = 0, disk_t = 0;   // (the last disk cut: when, its second - this thread only)
@@ -9898,6 +9909,7 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
         const int64_t tc = p.keep_s > 0 && r.kept_s >= 0 ? r.cut_s : 0;
         const int64_t dc = std::max(r.disk_t, disk_t);   // (the last disk cut holds while the disk is tight)
         baud::set_time_rule(L.keep_h > 0 || L.amb < 0, std::max(tc, dc) * 1000, dc > tc, tight);
+        tspec::set_time_rule(L.keep_h > 0 || L.amb < 0, std::max(tc, dc) * 1000, tight, L.keep_h);
     }
     if (g_need_recover) {
         std::lock_guard<std::mutex> lk(SH().mu);
@@ -12383,7 +12395,7 @@ void span_job(const SpanDel d, const SpanDone done, const SpanProgress prog, con
             if (!af.open(arch::dir_path() + "/" + fi.name, false, &e) || af.drop_check(d.a, d.b, &e) < 0) return fail(arch_words(fi.name, e));
         }
         // the audio store
-        if (!baud::store_writable(&err)) return fail(err);
+        if (!baud::store_writable(&err) || !tspec::store_writable(&err)) return fail(err);
         // (N5) the seconds the archives keep of the edge minutes (read now: a block across an edge is never removed);
         // (round 6, F1) then every archive file of the store readable - the directory's recount reads them all
         if (sqlite3* ro = del_ro()) {
@@ -12428,9 +12440,10 @@ void span_job(const SpanDel d, const SpanDone done, const SpanProgress prog, con
     // 4. the lanes
     if ((r = step(del_lanes_step, &err)) == 3) return finish(SpanEnd::stopped, "stopping", 0);
     if (r < 0) return fail(err);
-    // 5. the audio (its own store and thread, in its own steps) - done only when the audio store says so
+    // 5. the audio, then the Timeline's spectrum (their own stores and threads, in their own steps) - done only when the
+    // store says so
     pct(55);
-    for (int tries = 0;; tries++) {
+    for (int store = 0, tries = 0; store < 2; tries++) {
         auto aj = std::make_shared<baud::SpanJob>();
         auto st = std::make_shared<std::atomic<int>>(-1);   // (-1 running; else the code)
         auto why = std::make_shared<std::string>();
@@ -12446,20 +12459,24 @@ void span_job(const SpanDel d, const SpanDone done, const SpanProgress prog, con
         aj->prog = [apct](int p) { apct->store(p); };
         int code = 2;
         std::string w;
-        if (baud::delete_span(d.a * 1000, d.b * 1000, aj)) {
+        if (store ? tspec::delete_span(d.a * 1000, d.b * 1000, aj) : baud::delete_span(d.a * 1000, d.b * 1000, aj)) {
             while (st->load() < 0) {
                 if (!nap(200)) return finish(SpanEnd::stopped, "stopping", 0);
-                pct(55 + apct->load() * 25 / 100);
+                pct(store ? 78 : 55 + apct->load() * 23 / 100);
             }
             code = st->load();
             std::lock_guard<std::mutex> lk(*wm);
             w = *why;
         } else {
-            w = "the audio store is not running";
+            w = store ? "the spectrum store is not running" : "the audio store is not running";
         }
         if (aj->removed) J->changed = true;
         aud_longest = std::max(aud_longest, aj->longest_ms);
-        if (code == 0) break;
+        if (code == 0) {
+            store++;
+            tries = -1;
+            continue;
+        }
         if (code == 1) return fail(w);
         // (not now: a playback - waited for; the audio store not open or not running - a minute at most)
         if (!playback::active() && tries >= 60) return fail(w);
@@ -12632,7 +12649,10 @@ void delete_job(int vfo, int64_t track) {
 }
 }  // namespace
 
-void delete_history(int vfo) { delete_job(vfo, 0); }
+void delete_history(int vfo) {
+    delete_job(vfo, 0);
+    if (vfo < 0) tspec::delete_all();   // (the Timeline's spectrum: with everything only - the band is no one frequency's)
+}
 
 bool delete_span(const SpanDel& d, SpanDone done, SpanProgress prog) {
     if (!g_running.load() || playback::active() || d.b <= d.a) return false;
@@ -12812,7 +12832,7 @@ bool delete_track(int64_t track, std::string* err) {
 }
 
 bool status_changed() {
-    if (baud::status_changed()) return true;   // (the audio member: on / off, a deletion)
+    if (baud::status_changed() || tspec::status_changed()) return true;   // (the audio / spectrum member: on / off, a deletion)
     std::lock_guard<std::mutex> lk(SH().mu);
     return SH().ver != SH().sent_ver || now_ms() - SH().sent_ms > 5000;
 }
@@ -12956,7 +12976,8 @@ std::string status_message() {
         first = false;
     }
     // the bearing audio (bearing_audio.hpp): its presence tells a page the receiver has it
-    o << "],\"audio\":" << baud::status_json() << recm << "}}";
+    // and the Timeline's spectrum (timeline_spectrum.hpp)
+    o << "],\"audio\":" << baud::status_json() << ",\"spectrum\":" << tspec::status_json() << recm << "}}";
     return o.str();
 }
 

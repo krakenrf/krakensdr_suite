@@ -75,3 +75,58 @@ chunks where it has the time, the store's elsewhere. At most 6 h asked (400 beyo
 - The page reads them from the zip as it opens it; an older kraken_doa ignores them.
 - Deleting a recording deletes its span; By time and the disk's reserve apply as to the audio; `BRG_HIST_DELETE:-1` (all)
   deletes it too, one frequency's deletion does not (the band is no one frequency's).
+
+## 7. The receiver
+
+`src/timeline_spectrum.cpp`, `include/timeline_spectrum.hpp` (namespace `tspec`), modelled on `bearing_audio.cpp`.
+
+- **The tap** (`tspec::tap`, from the 50 ms spectrum timer on the uWS loop; returns at once with both keepers off): the
+  main display max-pooled to `TSPEC_POINTS` as `build_spectrum_view` does, the VFO list and its squelch bits, the running
+  max of the store's line. A finished line goes into a queue (at most 800 lines, then `dropped`). No compression, no
+  file, no wait for the writer there.
+- **What is no line**: a tick without a new FFT frame for 2 s (the stream stopped), or whose FFT was taken before the
+  retune just asked for (at most 2 s). A retune, a gain change, a pause, a new rate end the line being made early, so no
+  line mixes two tunings.
+- **The writer** (thread `tspec-store`) fills one chunk for each keeper. A chunk ends as section 4 says, or at 300 rows
+  (15 s at 20 lines a second, 30 s at 10): a crash loses the chunk being filled, `stop()` writes it.
+- **The store**: `timeline_spectrum.sqlite` (WAL, 4 KB pages, `chunks(id, t, t_end, n, rate, data)`, a row a chunk), made
+  with the first chunk, tied to the bearing store's id (another store's file is set aside as
+  `timeline_spectrum.<id>.sqlite`). By size: the oldest go down to 95 % of the limit, never the newest 60 s nor what a
+  zip being written on still needs. Deleting everything removes the file.
+- **By time**: the bearings' cut (as the audio), and never more than so many hours of spectrum - it is recorded without
+  the bearings too. A short disk: the spectrum's minutes count with the audio's in the one cut.
+- **Compression**: each chunk is made twice, zlib level 2 and Huffman codes alone, the smaller is kept. Bytes a line (us a
+  line on the dev machine): FM band 1176 (61) and 1466 (31); noise with three signals 835 (76) and 671 (46). Level 6 saves
+  2 - 8 % for 3 - 6 times the time. A chunk still being filled is packed with Huffman codes alone for an answer.
+- **The reader** (thread `tspec-read`; at most 8 questions wait, then 503) joins the keepers: the preferred one's chunks
+  whole, the other's cut to where it has none (gaps up to 1 s are not filled).
+- **Files**: a `.ksp` file is at most an hour and about 16 MB (it is made in memory). Two that would begin in the same
+  second: the later name is moved on by a second. Written on: each commit writes the session's last file again, longer,
+  while its first line is still held; else it stays and a new one follows (the memory alone holds only 30 minutes).
+- **VFOs**: `mode` is the receiver's word (`NBFM`, `WBFM`, `AM`, ...); `dig` the plugin's id, or `AUTO`; no `name` (the
+  receiver has none). A squelch that is off counts as open. A recording's `BRG_REC_LIST` row has `sb`, its spectrum's bytes.
+- Test hooks: `KRAKEN_TSPEC_TEST_RAM_S` (the memory's length); `KRAKEN_REC_TEST_FREE_MB` / `_DISK_MB` count this store too.
+
+Measured 2026-12-25 (dev machine; a fake heimdall, 2.4 MHz, noise and three FM signals, three VFOs):
+
+| | B a line | MB an hour (`h_bytes`) | written to disk, MB an hour | writer, ms CPU a second |
+|---|---|---|---|---|
+| 1 line/s | 853 | 3.2 | 8.8 | 0.20 |
+| 2 | 830 | 6.1 | 10 | 0.27 |
+| 5 | 836 | 15 | 21 | 0.40 |
+| 10 | 866 | 31 | 36 | 0.73 |
+| 20 | 904 | 66 | 165 | 1.1 |
+| memory only | - | - | 0 | 1.0 |
+
+- The tap: 12 - 17 us a tick, 0.3 ms CPU a second. (All CPU figures: about 5 times that on a Pi 4 - not measured there.)
+- The memory after 30 minutes: 33 MB in `ram_bytes`, the process 40 MB larger (36,000 lines). A busy band packs to about 1.4 times this.
+
+Tests (2026-12-25; own programs against a fake heimdall, the files read by an independent Python parser; each seen to fail
+on a mutant):
+- lines: the memory's equal the page's type 7 frames byte for byte, the store's their max; every rate; a VFO, bandwidth,
+  mode, squelch, gain change and a retune land in the right row; squelch bits against keyed transmitters
+- the route: limits, 403s, whole chunks, paging, the chunk being filled, `auto` across both keepers, hang-ups under load
+- life: nothing on disk while off; settings, bad saved values, clean stop, `kill -9`, another store's file; size limit, By
+  time, a small disk, the reserve; the deletions; a playback, independent mode; the memory's cap (hook, and one 33 min run)
+- zip: export (all, one VFO), a recording, written on past the memory's length, an old zip without spectrum
+- command storms of ~70 s under AddressSanitizer + UBSan (clean) and ThreadSanitizer (nothing in this code)

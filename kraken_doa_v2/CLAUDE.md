@@ -42,7 +42,8 @@ make -C plugins PLUGIN=<id>    # one plugin (a failing plugin only warns in the 
   `scanner_manager`, `recorder*` / `sigmf` / `playback`, `voice2text`,
   `decoder_log`, `incidents` / `geo_*`, `rdf_engine` / `rdf_mapper`,
   `talker_doa`, `vfo_level`, `array_cal`, `station_info` (also station
-  identity), `ai_*`, `bearing_history`, `bearing_audio`, `submit` + `https_client`, `sweep`,
+  identity), `ai_*`, `bearing_history`, `bearing_audio`,
+  `timeline_spectrum`, `submit` + `https_client`, `sweep`,
   `updater`, `sigclass_service` (core in `src/sigclass/`).
 - `plugins/<id>/`, `plugins/lib/` (libkrakendig), `plugins/sdk/`
   (`kraken_plugin.hpp`, `plugin_host.cpp`); guide: `plugins/SDK.md`.

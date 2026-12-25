@@ -16,7 +16,8 @@
 #                     (krakensdr-ca.crt/.key, server.crt/.key, cert_options),
 #                     fft_wisdom.dat, doa_recordings/, bearing_history.sqlite +
 #                     bearing_archive/ (the DoA recording), bearing_audio.sqlite
-#                     (its audio), saved_frequencies.json,
+#                     (its audio), timeline_spectrum.sqlite (the Timeline's
+#                     spectrum), saved_frequencies.json,
 #                     trunk_systems.json, trunk_control_channels.json (trunk following), ...
 #
 # Environment:

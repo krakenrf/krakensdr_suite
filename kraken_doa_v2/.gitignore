@@ -131,6 +131,10 @@ bearing_history.sqlite-shm
 bearing_audio*.sqlite
 bearing_audio*.sqlite-wal
 bearing_audio*.sqlite-shm
+# the Timeline's spectrum (timeline_spectrum.cpp) and those of other stores set aside
+timeline_spectrum*.sqlite
+timeline_spectrum*.sqlite-wal
+timeline_spectrum*.sqlite-shm
 # its recordings' marks (bearing_recs.cpp) and a file of another store set aside
 bearing_recordings*.json
 bearing_recordings.json.tmp

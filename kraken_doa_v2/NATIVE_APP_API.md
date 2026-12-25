@@ -531,9 +531,15 @@ went under at each moment.
 | `BRG_AUD_MB:<MB>` | Size limit of the audio store, 20-100000 (default 500, persisted, clamped): past it the oldest audio is deleted, never the last 60 s. |
 | `BRG_AUD_KBPS:<kbit/s>` | Audio quality (2026-12-18): the Opus bitrate of what is recorded from now on - a whole number 6-64 (default 16, persisted; anything else refused with a reason, not clamped). Applies at once, also to a VFO whose squelch is open (from its next 20 ms packet); audio already stored keeps its bitrate - a stretch may change bitrate from one packet to the next (every Opus packet is self-describing: a decoder needs nothing). The page offers 8, 12, 16, 24, 32, 64. |
 | `BRG_AUD_DELETE` | Delete all audio recorded before the command (also what is still on its way to the store). Refused during a playback. `BRG_HIST_DELETE` also deletes the audio of the tracks it deletes. |
+| `BRG_SPEC:<0\|1>` | Record the main display's spectrum for the Timeline (default 0, persisted; `docs/dev/timeline-spectrum.md`). |
+| `BRG_SPEC_MB:<MB>` | Its size limit, 20-100000 (default 500, persisted, clamped): past it the oldest lines are deleted, never the last 60 s. |
+| `BRG_SPEC_RATE:<n>` | Lines a second: 1, 2, 5, 10 or 20 (default 1, persisted; anything else refused). A line is the largest value of every 50 ms tick since the line before. |
+| `BRG_SPEC_RAM:<0\|1>` | Keep the last 30 minutes at 20 lines a second in memory (default 0, persisted; lost at a restart or when switched off). |
+| `BRG_SPEC_DELETE` | Delete every line, stored and in memory. Refused during a playback. `BRG_HIST_DELETE:-1` does it too. |
 | `BRG_AUD_Q:<req>:<track>:<t0_ms>:<t1_ms>` | `{"brg_aud":{req, track, t0, t1, res, final, runs:[[a_ms, b_ms], ...]}}` to this connection: where audio of the track exists in `[t0, t1)` (<= 2000 entries, stretches closer than `res` ms merged). One question per connection waits; a newer one replaces it. A malformed question gets no answer. |
 
-The `brg_hist` status gains `audio`: `{on, mb, bytes, oldest, newest (epoch
+The `brg_hist` status has `spectrum` where the receiver knows `BRG_SPEC*`
+(`docs/dev/timeline-spectrum.md`, section 3). It gains `audio`: `{on, mb, bytes, oldest, newest (epoch
 s), rec: [VFO ids being recorded], dropped, err, final, env}`; a receiver without
 it has no bearing audio. `kbps` (2026-12-18, last member): the Audio quality in force (`BRG_AUD_KBPS`) - absent: a receiver
 without the setting (16 kbit/s, fixed). `env`: 1 the receiver answers `BRG_AUD_ENV`, 2 also its
@@ -582,7 +588,7 @@ belongs to one recording; `rec` = `{"v":1,"ver","n","cur":{"id","name",
 `BRG_REC_NEW:<name>`, `BRG_REC_NAME:<id>:<name>`, `BRG_REC_DELETE:<id>` (not
 the present one; an older receiver refuses it until 230 s after its end),
 `BRG_REC_SAVE:<id>` (a zip into the recordings folder: bearings.sqlite,
-audio/*.opus, manifest.json), `BRG_REC_SAVE_CANCEL`; questions answered to the
+audio/*.opus, spectrum/*.ksp, manifest.json), `BRG_REC_SAVE_CANCEL`; questions answered to the
 asking socket:
 `BRG_REC_LIST` -> `{"brg_rec":{..,"recs":[..]}}` (newest first, at most 500),
 `BRG_REC_DELQ:<id>` -> `{"brg_rec_delq":{..}}` (what a delete leaves in the
@@ -633,6 +639,15 @@ Errors: 400 malformed; 401 / 403 as the export route; 503 when 8 requests
 already wait for the audio reader ("busy: too many audio requests waiting")
 or the receiver is shutting down - try again after ~1 s (after a restart for
 the latter); 404 / 413 / 500 are not worth retrying.
+
+`GET /bearing_spectrum?t0=<ms>&t1=<ms>[&src=auto|disk|ram]` (the same
+protections; a receiver whose `brg_hist` status has a `spectrum` member) - the
+spectrum recorded for the Timeline in at most 6 hours: format KSP1, chunks
+KSC1 of one tuning each, with the VFOs and their squelches
+(`docs/dev/timeline-spectrum.md`, section 4: the layout). About 4 MB an
+answer: `next_ms` in its head is where to ask on, 0 the end. `auto`: the
+memory's lines where it has the time, the store's elsewhere. Nothing
+recorded: 200 with 0 chunks. 400, 401 / 403 and 503 as above.
 
 ### Beamforming
 | Command | Meaning |
@@ -899,7 +914,7 @@ Delivered on the always-on control channel:
   the period, the mode in use, why = `"fixed"` / `"no_position"` / null) —
   the bearing history (when it changed, at least every 5 s; `now` = the
   receiver's clock; since 2026-12-19 also right after a command that changes it - the `BRG_HIST*` /
-  `BRG_AUD*` / `BRG_ARCH_*` / `BRG_REC_*` settings and marks, `LOG_INTERVAL` / `LOG_GATE` / `LOG_GATE_M`,
+  `BRG_AUD*` / `BRG_SPEC*` / `BRG_ARCH_*` / `BRG_REC_*` settings and marks, `LOG_INTERVAL` / `LOG_GATE` / `LOG_GATE_M`,
   `LOG_START` / `LOG_STOP`, the station's place and heading: at most one each 100 ms, after the command's
   `sync_cmd` echo - so for an echoed command the first `brg_hist` after its echo says what became of it
   (an older receiver: the next within a second);
