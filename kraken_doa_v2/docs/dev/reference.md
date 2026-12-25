@@ -284,6 +284,39 @@ queue.push(std::move(data));  // No copy, transfer ownership
 mallopt(M_ARENA_MAX, 32);  // In main.cpp for 23-28 threads
 ```
 
+**Which blocks are used again** (2026-12-25): every allocation, copy and fill of
+8 KB or more was traced by call path in both apps and the ISM decoder, in nine
+setups (narrow / wide FM, decoder, three VFOs, each beamforming mode, bearing
+spectrum + Signal ID, IQ recording), over shared memory and TCP. heimdall, the
+receive path, the decimation, the FFTs and the plugin pipe allocate no block
+per packet. Two did, and since `M_MMAP_THRESHOLD` is fixed each cost page faults:
+
+- the beamformer's output (128 KB a packet at 2.4 MHz): now from `sample_pool`,
+  returned by the audio thread or at the end of the packet;
+- the recorder's chunk (160 KB a packet, full band, 5 antennas): the writer hands
+  up to 32 written ones back (`IqSession::spare`, 5 MB while recording).
+
+Percent of one core of kraken_doa, all / in the kernel, before -> after (page
+faults a second); Pi 4 with a KrakenSDR, 8 runs of 10 s each; Pi 5, simulated
+dongles beside a live receiver, 12 runs. Standard error of "all": 1.2 - 2.3:
+
+| 2.4 MHz | Pi 4 | Pi 5 |
+|---|---|---|
+| not beamformed (unchanged code) | 63 -> 64 / 5.2 -> 4.9 (0) | 37 -> 35 / 6.5 -> 5.5 (0) |
+| DAS | 75 -> 72 / 9.7 -> 5.2 (4835 -> 1) | 45 -> 41 / 9.5 -> 6.5 (1319 -> 0) |
+| MVDR | 77 -> 73 / 9.7 -> 5.3 (4834 -> 0) | 43 -> 43 / 8.5 -> 6.5 (1318 -> 1) |
+| FD-DAS | 126 -> 118 / 12.6 -> 6.8 (4836 -> 4) | 67 -> 63 / 9.7 -> 7.0 (1327 -> 17) |
+| recording IQ, narrow VFO | 72 -> 70 / 17.9 -> 14.4 (6007 -> 3083) | 43 -> 40 / 12.6 -> 9.8 (1612 -> 1) |
+
+The Pi 4 wrote to its SD card, the Pi 5 to memory: an SD card's pauses queue
+more than 32 chunks, those are still fresh ones.
+Bit-identical output in all four modes with junk in the reused blocks; a
+recording equals another client's capture byte for byte, also on a disk that
+stalls. `tests/suites/fresh-memory` watches both. What is left are copies with a
+purpose: the USB buffer (24 MB/s), FM's antenna and the decoder's 16-bit samples
+(19 and 48 MB/s at 2.4 MHz), a second full-rate VFO (19 MB/s an antenna), the
+spectrum's block while the bearing spectrum is on (19 MB/s).
+
 Measured and not done (2026-12-22, i7-11800H, 5 channels):
 - **A pool of IQ packet buffers** between the receiver and the decimation
   thread: allocating per packet causes no page faults (the heap stays warm);
