@@ -121,4 +121,4 @@ places are read on first use, then only the chunks needed. A damaged chunk or fi
 | `t5` | reload, maximised, deletion, 503 / 500 / slow answers, 50x for minutes and 60 jumps within the memory limit, other modes |
 | `t6` | a zip with spectrum (stored, deflated, no manifest rows), without, damaged; 8x and 500x |
 | `t7` | the bar's longest words at four widths, a finger, the camera, the divider, with recorded audio |
-| `r2` | the real receiver: recorded, played, saved as one file, opened, deleted |
+| `r2`, `r3` | the real receiver: recorded, played, saved as one file, opened, deleted; a zip written on (`r3`) |
