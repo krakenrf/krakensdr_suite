@@ -24,7 +24,9 @@ def heimdall(name, port, **env):
 
 
 def starved(port):
-    """heimdall on one core with 40 busy programs: without the boost it loses hundreds of sets"""
+    """heimdall on one core with 40 busy programs: without the boost it loses hundreds of sets.
+    Runs with no other suite ("cores": "all"): programs that fill the memory bus slow the one core
+    until the boost's bursts (200 ms, 40 ms rest) are too short - 0 sets lost alone, 130 - 157 beside them"""
     if resource.getrlimit(resource.RLIMIT_RTPRIO)[0] < 5:
         return print('SKIP the catch-up priority: no realtime priority for this user (rtprio in limits.conf)')
     h = heimdall('starved', port)
