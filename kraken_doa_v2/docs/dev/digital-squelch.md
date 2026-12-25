@@ -38,7 +38,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   the previous like the processor's frames (`getCovarianceAveragingAlpha`)
   -> `MUSICProcessor::publishFromCovariance` (pseudospectrum, peak, 3D
   elevation, stamp - so the DoA plot, map lobe, logger, web mapper, mobile
-  DF and the beamformer's steering all see only confirmed samples). Nothing
+  DF and the beamformer's steering all see only confirmed samples - the
+  steering once the squelch is open: `beamformer.md`). Nothing
   confirmed = the published DoA stays at the last confirmed one
 - Plugin API: `kp::Host::valid(start_s, end_s)` (Host::time() of the frame's
   first sample / its end; counts as a valid frame; default = valid()) ->

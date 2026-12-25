@@ -67,7 +67,9 @@ lowered again without privileges, so it is not a level's tool.
 With all of that on and two clients: 18 % of a core at level 0, 16 / 14.5 at
 1 / 2, 11 - 12 at 3 before level 3 paused the bearing spectrum (i7-11800H).
 
-- `LOAD_SAVE:0|1` (sidebar *Load saving*, saved, on by default);
+- `LOAD_SAVE:0|1` (sidebar *Load saving*, saved, off by default - the user,
+  2026-12-25: on a Pi 4 / 5 it showed no measurable gain, what helped was
+  heimdall's catch-up priority, which stays on);
   `system_status.load` = `{"on","level","why"}`, why = `behind` / `cpu` /
   `memory`; the page's host line says "Saving load". One stderr line a minute at
   most when it goes up.
@@ -77,4 +79,4 @@ With all of that on and two clients: 18 % of a core at level 0, 16 / 14.5 at
 
 Tests: `tests/suites/load-saving` (starved core; heimdall behind -> level 3 ->
 switch -> recovery), `unit` (rules), `page` (`saving`). Not tested: the effect on
-a real Pi; the memory rule beyond its rules.
+a real Pi beyond that comparison; the memory rule beyond its rules.

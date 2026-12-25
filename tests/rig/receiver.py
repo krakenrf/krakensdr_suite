@@ -157,6 +157,7 @@ class Client:
         if b' 101 ' not in head.split(b'\r\n')[0]:
             raise OSError(head.decode(errors='replace'))
         self.json, self.settings, self.counts, self.doa, self.closed = {}, {}, {}, {}, False
+        self.beams = {}                     # VFO -> its beam's last spectrum (parse_beam)
         self.n = 0
         self.cv = threading.Condition()
         self.lock = threading.Lock()        # (one TLS object: not read and written at once)
@@ -220,6 +221,9 @@ class Client:
                 if kind == 3:
                     self.doa = parse_doa(p)
                     self.doa_n = self.counts[3]
+                elif kind == 4:
+                    b = parse_beam(p)
+                    self.beams[b['vfo']] = dict(b, n=self.beams.get(b['vfo'], {}).get('n', 0) + 1)
             self.cv.notify_all()
 
     def _frame(self, op, data):
@@ -277,6 +281,13 @@ class Client:
             self.s.close()
         except OSError:
             pass
+
+
+def parse_beam(p):
+    """a type 4 message: a beam's spectrum over its VFO, dB over its own noise floor (build_beamformed_fft_message)"""
+    vfo, mhz, bw, n, deg, boost = struct.unpack_from('<IffIff', p, 4)
+    return {'vfo': vfo, 'mhz': mhz, 'bw_mhz': bw, 'deg': deg, 'boost_db': boost,
+            'db': np.frombuffer(p, 'u1', n, len(p) - n).astype(float) * 120 / 255}
 
 
 def parse_doa(p):

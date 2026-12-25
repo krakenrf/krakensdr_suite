@@ -13,7 +13,7 @@ namespace loadguard {
 void start();
 void stop();
 
-// LOAD_SAVE:0|1 (saved)
+// LOAD_SAVE:0|1 (saved; off by default)
 void set_enabled(bool on);
 bool enabled();
 

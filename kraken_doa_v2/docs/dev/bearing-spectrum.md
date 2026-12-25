@@ -93,10 +93,12 @@ kraken_doa.html "BEARING SPECTRUM":**
   assembly), Hamming window (as the spectrum), pffft per antenna, DC-centred
   bins like the spectrum. Per bin the snapshot (its M antennas) is
   normalised to power w (the block's weight), then the M x M cross-spectra
-  x_a conj(x_b) are added to running sums kept as M^2 float rows of nb
-  (structure of arrays: M diagonals, then re / im of each pair a < b; the
-  loop runs over 512-bin chunks so the FFT outputs stay in L1 and
-  vectorises); the bin's raw power goes to a `pow` row
+  x_a conj(x_b) are added to running sums (`cross_spectra.hpp`: chunks of
+  64 bins, each with its M diagonals, re / im of each pair a < b and the
+  bins' raw power). Up to 4 blocks wait and go in as one pass over the
+  sums, which at 8192 bins (0.8 MB) are larger than the caches a Pi 4 has
+  left for them; the scaling of a snapshot joins the next pass. Same sums
+  as block by block (`tools/cross_spectra_test.cpp`)
 - The average: exponential, time constant tau = the spectrum trace's (one
   FFT per packet, weight averaging_alpha: 45 ms at the default 0.15) within
   0.03 - 2 s. No pass over the sums per block: a block's weight is
@@ -374,3 +376,7 @@ CW burst +600 kHz 200 deg once a second (amp 15). Clients: scratch wsc.py
   full coverage expected on a Pi 5, possibly 60-100 % on a Pi 4 (`coverage`
   shows it). Levers: `MAX_FFT` 4096 (12 % cheaper, the sums 0.4 MB - in the
   Pi 4's 1 MB L2 - at 586 Hz resolution) or a lower `CPU_SHARE`
+- Chunks and four blocks a pass (2026-12-25, i7-11800H): the sums 61 -> 42
+  us per block at 8192 bins with cold caches; the live worker 14.3 -> 13.0 %
+  of a core (three pairs, old and new receiver side by side - one after the
+  other the clock hides it). Not measured on a Pi

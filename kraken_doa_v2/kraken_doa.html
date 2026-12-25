@@ -4044,7 +4044,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <span class="cv" id="bf-snr" style="color:#7ccd93">+0.0 dB</span>
           </div>
           <div class="ctrl-row" style="margin-top:8px;border-top:1px solid #333b46;padding-top:8px">
-            <label>Manual steer<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Steers the beam to a fixed angle instead of the DoA bearing (for diagnostics).</span></span></label>
+            <label>Manual steer<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Steers the beam to a fixed bearing, as the DoA plots show them, instead of the measured one.</span></span></label>
             <button id="manual-steer-btn" class="btn off" data-sw onclick="toggleManualSteering()">OFF</button>
           </div>
           <div id="manual-steer-controls" style="display:none">
@@ -9617,6 +9617,7 @@ function setDoaConvention(v){
   }
   sendUI('DOA_CONV',doaConvention);  // no-op send while applying a remote sync
   binDoaLegend();   // the bearing colours' legend: its labels follow the convention
+  bfAngles();       // the beam's angle, and the one set by hand
   for(const id in doaPlots) eduDrawPanel(id);   // Educational mode: its angles too
 }
 
@@ -10378,7 +10379,7 @@ function drawBox() {
       if (points.length > 0) {
         ctx.fillStyle = color;
         ctx.font = 'bold 11px monospace';
-        ctx.fillText('D' + id + ' BEAM ' + bf.steeringAngle.toFixed(0) + '° (+' + bf.snrBoost.toFixed(1) + 'dB)',
+        ctx.fillText('D' + id + ' BEAM ' + (Math.round(binDoaShown(bf.steeringAngle)) % 360) + '° (' + bfBoost(bf.snrBoost) + ')',
                      5, 28 + labelRow * 15);
         labelRow++;
       }
@@ -11622,6 +11623,15 @@ function twb() { setOpMode(opMode === 'wideband' ? 'coherent' : 'wideband'); }
 
 // Beamforming control
 let beamformingEnabled = false;
+let bfSteerAz = null, manualSteerAz = 0;   // MUSIC azimuths; shown and typed as the DoA plots show them (binDoaShown, its own inverse)
+function bfBoost(db) { return (db < 0 ? '' : '+') + db.toFixed(1) + ' dB'; }
+function bfAngles() {
+  $id('bf-steering').textContent = bfSteerAz === null ? '--°' : (Math.round(binDoaShown(bfSteerAz)) % 360) + '°';
+  const a = Math.round(binDoaShown(manualSteerAz) * 10) / 10 % 360;
+  $id('manual-steer-slider').value = a;
+  $id('manual-steer-input').value = a.toFixed(0);
+  $id('manual-steer-val').textContent = a.toFixed(0) + '°';
+}
 
 function toggleBeamforming() {
   beamformingEnabled = !beamformingEnabled;
@@ -11667,7 +11677,8 @@ function updateBeamformingStatus(data) {
 
   if (beamformingEnabled) {
     if (data.steering_angle !== undefined) {
-      $id('bf-steering').textContent = data.steering_angle.toFixed(0) + '°';
+      bfSteerAz = data.steering_angle;
+      $id('bf-steering').textContent = (Math.round(binDoaShown(bfSteerAz)) % 360) + '°';
     }
     if (data.confidence !== undefined) {
       const conf = (data.confidence * 100).toFixed(0);
@@ -11675,7 +11686,7 @@ function updateBeamformingStatus(data) {
       $id('bf-conf-bar').style.width = conf + '%';
     }
     if (data.snr_boost_db !== undefined) {
-      $id('bf-snr').textContent = '+' + data.snr_boost_db.toFixed(1) + ' dB';
+      $id('bf-snr').textContent = bfBoost(data.snr_boost_db);
     }
     if (data.mode !== undefined) {
       const modeSelect = $id('bf-mode');
@@ -11791,13 +11802,9 @@ function setManualSteeringAngle(angle) {
   while (angle < 0) angle += 360;
   while (angle >= 360) angle -= 360;
 
-  // Update UI
-  $id('manual-steer-slider').value = angle;
-  $id('manual-steer-input').value = angle.toFixed(0);
-  $id('manual-steer-val').textContent = angle.toFixed(0) + '°';
-
-  // Send to server
-  send('STEERING_ANGLE:' + angle.toFixed(1));
+  manualSteerAz = binDoaShown(angle);
+  bfAngles();
+  send('STEERING_ANGLE:' + manualSteerAz.toFixed(1));
 }
 
 function updateManualSteeringStatus(data) {
@@ -11813,10 +11820,8 @@ function updateManualSteeringStatus(data) {
   }
 
   if (data.angle !== undefined) {
-    const angle = data.angle;
-    $id('manual-steer-slider').value = angle;
-    $id('manual-steer-input').value = angle.toFixed(0);
-    $id('manual-steer-val').textContent = angle.toFixed(0) + '°';
+    manualSteerAz = data.angle;
+    bfAngles();
   }
 }
 

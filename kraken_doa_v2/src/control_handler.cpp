@@ -1781,8 +1781,9 @@ void ControlHandler::handle_message_impl(string_view message) {
         broadcast(json.str());
     }
     else if (message.starts_with("MVDR_SNAPSHOTS:")) {
-        size_t snapshots = static_cast<size_t>(parse_int(message, 15));
-        decimator_manager.setMVDRSnapshotLengthAll(snapshots);
+        const int snapshots = std::clamp(parse_int(message, 15), 64, 4096);  // the beamformer's own clamp
+        decimator_manager.setMVDRSnapshotLengthAll(static_cast<size_t>(snapshots));
+        set_applied("MVDR_SNAPSHOTS:", snapshots, 0);
 
         stringstream json;
         json << "{\"mvdr_config\":{\"snapshot_length\":" << snapshots << "}}";

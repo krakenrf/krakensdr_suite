@@ -36,6 +36,7 @@
 #include "utils/ring_buffer.hpp"
 #include "utils/raw_data_buffer.hpp"
 #include "utils/sample_pool.hpp"
+#include "utils/pack16.hpp"
 #include "utils/iq_converter.hpp"
 #include "utils/iq_shm.hpp"
 #include "channel_manager.hpp"
@@ -53,6 +54,7 @@
 #include <array>
 #include <future>
 #include <cerrno>
+#include <limits>
 
 using namespace std;
 using namespace chrono;
@@ -1294,7 +1296,12 @@ void DataReceiver::decimation_processor_thread() {
                             {
                                 bool fft_bf_hold = !sq_digital && bf_active && sq_on &&
                                                    !inst->squelch_open.load(std::memory_order_relaxed);
-                                inst->music_processor->setPublishHold((fft_bf_hold || dig_doa) && !edu_sim);
+                                // the beam goes where a signal is even so - with the Digital
+                                // squelch while nothing is decoded (a decoder can't confirm a
+                                // station the beam leaves out), else to the confirmed bearing
+                                const bool steer = fft_bf_hold || (dig_doa && bf_active &&
+                                                                   !inst->squelch_open.load(std::memory_order_relaxed));
+                                inst->music_processor->setPublishHold((fft_bf_hold || dig_doa) && !edu_sim, steer);
                             }
 
                             inst->music_processor->setNoiseInput(noise_held);
@@ -1360,25 +1367,14 @@ void DataReceiver::decimation_processor_thread() {
                     if (!inst || !inst->beamformer || !inst->music_processor) continue;
                     if (result.decimated_data.channels.empty()) continue;
 
-                    auto [doa_angle, confidence] = inst->music_processor->getPeakAngleWithConfidence();
-
-                    // Use DoA angle if valid; keep the current steering angle as a
-                    // fallback (even weak steering beats none). Confidence threshold
-                    // is very low (0.1%) - if MUSIC finds ANY direction, use it.
-                    float steering_angle = inst->beamformer->getSteeringAngle();
-                    if (manual_steer) {
-                        steering_angle = manual_angle;
-                    } else if (doa_angle >= 0 && confidence > 0.001f) {
-                        // doa_angle is reported in world frame (array offset already
-                        // applied); the beamformer steers in array frame, so undo it.
-                        // the offset the bearing was computed with: a frozen
-                        // DoA keeps the old one while the setting may change
-                        float arr = static_cast<float>(doa_angle) - inst->music_processor->getSpectrumArrayOffset();
-                        arr = wrap_degrees(arr);
-                        steering_angle = arr;
-                    }
-
-                    inst->beamformer->setSteeringAngle(steering_angle);
+                    // The beamformer steers in the array's own frame; the angle set
+                    // by hand and the one shown are bearings as the DoA shows them
+                    // (the array offset in). Nothing measured yet: stays where it is
+                    const float added = -inst->music_processor->getArrayOffset();
+                    inst->beamformer->setArrayOffset(added);
+                    float az = 0.0f, el = 0.0f;
+                    if (manual_steer) inst->beamformer->setSteeringAngle(manual_angle - added);
+                    else if (inst->music_processor->getSteering(&az, &el)) inst->beamformer->setSteeringAngle(az, el);
 
                     // Sync beamformer array config with this decimator's MUSIC
                     inst->beamformer->setArrayTopology(inst->music_processor->getArrayTopology());
@@ -1401,13 +1397,31 @@ void DataReceiver::decimation_processor_thread() {
                                              + inst->frequency_offset_hz;
                         float sample_rate_hz = result.decimated_data.output_rate_hz;
 
+                        // what the tuners' own noise is in the beam, dB per Hz
+                        float w2[DOA_NUM_ELEMENTS], noise_hz_db = std::numeric_limits<float>::quiet_NaN();
+                        inst->beamformer->getNoiseWeights(w2);
+                        const int fft_n = current_fft_size.load(std::memory_order_relaxed);
+                        double sum = 0, w_all = 0, w_known = 0;
+                        for (int k = 0; k < DOA_NUM_ELEMENTS; k++) {
+                            float db;
+                            w_all += w2[k];
+                            if (!(w2[k] > 0) || !nfloor::bin_noise_db(k, fft_n, &db)) continue;
+                            sum += w2[k] * std::pow(10.0, db / 10.0);
+                            w_known += w2[k];
+                        }
+                        // (the decimator's gain is SAMPLE_RATE / bandwidth: SharedDecimator::planStages)
+                        const double gain = SAMPLE_RATE / std::max(1.0, static_cast<double>(result.decimated_data.bandwidth_hz));
+                        if (sum > 0)
+                            noise_hz_db = static_cast<float>(10.0 * std::log10(sum * w_all / w_known * fft_n / SAMPLE_RATE * gain * gain));
+
                         FFTProcessor::process_beamformed_fft(
                             inst->beamformed_fft,
                             result.beamformed_samples.data(),
                             result.beamformed_samples.size(),
                             center_freq_hz,
                             sample_rate_hz,
-                            static_cast<float>(result.decimated_data.bandwidth_hz)
+                            static_cast<float>(result.decimated_data.bandwidth_hz),
+                            noise_hz_db
                         );
                     }
                 }
@@ -1466,7 +1480,7 @@ void DataReceiver::decimation_processor_thread() {
                     // mode (each VFO has its own tuner), nor with DoA and
                     // beamforming off (one channel decimated); those decode
                     // the one channel as before
-                    const std::complex<int16_t>* mc = nullptr;
+                    std::vector<std::complex<int16_t>>* mc = nullptr;   // (push takes its memory)
                     int mc_m = 0;
                     const auto& chs = result.decimated_data.channels;
                     const size_t n = src ? src->size() : 0;
@@ -1478,14 +1492,10 @@ void DataReceiver::decimation_processor_thread() {
                         if (ok) {
                             thread_local vector<complex<int16_t>> mcbuf;
                             mcbuf.resize(n * static_cast<size_t>(m));
-                            const float sc = dig::DigitalDecoder::MC_SCALE;
-                            auto s16 = [](float v) { return static_cast<int16_t>(std::clamp(v, -32767.0f, 32767.0f)); };
-                            for (int k = 0; k < m; k++) {
-                                const complex<float>* q = chs[static_cast<size_t>(k)].samples.data();
-                                for (size_t i = 0; i < n; i++)
-                                    mcbuf[i * static_cast<size_t>(m) + static_cast<size_t>(k)] = {s16(q[i].real() * sc), s16(q[i].imag() * sc)};
-                            }
-                            mc = mcbuf.data();
+                            const complex<float>* q[8];
+                            for (int k = 0; k < m; k++) q[k] = chs[static_cast<size_t>(k)].samples.data();
+                            pack16::pack<false>(q, m, n, dig::DigitalDecoder::MC_SCALE, mcbuf.data());
+                            mc = &mcbuf;
                             mc_m = m;
                         }
                     }
@@ -1524,14 +1534,11 @@ void DataReceiver::decimation_processor_thread() {
                                 for (int k = 0; k < m; k++) ok = ok && o.channels[static_cast<size_t>(k)].samples.size() >= a.n;
                                 if (ok) {
                                     st.mcbuf.resize(a.n * static_cast<size_t>(m));
-                                    const float sc = dig::DigitalDecoder::MC_SCALE;
-                                    auto s16 = [](float v) { return static_cast<int16_t>(std::clamp(v, -32767.0f, 32767.0f)); };
-                                    for (int k = 0; k < m; k++) {
-                                        const complex<float>* q = o.channels[static_cast<size_t>(k)].samples.data();
-                                        for (size_t i = 0; i < a.n; i++)
-                                            st.mcbuf[i * static_cast<size_t>(m) + static_cast<size_t>(k)] = {s16(q[i].real() * sc), s16(q[i].imag() * sc)};
-                                    }
+                                    const complex<float>* q[8];
+                                    for (int k = 0; k < m; k++) q[k] = o.channels[static_cast<size_t>(k)].samples.data();
+                                    pack16::pack<false>(q, m, a.n, dig::DigitalDecoder::MC_SCALE, st.mcbuf.data());
                                     a.mc = st.mcbuf.data();
+                                    a.mc_take = &st.mcbuf;
                                     a.mc_m = m;
                                 }
                             }

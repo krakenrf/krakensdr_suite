@@ -86,17 +86,38 @@ bool Beamformer::isEnabled() const { return enabled_.load(std::memory_order_acqu
 // Configuration setters/getters
 // ============================================================================
 
-void Beamformer::setSteeringAngle(float angle_deg) {
+void Beamformer::setSteeringAngle(float angle_deg, float elevation_deg) {
     // Normalize to [0, 360)
     angle_deg = wrap_degrees(angle_deg);
 
     std::lock_guard<std::mutex> config_lock(config_mutex_);
-    if (std::fabs(steering_angle_deg_ - angle_deg) > 0.1f) {
+    if (std::fabs(steering_angle_deg_ - angle_deg) > 0.1f || std::fabs(steering_elevation_deg_ - elevation_deg) > 0.1f) {
         steering_angle_deg_ = angle_deg;
+        steering_elevation_deg_ = elevation_deg;
+        fdds_last_angle_ = -1000.0f;
         steering_vector_valid_ = false;
         // MVDR weights point at the old angle until recomputed
         mvdr_weights_valid_ = false;
     }
+}
+
+void Beamformer::getNoiseWeights(float* out) const {
+    std::lock_guard<std::mutex> config_lock(config_mutex_);
+    std::fill(out, out + NUM_ELEMENTS, 0.0f);
+    const int m = std::min(num_elements_, static_cast<int>(NUM_ELEMENTS));
+    if (mode_ == BeamformingMode::SELECTION_DIVERSITY) {
+        const int k = selected_channel_.load(std::memory_order_relaxed);
+        out[k >= 0 && k < m ? k : 0] = 1.0f;
+        return;
+    }
+    const bool mvdr = mode_ == BeamformingMode::MVDR && mvdr_weights_.size() >= m;
+    for (int k = 0; k < m; k++)
+        out[k] = mvdr ? static_cast<float>(std::norm(mvdr_weights_(k))) : 1.0f / static_cast<float>(num_elements_ * num_elements_);
+}
+
+void Beamformer::setArrayOffset(float degrees) {
+    std::lock_guard<std::mutex> config_lock(config_mutex_);
+    array_offset_deg_ = degrees;
 }
 
 float Beamformer::getSteeringAngle() const {
@@ -157,7 +178,8 @@ void Beamformer::setCustomPositions(const std::array<ElementPosition, DOA_NUM_EL
     bool changed = !custom_positions_valid_;
     for (int k = 0; k < DOA_NUM_ELEMENTS && !changed; k++) {
         changed = positions[k].x_mm != custom_positions_[k].x_mm ||
-                  positions[k].y_mm != custom_positions_[k].y_mm;
+                  positions[k].y_mm != custom_positions_[k].y_mm ||
+                  positions[k].z_mm != custom_positions_[k].z_mm;
     }
     if (changed) {
         custom_positions_ = positions;
@@ -212,7 +234,10 @@ void Beamformer::setSampleRate(float rate_hz) {
     }
 }
 
-float Beamformer::getSampleRate() const { return sample_rate_hz_; }
+float Beamformer::getSampleRate() const {
+    std::lock_guard<std::mutex> config_lock(config_mutex_);
+    return sample_rate_hz_;
+}
 
 void Beamformer::setBeamformingMode(BeamformingMode mode) {
     std::lock_guard<std::mutex> config_lock(config_mutex_);
@@ -222,7 +247,10 @@ void Beamformer::setBeamformingMode(BeamformingMode mode) {
     }
 }
 
-BeamformingMode Beamformer::getBeamformingMode() const { return mode_; }
+BeamformingMode Beamformer::getBeamformingMode() const {
+    std::lock_guard<std::mutex> config_lock(config_mutex_);
+    return mode_;
+}
 
 void Beamformer::setMVDRDiagonalLoading(float alpha) {
     alpha = std::min(alpha, 1.0f);
@@ -234,7 +262,10 @@ void Beamformer::setMVDRDiagonalLoading(float alpha) {
     }
 }
 
-float Beamformer::getMVDRDiagonalLoading() const { return mvdr_diagonal_loading_; }
+float Beamformer::getMVDRDiagonalLoading() const {
+    std::lock_guard<std::mutex> config_lock(config_mutex_);
+    return mvdr_diagonal_loading_;
+}
 
 void Beamformer::setMVDRSnapshotLength(size_t snapshots) {
     snapshots = std::max<size_t>(snapshots, 64);
@@ -248,7 +279,10 @@ void Beamformer::setMVDRSnapshotLength(size_t snapshots) {
     }
 }
 
-size_t Beamformer::getMVDRSnapshotLength() const { return mvdr_snapshot_length_; }
+size_t Beamformer::getMVDRSnapshotLength() const {
+    std::lock_guard<std::mutex> config_lock(config_mutex_);
+    return mvdr_snapshot_length_;
+}
 
 // ============================================================================
 // Runtime element count
@@ -270,6 +304,8 @@ void Beamformer::syncElementCount() {
     element_x_.assign(num_elements_, 0.0);
     element_y_.assign(num_elements_, 0.0);
     steering_vector_valid_ = false;
+
+    std::fill(std::begin(channel_snrs_), std::end(channel_snrs_), 0.0f);
 
     // MVDR state accumulated with the old count is meaningless now
     covariance_ = Eigen::MatrixXcd::Identity(num_elements_, num_elements_);
@@ -303,10 +339,11 @@ void Beamformer::computeElementPositions() {
     // 2*pi*(x*cos + y*sin)
     const double wavelength_m = SPEED_OF_LIGHT / static_cast<double>(frequency_hz_);
     element_tau_.assign(static_cast<size_t>(num_elements_), 0.0);
+    element_z_.assign(static_cast<size_t>(num_elements_), 0.0);
 
     if ((topology_ == ArrayTopology::CUSTOM && custom_positions_valid_) || topology_ == ArrayTopology::UCA) {
-        // in metres first: CUSTOM = the user positions taken literally (in
-        // the azimuth plane), exactly as MUSIC steers them - so the combine
+        // in metres first: CUSTOM = the user positions taken literally,
+        // exactly as MUSIC steers them - so the combine
         // points where MUSIC found the bearing (CUSTOM used to fall into the
         // ULA branch: an incoherent combine, worse SNR than a single
         // channel); UCA wired clockwise (ANT0 on +x) - the angle mirrored
@@ -332,6 +369,8 @@ void Beamformer::computeElementPositions() {
         for (int k = 0; k < M; k++) {
             element_x_[k] = x[k] / wavelength_m;
             element_y_[k] = y[k] / wavelength_m;
+            if (topology_ == ArrayTopology::CUSTOM)
+                element_z_[k] = static_cast<double>(custom_positions_[k].z_mm) * 0.001 / wavelength_m;
         }
     } else {
         // ULA (and CUSTOM before positions arrive): centered on the origin,
@@ -347,27 +386,22 @@ void Beamformer::computeElementPositions() {
     }
 }
 
+double Beamformer::projectionWavelengths(int k) const {
+    const double az = static_cast<double>(steering_angle_deg_) * DEG_TO_RAD;
+    if (!usesPlanarProjection()) return element_x_[k] * std::sin(az);
+    const double el = static_cast<double>(steering_elevation_deg_) * DEG_TO_RAD;
+    return (element_x_[k] * std::cos(az) + element_y_[k] * std::sin(az)) * std::cos(el) + element_z_[k] * std::sin(el);
+}
+
 void Beamformer::updateSteeringVector() {
     if (steering_vector_valid_) return;
 
     computeElementPositions();
 
-    const double theta = static_cast<double>(steering_angle_deg_) * DEG_TO_RAD;
-
-    if (usesPlanarProjection()) {
-        const double cos_t = std::cos(theta);
-        const double sin_t = std::sin(theta);
-        for (int k = 0; k < num_elements_; k++) {
-            const double phase = TWO_PI * (element_x_[k] * cos_t + element_y_[k] * sin_t) -
-                                 TWO_PI * static_cast<double>(frequency_hz_) * element_tau_[k];   // cable delay
-            steering_vector_(k) = std::complex<double>(std::cos(phase), std::sin(phase));
-        }
-    } else {
-        const double sin_t = std::sin(theta);
-        for (int k = 0; k < num_elements_; k++) {
-            const double phase = TWO_PI * element_x_[k] * sin_t;
-            steering_vector_(k) = std::complex<double>(std::cos(phase), std::sin(phase));
-        }
+    for (int k = 0; k < num_elements_; k++) {
+        const double phase = TWO_PI * projectionWavelengths(k) -
+                             TWO_PI * static_cast<double>(frequency_hz_) * element_tau_[k];   // cable delay
+        steering_vector_(k) = std::complex<double>(std::cos(phase), std::sin(phase));
     }
 
     steering_vector_valid_ = true;
@@ -419,8 +453,11 @@ void Beamformer::delayAndSum(const SharedDecimator::MultiChannelDecimated& input
     // bearing. Every angle now steers.)
     output_room(output, n);
 
-    // out[i] = sum_k conj(w_k) * s_k[i]  - aligns each channel's phase to
-    // the steering direction. Accumulate in double for precision.
+    // out[i] = sum_k conj(w_k) * s_k[i] / M  - aligns each channel's phase to
+    // the steering direction. Accumulate in double for precision. (/ M: a
+    // steered signal keeps its level, as with MVDR and one antenna - it came
+    // out M times stronger, 14 dB with five)
+    const double inv = 1.0 / num_elements_;
     for (size_t i = 0; i < n; i++) {
         double acc_re = 0.0, acc_im = 0.0;
         for (int k = 0; k < num_elements_; k++) {
@@ -432,8 +469,8 @@ void Beamformer::delayAndSum(const SharedDecimator::MultiChannelDecimated& input
             acc_re += w_re * s_re + w_im * s_im;
             acc_im += w_re * s_im - w_im * s_re;
         }
-        output[i] = std::complex<float>(static_cast<float>(acc_re),
-                                        static_cast<float>(acc_im));
+        output[i] = std::complex<float>(static_cast<float>(acc_re * inv),
+                                        static_cast<float>(acc_im * inv));
     }
 }
 
@@ -675,18 +712,13 @@ void Beamformer::updateFDDASSteeringPhases() {
 
     computeElementPositions();
 
-    const double theta = static_cast<double>(steering_angle_deg_) * DEG_TO_RAD;
-    const double cos_t = std::cos(theta);
-    const double sin_t = std::sin(theta);
     const double fc = static_cast<double>(frequency_hz_);
     const double bin_hz = static_cast<double>(sample_rate_hz_) / FDDAS_FFT_SIZE;
 
     for (int k = 0; k < num_elements_; k++) {
         // Geometric delay toward the steering direction. Positions are in
         // wavelengths at fc: tau_k = (x*cos + y*sin) / fc seconds.
-        const double proj_wl = usesPlanarProjection()
-                                   ? (element_x_[k] * cos_t + element_y_[k] * sin_t)
-                                   : (element_x_[k] * sin_t);
+        const double proj_wl = projectionWavelengths(k);
         // minus a calibrated element's cable delay (array_cal.hpp)
         const double tau = proj_wl / fc - element_tau_[k];
 
@@ -719,6 +751,14 @@ void Beamformer::freqDomainDAS(const SharedDecimator::MultiChannelDecimated& inp
 
     updateFDDASSteeringPhases();
 
+    // samples missing in between (lost packets; another mode or beamforming
+    // off for a while): the history before them is not spliced to this block
+    if (input.stream_pos != fdds_next_pos_) {
+        for (auto& h : fdds_history_) h.clear();
+        std::fill(fdds_overlap_.begin(), fdds_overlap_.end(), std::complex<float>(0.0f, 0.0f));
+    }
+    fdds_next_pos_ = input.stream_pos + n;
+
     // Append new samples to per-channel history
     for (int k = 0; k < num_elements_; k++) {
         fdds_history_[k].insert(fdds_history_[k].end(), ch[k], ch[k] + n);
@@ -730,7 +770,7 @@ void Beamformer::freqDomainDAS(const SharedDecimator::MultiChannelDecimated& inp
     output_room(output, ((available - FDDAS_FFT_SIZE) / FDDAS_HOP + 1) * FDDAS_HOP);   // (every frame's hop)
     std::complex<float>* out = output.data();
 
-    const float scale = 1.0f / FDDAS_FFT_SIZE; // FFT round-trip normalization
+    const float scale = 1.0f / (FDDAS_FFT_SIZE * num_elements_); // FFT round-trip normalization, mean of the antennas
     static thread_local std::vector<std::complex<float>> frame_sum;
     frame_sum.resize(FDDAS_FFT_SIZE);
 
@@ -842,7 +882,7 @@ bool Beamformer::process(const SharedDecimator::MultiChannelDecimated& input,
         std::lock_guard<std::mutex> lock(stats_mutex_);
         stats_.total_blocks_processed++;
         stats_.total_samples_processed += output.size();
-        stats_.current_steering_angle = steering_angle_deg_;
+        stats_.current_steering_angle = wrap_degrees(steering_angle_deg_ + array_offset_deg_);
         stats_.estimated_snr_improvement_db = last_snr_improvement_db_;
         stats_.current_mode = mode_;
         stats_.mvdr_condition_number = mvdr_condition_number_;
