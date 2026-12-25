@@ -8,6 +8,7 @@
 #include "networking/gpsd_client.hpp"
 #include "config.hpp"
 #include "utils/net_compat.hpp"   // sockets: BSD on Linux, Winsock on Windows
+#include "utils/parse_num.hpp"    // is_finite_value
 
 #include <sys/types.h>
 #include <sys/time.h>
@@ -40,6 +41,10 @@ bool json_num(const std::string& s, const char* key, double& out) {
     char* end = nullptr;
     double v = std::strtod(s.c_str() + p, &end);
     if (end == s.c_str() + p) return false;  // not a number (e.g. null)
+    // strtod reads "nan", "inf" and 1e999 too: not a value (a NaN position
+    // makes the state message unreadable for every page), nor is one no
+    // field of gpsd reaches (the integer fields below are cast)
+    if (!is_finite_value(v) || std::fabs(v) > 1e9) return false;
     out = v;
     return true;
 }
@@ -75,6 +80,7 @@ int64_t parse_iso8601_ms(const std::string& t) {
     double frac = 0.0;
     size_t dot = t.find('.');
     if (dot != std::string::npos) frac = std::strtod(t.c_str() + dot, nullptr);
+    if (!(frac >= 0.0 && frac < 1.0)) frac = 0.0;   // (".5e300")
     return static_cast<int64_t>(secs) * 1000 + static_cast<int64_t>(frac * 1000.0);
 }
 
@@ -333,8 +339,8 @@ void GpsdClient::process_line(const std::string& line) {
 
         if (mode >= 2) {
             double lat = fix_.lat, lon = fix_.lon;
-            bool got_lat = json_num(line, "lat", lat);
-            bool got_lon = json_num(line, "lon", lon);
+            bool got_lat = json_num(line, "lat", lat) && std::fabs(lat) <= 90.0;
+            bool got_lon = json_num(line, "lon", lon) && std::fabs(lon) <= 180.0;
             if (got_lat) fix_.lat = lat;
             if (got_lon) fix_.lon = lon;
 

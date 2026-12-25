@@ -1,0 +1,1 @@
+{"title": "Every decoder's test transmissions through a real kraken_doa: IDs, bearings, texts", "tier": "full", "cmd": ["python3", "run.py"], "cores": 6, "timeout_s": 5400, "python": ["numpy", "scipy"], "tools": ["g++"], "build": ["kraken_doa_v2"]}

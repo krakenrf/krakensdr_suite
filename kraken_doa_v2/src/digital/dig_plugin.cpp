@@ -136,24 +136,30 @@ void PluginRegistry::scan() {
                     pi.error = "--info failed (rebuild the plugin)";
                 } else {
                     std::string v;
+                    // a number in [lo, hi]; NaN (atof reads "nan") = lo: one in
+                    // the plugin list makes all of it unreadable for the pages
+                    auto num = [&v](double lo, double hi) {
+                        const double d = atof(v.c_str());
+                        return d >= lo ? std::min(d, hi) : lo;
+                    };
                     if (json_find(js, "id", v) && v != id) pi.error = "id mismatch: the source says \"" + v + "\"";
                     if (json_find(js, "name", v) && !v.empty()) pi.name = v;
                     if (json_find(js, "category", v)) pi.category = v;
                     if (json_find(js, "description", v)) pi.description = v;
                     if (json_find(js, "version", v)) pi.version = v;
                     if (json_find(js, "author", v)) pi.author = v;
-                    if (json_find(js, "sample_rate", v)) pi.sample_rate = atof(v.c_str());
-                    if (json_find(js, "min_vfo_rate", v)) pi.min_vfo_rate = atof(v.c_str());
+                    if (json_find(js, "sample_rate", v)) pi.sample_rate = num(-1, 1e9);   // (checked below)
+                    if (json_find(js, "min_vfo_rate", v)) pi.min_vfo_rate = num(0, 1e8);
                     if (json_find(js, "map", v)) pi.map = v == "true";
                     if (json_find(js, "manual_only", v)) pi.manual_only = v == "true";
                     if (json_find(js, "voice", v)) pi.voice = v == "true";
                     if (json_find(js, "messages", v)) pi.messages = v == "true";
                     if (json_find(js, "talkers", v)) pi.talkers = v == "true";
                     if (json_find(js, "array", v)) pi.array = v == "true";
-                    if (json_find(js, "array_burst_s", v)) pi.array_burst_s = std::clamp(atof(v.c_str()), 0.01, 60.0);
-                    if (json_find(js, "array_period_s", v)) pi.array_period_s = std::clamp(atof(v.c_str()), 0.01, 600.0);
+                    if (json_find(js, "array_burst_s", v)) pi.array_burst_s = num(0.01, 60.0);
+                    if (json_find(js, "array_period_s", v)) pi.array_period_s = num(0.01, 600.0);
                     if (pi.array) pi.manual_only = true;   // never in Auto detect (all antennas, wide VFOs)
-                    if (json_find(js, "fixed_freq_hz", v)) pi.fixed_freq_hz = std::max(0.0, atof(v.c_str()));
+                    if (json_find(js, "fixed_freq_hz", v)) pi.fixed_freq_hz = num(0, 1e12);
                     if (json_find(js, "lock_vfo", v)) pi.lock_vfo = v == "true";
                     // "whole_band": the same lock, as cells / dtv builds from before the merge call it
                     if (json_find(js, "whole_band", v) && v == "true") pi.lock_vfo = true;
@@ -163,7 +169,7 @@ void PluginRegistry::scan() {
                     if (json_find(js, "trunking", v)) pi.trunking = v == "true";
                     if (json_find(js, "gaps", v)) pi.gaps = v == "true";
                     if (json_find(js, "presence_only", v)) pi.presence_only = v == "true";
-                    if (json_find(js, "squelch_hold_s", v)) pi.squelch_hold_s = std::clamp(atof(v.c_str()), 0.0, 10.0);
+                    if (json_find(js, "squelch_hold_s", v)) pi.squelch_hold_s = num(0, 10.0);
                     // options: one per line, tab-separated key/label/default/choices/help
                     // [/hidden "1" - kp::Option::hidden; plugins from before have five]
                     // [/secret "1" - kp::Option::secret, written hidden too]
@@ -440,7 +446,6 @@ bool PluginProcess::start(const std::vector<std::string>& args_in, std::string* 
     reaped_ = false;
     exit_status_ = kproc::ExitStatus{};
     wbuf_.clear();
-    wpos_ = 0;
     rbuf_.clear();
     ebuf_.clear();
     proto_error_ = false;
@@ -466,8 +471,7 @@ void PluginProcess::stop() {
         reaped_ = true;
     }
     proc_.close();
-    std::string().swap(wbuf_);   // its memory too (clear() keeps the capacity)
-    wpos_ = 0;
+    wbuf_.clear();
 }
 
 // Reaped, the pipes stay open until stop(): poll() still reads what the
@@ -481,28 +485,18 @@ bool PluginProcess::alive(kproc::ExitStatus* status) {
     return true;
 }
 
-// Writes what the pipe takes. The written part is skipped by an offset and
-// dropped in one go (when all is written, or once it is most of the buffer):
-// erasing every write from the front moved the whole rest each time -
-// quadratic in what is queued (an array plugin's burst queues ~17 MB, and
-// the pipe takes 64 KB - 1 MB at a time).
+// Writes what the pipe takes (chunk_queue.hpp: an array plugin's burst queues
+// ~17 MB and the pipe takes 64 KB - 1 MB at a time - nothing is moved, and
+// what is written is given back).
 void PluginProcess::flush() {
-    while (proc_.stdin_open() && wpos_ < wbuf_.size()) {
-        const ptrdiff_t w = proc_.write_some(wbuf_.data() + wpos_, wbuf_.size() - wpos_);
+    while (proc_.stdin_open() && !wbuf_.empty()) {
+        const ptrdiff_t w = proc_.write_some(wbuf_.front(), wbuf_.front_size());
         if (w < 0) {   // EPIPE: it died, alive() reports it
             wbuf_.clear();
-            wpos_ = 0;
             break;
         }
         if (w == 0) break;   // the pipe is full
-        wpos_ += static_cast<size_t>(w);
-    }
-    if (wpos_ >= wbuf_.size()) {
-        wbuf_.clear();
-        wpos_ = 0;
-    } else if (wpos_ > (1u << 20) && wpos_ > wbuf_.size() / 2) {
-        wbuf_.erase(0, wpos_);
-        wpos_ = 0;
+        wbuf_.pop(static_cast<size_t>(w));
     }
 }
 
@@ -514,11 +508,11 @@ bool PluginProcess::send(uint32_t type, const void* head, size_t head_len, const
     // while more than max_backlog bytes wait for the plugin. Only SAMPLES used
     // to be limited: an array plugin that fell behind queued its ~17 MB
     // bursts without end (kraken_doa grew to 2.3 GB)
-    if (max_backlog && wbuf_.size() - wpos_ > max_backlog) return false;
+    if (max_backlog && wbuf_.size() > max_backlog) return false;
     uint32_t hdr[2] = {type, static_cast<uint32_t>(head_len + len)};
-    wbuf_.append(reinterpret_cast<const char*>(hdr), 8);
-    if (head_len) wbuf_.append(static_cast<const char*>(head), head_len);
-    if (len) wbuf_.append(static_cast<const char*>(data), len);
+    wbuf_.append(hdr, 8);
+    if (head_len) wbuf_.append(head, head_len);
+    if (len) wbuf_.append(data, len);
     flush();
     return true;
 }

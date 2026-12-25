@@ -65,8 +65,8 @@ std::string build_frame(const SpectrumDisplay& d, const SpectrumViewCut& cut, ui
 
 // {"bin_doa":{"on":..,"state":"off|running|parked|idle","reason":..,...}} -
 // broadcast on every change; the websocket server sends it to a page that
-// asks (BIN_DOA_VIEW)
-std::string state_json();
+// asks (BIN_DOA_VIEW), with "view":true: that connection takes type 9 now
+std::string state_json(bool view = false);
 
 void shutdown();
 

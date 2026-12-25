@@ -1,0 +1,1 @@
+{"title": "What comes from outside: imported files, plugins, gpsd, web servers, heimdall's control port - damaged and hostile", "tier": "full", "cmd": ["python3", "run.py"], "cores": 5, "timeout_s": 1200, "build": ["kraken_doa_v2", "heimdall_v2"], "python": ["numpy"], "tools": ["ss", "openssl"]}

@@ -1,4 +1,6 @@
 #include "sweep.hpp"
+#include "load_guard.hpp"
+#include "networking/gz_cache.hpp"
 #include "networking/websocket_server.hpp"
 #include "networking/net_stats.hpp"
 #include "ai_mcp.hpp"
@@ -178,11 +180,21 @@ bool request_allowed(uWS::HttpRequest* req) {
            });
 }
 
-template <typename Res>
-void refuse_request(Res* res, uWS::HttpRequest* req) {
+// at most one line per 10 s: a page of another site can ask in a loop
+void log_refused(uWS::HttpRequest* req) {
+    static std::atomic<int64_t> next_log_ms{0};
+    const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (now < next_log_ms.load(std::memory_order_relaxed)) return;
+    next_log_ms.store(now + 10000, std::memory_order_relaxed);
     std::cerr << "[WS] Refused cross-origin / unknown-host request (Host: "
               << req->getHeader("host") << ", Origin: " << req->getHeader("origin")
               << ") - set KRAKEN_ALLOWED_HOSTS to allow a name" << std::endl;
+}
+
+template <typename Res>
+void refuse_request(Res* res, uWS::HttpRequest* req) {
+    log_refused(req);
     res->writeStatus("403 Forbidden")->end("request refused");
 }
 
@@ -854,7 +866,13 @@ void stream_download(uWS::HttpResponse<SSL>* res, const std::string& fullpath,
             size_t want = static_cast<size_t>(std::min<uintmax_t>(buf->size(), total - offset));
             file->read(buf->data(), static_cast<std::streamsize>(want));
             std::streamsize n = file->gcount();
-            if (n <= 0) return true;  // read error: stop
+            if (n <= 0) {
+                // read error, or the file got shorter: closed before the end
+                // (left open, the client waited for the rest for ever)
+                *aborted = true;
+                res->close();
+                return true;
+            }
             auto [ok, done] = res->tryEnd(std::string_view(buf->data(), static_cast<size_t>(n)), total);
             if (done) {
                 *aborted = true;   // (finished: a cancel later never touches the response - round 7)
@@ -959,19 +977,28 @@ void om_send(Res* res, const offmap::Reply& r) {
 // GET /vendor/: the vendored libraries (no CSP here: a worker script runs
 // under its own response's CSP, and MapLibre's worker fetches the tiles)
 template <typename Res>
-void vendor_send(Res* res, const offmap::Reply& r) {
+void vendor_send(Res* res, const offmap::Reply& r, bool gzip_ok) {
     res->writeStatus(offmap::status_line(r.code));
     res->writeHeader("X-Content-Type-Options", "nosniff");
     res->writeHeader("Cross-Origin-Resource-Policy", "same-origin");
     if (r.code == 200 || r.code == 304) {
         res->writeHeader("Cache-Control", "no-cache");
-        res->writeHeader("ETag", r.etag);
+        res->writeHeader("Vary", "Accept-Encoding");
+        res->writeHeader("ETag", "W/" + r.etag);   // (weak: the same file, gzip'd or not)
     } else {
         res->writeHeader("Cache-Control", "no-store");
     }
     if (r.code == 304) { res->endWithoutBody(); return; }
     res->writeHeader("Content-Type", r.content_type.empty() ? std::string_view("text/plain; charset=utf-8")
                                                             : std::string_view(r.content_type));
+    if (r.code == 200 && r.body.size() > 4096 && r.content_type.compare(0, 6, "image/") != 0) {
+        if (const auto gz = gzcache::find(r.path, r.etag); gz && gzip_ok) {
+            res->writeHeader("Content-Encoding", "gzip")->end(*gz);
+            return;
+        } else if (!gz) {
+            gzcache::make(r.path, r.etag, r.body);
+        }
+    }
     res->end(r.body);
 }
 // the Host / Origin check, the X-Kraken-Offmap header and the token; false =
@@ -986,8 +1013,7 @@ bool om_allowed(Res* res, uWS::HttpRequest* req) {
         return false;
     }
     if (!request_allowed(req)) {
-        std::cerr << "[WS] Refused cross-origin / unknown-host request (Host: " << req->getHeader("host")
-                  << ", Origin: " << req->getHeader("origin") << ") - set KRAKEN_ALLOWED_HOSTS to allow a name" << std::endl;
+        log_refused(req);
         om_send(res, offmap::Reply{403, "request refused", "", false});
         return false;
     }
@@ -1135,7 +1161,8 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
         // 🗺 the vendored map libraries (web_vendor/, offline-maps.md 9.5 / 9.6): read per request like the page
         .get("/vendor/*", [](auto* res, auto* req) {
             if (!request_allowed(req)) { refuse_request(res, req); return; }
-            vendor_send(res, offmap::vendor_get(req->getUrl(), req->getHeader("if-none-match")));
+            vendor_send(res, offmap::vendor_get(req->getUrl(), req->getHeader("if-none-match")),
+                        gzcache::accepted(req->getHeader("accept-encoding")));
         })
         .get("/krakensdr.crt", [](auto* res, auto* req) { send_ca_certificate(res, req); })   // PR #5's page
         .get("/array_calculator.html", [](auto* res, auto* /*req*/) {
@@ -1229,8 +1256,12 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 if (st->up) rec::upload_abort(st->up);
                 st->up = nullptr;
             });
+            // (as the map upload below: a slow phone link or a card busy for
+            // seconds doesn't end it)
+            if (loop) loop->defer([res, st]() { if (!st->aborted && st->up) up_idle(res); });
             res->onData([res, st](std::string_view chunk, bool last) {
                 if (!st->up) return;
+                if (!last) up_idle(res);
                 bool pause = false;
                 std::string e;
                 if (!rec::upload_data(st->up, chunk, &pause, &e)) {
@@ -1255,7 +1286,7 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                     res->pause();
                     rec::upload_on_drain(st->up, [res, st]() {
                         if (!loop) return;
-                        loop->defer([res, st]() { if (!st->aborted) res->resume(); });
+                        loop->defer([res, st]() { if (!st->aborted) { res->resume(); up_idle(res); } });
                     });
                 }
             });
@@ -1738,13 +1769,23 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
         .get("/app-icons/*", [](auto* res, auto* req) { send_app_icon(res, req); })
         .get("/apple-touch-icon.png", [](auto* res, auto* req) { send_app_icon(res, req); })
         .get("/apple-touch-icon-precomposed.png", [](auto* res, auto* req) { send_app_icon(res, req); })
-        .get("/*", [](auto* res, auto* /*req*/) {
-            string html_content = load_html_content();
+        .get("/*", [](auto* res, auto* req) {
             res->writeHeader("Content-Type", "text/html; charset=utf-8")
                ->writeHeader("Cache-Control", "no-cache, no-store, must-revalidate")
                ->writeHeader("Pragma", "no-cache")
                ->writeHeader("Expires", "0")
-               ->end(html_content);
+               ->writeHeader("Vary", "Accept-Encoding");
+            // gzip'd when this version of the file has been (gz_cache.hpp): 1.1 MB instead of 3.5
+            const string version = gzcache::version_of(HTML_FILE);
+            if (gzcache::accepted(req->getHeader("accept-encoding"))) {
+                if (const auto gz = gzcache::find(HTML_FILE, version)) {
+                    res->writeHeader("Content-Encoding", "gzip")->end(*gz);
+                    return;
+                }
+            }
+            string html_content = load_html_content();
+            res->end(html_content);
+            gzcache::make(HTML_FILE, version, std::move(html_content));
         }).ws<PerSocketData>("/*", {
         // permessage-deflate, used for the spectrum frames only (send(.., true)):
         // ~2x smaller there, ~0.1 ms each; audio (Opus) and the small JSON
@@ -1891,7 +1932,7 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 ws->getUserData()->bin_doa = on;
                 if (on) g_bin_doa_sockets.insert(ws); else g_bin_doa_sockets.erase(ws);
                 bin_doa::set_viewers(static_cast<int>(g_bin_doa_sockets.size()));
-                ws->send(bin_doa::state_json(), uWS::TEXT);
+                ws->send(bin_doa::state_json(on), uWS::TEXT);
                 return;
             }
 
@@ -2028,6 +2069,7 @@ void WebSocketServer::web_server_main() {
     verify_ssl_certificates();
     
     try {
+        gzcache::make(HTML_FILE, gzcache::version_of(HTML_FILE), load_html_content());   // (ready for the first browser)
         auto ssl_app = create_ssl_app();
         
         // Exclusive port: uWS defaults to SO_REUSEPORT, which lets a second
@@ -2072,8 +2114,11 @@ void WebSocketServer::web_server_main() {
                     if (global_ssl_app && sweep::take_state_dirty()) WebSocketServer::broadcast_json_message(sweep::state_json());
                     // Sweep mode: the sweep frames only - no regular spectrum
                     // (nothing is FFT'd but the sweep's hops)
+                    // load saving: 20 frames a second to the pages, or 10, 5, 3
+                    static unsigned frame = 0;
+                    const bool draw = frame++ % loadguard::pick(1u, 2u, 4u, 7u) == 0;
                     if (sweep_mode_enabled.load(std::memory_order_relaxed)) {
-                        if (global_ssl_app && !g_sweep_sockets.empty()) send_sweep_views();
+                        if (draw && global_ssl_app && !g_sweep_sockets.empty()) send_sweep_views();
                         return;
                     }
                     release_full_sets();
@@ -2083,9 +2128,10 @@ void WebSocketServer::web_server_main() {
                         // the snapshot every tick: the views and the AI
                         // assistant's tools read it
                         SpectrumSnapshot& snap = MessageBuilders::spectrum_snapshot();
-                        const bool legacy = global_ssl_app->numSubscribers(TOPIC_FFT) > 0;
+                        const bool legacy = draw && global_ssl_app->numSubscribers(TOPIC_FFT) > 0;
                         auto message = MessageBuilders::build_fft_message(&snap, legacy);
                         MessageBuilders::note_spectrum();
+                        if (!draw) return;
                         if (legacy && !message.empty())
                             global_ssl_app->publish(TOPIC_FFT, message, uWS::BINARY, true);
 

@@ -1,0 +1,3 @@
+# NAME HEX: inputs that once broke this plugin's parsers (fuzz/<id>.cpp says what the bytes are)
+latitude 4300ff08894b3b08b689
+longitude 454c5628b408b44c5628b441

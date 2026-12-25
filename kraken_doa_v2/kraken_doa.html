@@ -4698,6 +4698,11 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <button type="button" class="btn sm" onclick="sbBoxCollapseAll(false)" title="Open every box">Open all</button>
           <button type="button" class="btn sm" onclick="sbBoxReset()" title="Put the boxes back in their original order (dragging a box by its header moves it; the order and the collapsed boxes are remembered in this browser)"><svg class="ic" aria-hidden="true"><use href="#i-reset"/></svg><span>Order</span></button>
         </div>
+        <!-- Load saving (LOAD_SAVE; load_guard.hpp): system_status.load ticks it; hidden with an older kraken_doa -->
+        <div class="ctrl-row" id="load-save-row" style="display:none">
+          <label for="load-save">Load saving<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">When the computer can't keep up, the spectrum, Signal ID, heat maps and live text slow down so no samples are lost. DoA, audio, decoders and recordings are not affected.</span></span></label>
+          <input type="checkbox" class="sw" id="load-save" onchange="send('LOAD_SAVE:' + (this.checked ? 1 : 0))">
+        </div>
         <!-- Debug (DOA_DEBUG, doaDebugSet): the receiver's switch for every page, never saved - the last control -->
         <div class="ctrl-row">
           <label for="doa-debug">Debug<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps DoA running during a calibration, to see its bearing; nothing records or sends it. For testing: leave it off.</span></span></label>
@@ -11341,7 +11346,9 @@ function getFreqFromDigits() {
 
 // Update digit display from frequency value (preserves hover spans)
 // Set force=true for user-initiated changes that should always update
+let freqKnown = false;   // false: the digits are still the page's own 100.000, not the receiver's
 function updateFreqDisplay(freq, force = false) {
+  freqKnown = true;
   // Skip update if user is actively changing (prevents flicker from server echo)
   if (freqUserChanging && !force) return;
 
@@ -11362,8 +11369,8 @@ function updateFreqDisplay(freq, force = false) {
     const digitVal = Math.floor(freqKhz / divisor) % 10;
     // Find and update only the text node, preserve hover spans
     const textNode = Array.from(digit.childNodes).find(n => n.nodeType === Node.TEXT_NODE);
-    if (textNode) {
-      textNode.textContent = digitVal;
+    if (textNode) {   // (comes with every spectrum frame: written only when it changed)
+      if (textNode.data !== String(digitVal)) textNode.data = digitVal;
     } else {
       // Append text node if missing
       digit.appendChild(document.createTextNode(digitVal));
@@ -11377,6 +11384,7 @@ function updateFreqDisplay(freq, force = false) {
 
 // Change frequency by adjusting a specific digit position
 function changeFreqDigit(pos, delta) {
+  if (!freqKnown) return;   // (a step from there would tune the receiver to ~100 MHz)
   const change = delta * Math.pow(10, pos) / 1000;  // Convert kHz position to MHz change
   let newFreq = getFreqFromDigits() + change;
 
@@ -12037,7 +12045,15 @@ function buildSpacingInfo(factor, extra, apertureM, wavelength) {
   return html + warn;
 }
 
-// Calculate and display spacing factor (d/lambda)
+// Calculate and display spacing factor (d/lambda). Comes with every spectrum
+// frame: a line is written only when it changed (a rewrite lays the page out
+// again and takes the tooltip under the mouse away)
+const spacingShown = {};
+function putSpacing(el, html) {
+  if (spacingShown[el.id] === html && el.firstChild) return;
+  spacingShown[el.id] = html;
+  el.innerHTML = html;
+}
 function updateSpacingFactor() {
   const c = 299792458; // Speed of light in m/s
   const freqHz = currentCenterFreq * 1e6; // Convert MHz to Hz
@@ -12053,8 +12069,8 @@ function updateSpacingFactor() {
     const radiusM = radiusMm / 1000; // Convert mm to meters
     const ucaSpacing = 2 * radiusM * Math.sin(Math.PI / numElements);
     const ucaFactor = ucaSpacing / wavelength;
-    ucaEl.innerHTML = buildSpacingInfo(
-      ucaFactor, ` (${(ucaSpacing*1000).toFixed(1)}mm)`, 2 * radiusM, wavelength);
+    putSpacing(ucaEl, buildSpacingInfo(
+      ucaFactor, ` (${(ucaSpacing*1000).toFixed(1)}mm)`, 2 * radiusM, wavelength));
   }
 
   // ULA: inter-element spacing is directly the spacing value,
@@ -12064,8 +12080,8 @@ function updateSpacingFactor() {
     const spacingMm = parseFloat($id('els').value) || 30;
     const spacingM = spacingMm / 1000; // Convert mm to meters
     const ulaFactor = spacingM / wavelength;
-    ulaEl.innerHTML = buildSpacingInfo(
-      ulaFactor, '', (numElements - 1) * spacingM, wavelength);
+    putSpacing(ulaEl, buildSpacingInfo(
+      ulaFactor, '', (numElements - 1) * spacingM, wavelength));
   }
 
   // Patch / 3D: spacing = the largest nearest-neighbour distance (as in the
@@ -12079,8 +12095,8 @@ function updateSpacingFactor() {
     const apV = (Math.max(...zs) - Math.min(...zs)) / 1000;
     let html = buildSpacingInfo(dM / wavelength, ` (${(dM*1000).toFixed(1)}mm)`, apH / 1000, wavelength);
     if (apV > 0) html += `<br>Elevation resolution ~${Math.min(90, (wavelength / apV) * (180 / Math.PI) / 10).toFixed(1)}°`;
-    layEl.innerHTML = html;
-  } else if (layEl) layEl.innerHTML = '';
+    putSpacing(layEl, html);
+  } else if (layEl && layEl.firstChild) layEl.innerHTML = '';
 }
 
 // UCA element ordering: antenna rings are wired CLOCKWISE (ANT0 on +x, ANT1
@@ -17923,7 +17939,7 @@ swpStatus();
 // colours what it covers.
 // ============================================================================
 const BIN_DOA_FRESH_MS = 400;
-let binDoaHelloOk = false, binDoaHelloTries = 0, binDoaHelloTimer = null;
+let binDoaHelloOk = false, binDoaTaken = false, binDoaHelloTries = 0, binDoaHelloTimer = null;
 // hue of a MUSIC azimuth: its bearing from north (360 - az) - N red, E green, S cyan, W violet
 const binDoaLut = (() => {
   const t = new Uint8Array(360 * 3);
@@ -18010,16 +18026,19 @@ function binDoaShowState() {
 }
 function binDoaOnState(s) {
   binDoaHelloOk = true;
+  if (s.view) binDoaTaken = true;
   binDoaState = s;
   if (!!s.on !== binDoaOn) binDoaApply(!!s.on); else binDoaShowState();
   if (s.state !== 'running') binDoaFrame = null;
 }
-// once per connection: this page takes type 9 (resent until the receiver
-// answers - it drops messages before AUTH; an older one never answers)
+// once per connection: this page takes type 9 (resent until the receiver's
+// answer, "view": it drops messages before AUTH, and a state it tells every
+// page is no answer - taken for one, the page never asked and nothing was
+// coloured. An older receiver's answer has no "view", or never comes)
 function binDoaHello(reset) {
-  if (reset) { binDoaHelloOk = false; binDoaHelloTries = 0; binDoaFrame = null; clearTimeout(binDoaHelloTimer); }
+  if (reset) { binDoaHelloOk = binDoaTaken = false; binDoaHelloTries = 0; binDoaFrame = null; clearTimeout(binDoaHelloTimer); }
   binDoaHelloTimer = setTimeout(() => {
-    if (binDoaHelloOk) return;
+    if (binDoaTaken) return;
     if (ws && ws.readyState === 1) { try { ws.send('BIN_DOA_VIEW:1'); } catch (e) {} }
     binDoaHelloTries++;
     binDoaShowState();
@@ -45880,7 +45899,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
               let x = xb + xoff[k];
               x -= RB * Math.floor(x / RB);
               let i = x | 0;
-              if (i >= RB) i -= RB;
+              if (i >= RB) { i -= RB; x -= RB; }   // (x goes round with i, or the fraction is 720)
               L[k * cells + c] += ell[i] + (x - i) * (ell[i + 1] - ell[i]);
             }
           }
@@ -49691,6 +49710,12 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
         }
         parts.push('CPU ' + h.cpu_pct.toFixed(0) + '%');
         parts.push('RAM ' + (h.ram_used/1024).toFixed(1) + '/' + (h.ram_total/1024).toFixed(1) + 'G');
+        const ld = status.load;
+        $id('load-save-row').style.display = ld ? '' : 'none';
+        if (ld) $id('load-save').checked = ld.on;
+        if (ld && ld.level > 0) parts.push('<span style="color:#e3a842" title="' +
+          (ld.why === 'memory' ? 'Little free memory' : ld.why === 'cpu' ? 'The CPU is busy' : 'The computer can\'t keep up') +
+          ': the spectrum and other extras are slowed down">Saving load</span>');
         if (typeof h.disk_free_mb === 'number' && h.disk_free_mb >= 0) parts.push((/Raspberry/.test(h.model || '') ? 'SD ' : 'Disk ') + (h.disk_free_mb / 1024).toFixed(h.disk_free_mb < 10240 ? 1 : 0) + 'G');
         el.innerHTML = parts.join(' \u2502 ');
         // name the computer: "RPi 5" on a Raspberry Pi, "Host" elsewhere

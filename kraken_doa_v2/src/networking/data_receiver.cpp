@@ -3,6 +3,7 @@
 // ============================================
 
 #include "wb_board.hpp"
+#include "load_guard.hpp"
 #include "app_version.hpp"
 #include "antenna_bias.hpp"
 #include "edu_cal.hpp"
@@ -425,6 +426,7 @@ void DataReceiver::data_receiver_thread() {
                                 : (phase_comp_state & 0x400u) ? 1 : 0;
                 // Bit 12: generic RTL-SDRs, no KrakenSDR (no coherent mode).
                 const bool generic_bit = (phase_comp_state & 0x1000u) != 0;
+                if ((phase_comp_state & 0x8000u) && !pb) loadguard::note_heimdall_behind();   // it, or we, can't keep up
                 // Bits 16-31: whole sets (of this packet's size) heimdall did not
                 // send right before this packet - its conversion fell behind, a
                 // flush, or this connection was too slow. 0 from an older heimdall.
@@ -926,10 +928,11 @@ void DataReceiver::decimation_processor_thread() {
             continue;
         }
 
+        if (!playback::active()) loadguard::note_backlog(raw_data_buffer.size());
         // what heimdall told missing before this packet, and the packets dropped before it here:
         // lost, whether or not this packet is used (a stale one below is lost on top)
         lost_raw += dropped_before + raw_packet.upstream_lost;
-        if (raw_packet.is_stale(milliseconds(1500))) {
+        if (!playback::active() && raw_packet.is_stale(milliseconds(1500))) {   // (a file's packets don't age)
             global_stats.increment_errors(thread_idx);
             lost_raw += raw_packet.samples_per_channel;
             continue;
@@ -1793,6 +1796,7 @@ void DataReceiver::decimation_processor_thread() {
                 park = "calibrating (noise source on)";   // (not with Debug on)
             else if (doa_retune_hold_active()) park = "settling after a retune";
             else if (server_cal_stale.load(std::memory_order_relaxed)) park = "calibration stale";
+            else if (loadguard::level() >= 3) park = "the computer can't keep up";
             const uint64_t chz = coherent_tuner_hz();
             bin_doa::on_packet(std::move(raw_packet.channel_iq_data), ne, raw_packet.seq,
                                chz ? static_cast<double>(chz) : static_cast<double>(raw_packet.freq_hz[0]), park);

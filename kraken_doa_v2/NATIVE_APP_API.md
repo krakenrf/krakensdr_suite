@@ -338,6 +338,7 @@ still waiting, which gets no answer - send the next when the last is answered.
 | `FFT_SIZE:<n>` | FFT size (power of 2, 1024–65536): the finest spacing a zoomed view can reach is 2.4 MHz / n. |
 | `FFT_VIEW:<display>:<seq>:<lo Hz>:<hi Hz>:<points>` | Ask for your own spectrum frames (type 7, §5.2) instead of type 0 / 6: `display` 0 = the main spectrum, 1 + ch = tuner ch in independent mode; `lo` / `hi` = the window in Hz from that display's centre (`lo >= hi` = the whole band); `points` = how many you want (your plot's width in pixels; 0 = 2048; at most 4096 are sent). `seq` is echoed in the frames. Per connection, not echoed or saved; the first one switches the connection to type 7. **The bandwidth lever:** fewer points = fewer bytes. |
 | `FFT_DECIMATION:<n>` | Removed (was the "Downsampling" setting). Accepted and ignored - use `FFT_VIEW`'s points. |
+| `LOAD_SAVE:<0\|1>` | Load saving (default on): while the computer can't keep up, spectrum frames, Signal ID, heat maps and live text slow down. `system_status.load` = `{"on":true,"level":0..3,"why":"behind"\|"cpu"\|"memory"\|""}` |
 | `BIN_DOA:<0\|1>` | Bearing spectrum ("Bearing colours"): the receiver estimates a bearing for every point of the main spectrum view (type 9, §5.2b). Saved, echoed and replayed like other settings; off by default. Costs receiver CPU while on and a connection takes it. |
 | `BIN_DOA_VIEW:<0\|1>` | This connection takes type 9 frames (sent just before each main type 7 frame while `BIN_DOA` is on). Per connection, not echoed or saved; answered with `{"bin_doa":{...}}` (§6). An older receiver doesn't answer (it echoes it as a `sync_cmd`). |
 | `GET_FFT_SETTINGS` | Query → replies `{"fft_settings":{"fft_size":n}}`. |
@@ -612,7 +613,9 @@ Delivered on the always-on control channel:
   mode, calibrating, settling after a retune, calibration stale, array not set
   up), `idle` = nothing to do (no connection takes type 9, no data), `fft` =
   its FFT size, `coverage` = % of the samples used (below 100 when its CPU
-  limit is reached). Sent on every change and in answer to `BIN_DOA_VIEW`.
+  limit is reached). Sent on every change and in answer to `BIN_DOA_VIEW`:
+  only the answer to `BIN_DOA_VIEW:1` has `"view":true` (this connection takes
+  type 9 now); without it, ask again.
 - `{"brg_hist":{on, mb, bytes, file, oldest, sandbox, err, now, interval_ms,
   since, trimmed, export, log, vfos:[{vfo, track, mhz, first, last, live}]}}` —
   the bearing history (when it changed, at least every 5 s; `now` = the

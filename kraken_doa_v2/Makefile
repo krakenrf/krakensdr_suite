@@ -187,6 +187,7 @@ NETWORKING_SRCS = \
 	$(SRCDIR)/networking/gpsd_client.cpp \
 	$(SRCDIR)/networking/net_stats.cpp \
 	$(SRCDIR)/networking/web_mapper.cpp \
+	$(SRCDIR)/networking/gz_cache.cpp \
 	$(SRCDIR)/networking/websocket_server.cpp
 
 # the decoders themselves are plugins (plugins/, built by the plugins target)
@@ -260,6 +261,7 @@ APP_SRCS = \
 	$(SRCDIR)/bearing_rotate.cpp \
 	$(SRCDIR)/bearing_archive.cpp \
 	$(SRCDIR)/vfo_level.cpp \
+	$(SRCDIR)/load_guard.cpp \
 	$(SRCDIR)/talker_doa.cpp \
 	$(SRCDIR)/trunk_follow.cpp \
 	$(SRCDIR)/array_cal.cpp \

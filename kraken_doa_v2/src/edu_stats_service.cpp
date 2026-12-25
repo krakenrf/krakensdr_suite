@@ -1,5 +1,6 @@
 // Educational mode's receiver statistics: see include/edu_stats_service.hpp
 #include "edu_stats_service.hpp"
+#include "load_guard.hpp"
 
 #include "globals.hpp"
 #include "networking/websocket_server.hpp"
@@ -322,7 +323,7 @@ void on_packet(const uint8_t* data, uint32_t channels, uint32_t samples, bool no
         channels > static_cast<uint32_t>(edu_stats::MAX_CHANNELS) ||
         !doa_educational.load(std::memory_order_relaxed))
         return;
-    if (t - g_last_take.load(std::memory_order_relaxed) < g_gap_ms.load(std::memory_order_relaxed) || g_busy.load(std::memory_order_acquire)) return;
+    if (t - g_last_take.load(std::memory_order_relaxed) < g_gap_ms.load(std::memory_order_relaxed) * loadguard::pick(1, 2, 4, 10) || g_busy.load(std::memory_order_acquire)) return;
     std::call_once(g_started, [] { g_thread = std::thread(worker); });
     const bool full = t - g_last_full.load(std::memory_order_relaxed) >= FULL_MS;
     const bool hist = t - g_last_hist.load(std::memory_order_relaxed) >= HIST_MS;

@@ -1200,7 +1200,8 @@ private:
             if (kv.first != ref && tii_.delay_us(t, &us)) s += fmt(", %+.1f us", no_neg_zero(us, 1));
             s += fmt(", SNR %.0f dB", 10 * std::log10(std::max(1e-3, t.snr_lin)));
             if (verbose_)
-                s += fmt(", coarse %.1f", t.tau_coarse) + fmt(" coh %.2f", t.coherence) + fmt(" fine %.1f samples", t.tau_fine) +
+                s += fmt(", coarse %.1f", t.tau_coarse) + fmt(" coh %.2f", t.coherence) +
+                     (std::isfinite(t.tau_fine) ? fmt(" fine %.1f samples", t.tau_fine) : std::string()) +
                      (t.convention ? ", pairs phi k/k+1" : ", pairs phi k/k");
             double lat, lon, slat, slon;
             if (tx_position(t.p, t.c, &lat, &lon) && host.station(&slat, &slon)) s += fmt(", %.0f km", distance_km(slat, slon, lat, lon));

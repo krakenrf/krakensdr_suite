@@ -1,0 +1,4 @@
+#!/bin/sh
+# a Linux command a Mac doesn't have (macos.sh links it under those names)
+echo "${0##*/}: command not found (macOS has none)" >&2
+exit 127

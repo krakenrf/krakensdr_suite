@@ -2,6 +2,7 @@
 // docs/dev/bearing-spectrum.md (design, estimator, limits, measurements).
 
 #include "signal_processing/bin_doa.hpp"
+#include "load_guard.hpp"
 #include "utils/sample_pool.hpp"
 
 #include "config.hpp"
@@ -390,7 +391,7 @@ private:
         tau_ = std::clamp((S / static_cast<double>(SAMPLE_RATE)) / alpha, TAU_MIN_S, TAU_MAX_S);
         while (avail - pos >= static_cast<size_t>(nb)) {
             blocks_all_++;
-            credit_s_ = std::min(credit_s_ + CPU_SHARE * block_s, 0.05);
+            credit_s_ = std::min(credit_s_ + loadguard::pick(CPU_SHARE, CPU_SHARE / 2, CPU_SHARE / 5, CPU_SHARE / 5) * block_s, 0.05);
             if (credit_s_ >= 0) {
                 const auto t0 = std::chrono::steady_clock::now();
                 // exponential average without a pass over the sums per block:
@@ -840,9 +841,11 @@ std::string build_frame(const SpectrumDisplay& d, const SpectrumViewCut& cut, ui
     return out;
 }
 
-std::string state_json() {
+std::string state_json(bool view) {
     std::lock_guard<std::mutex> lk(g_state_mu);
-    return state_json_locked();
+    std::string s = state_json_locked();
+    if (view) s.insert(s.size() - 2, ",\"view\":true");
+    return s;
 }
 
 void shutdown() {

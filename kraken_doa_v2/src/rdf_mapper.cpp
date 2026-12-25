@@ -1,4 +1,5 @@
 #include "rdf_mapper.hpp"
+#include "load_guard.hpp"
 
 #include "array_cal.hpp"
 #include "bearing_history.hpp"
@@ -984,7 +985,7 @@ void engine() {
         // grid messages (at most every 2 s per map) + estimate snapshots
         const int64_t t = now_ms();
         for (auto& [k, e] : ev) {
-            if (!e || !e->dirty || t - e->built_ms < 2000) continue;
+            if (!e || !e->dirty || t - e->built_ms < loadguard::pick<int64_t>(2000, 5000, 10000, 20000)) continue;
             e->dirty = false;
             e->built_ms = t;
             std::string msg = build_grid(k, *e);

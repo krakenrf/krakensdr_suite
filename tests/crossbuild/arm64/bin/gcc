@@ -1,0 +1,4 @@
+#!/bin/bash
+# cc, c++, gcc, g++: Debian's arm64 cross compiler, through ccache
+case ${0##*/} in *++) t=g++ ;; *) t=gcc ;; esac
+exec ccache /usr/bin/aarch64-linux-gnu-$t "$@"

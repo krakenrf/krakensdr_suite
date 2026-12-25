@@ -973,7 +973,7 @@ void Spoof::direction(int m) {
         const double K = 2 * M_PI * v.carrier_hz / C;
         double nu = 0;
         for (const cd& q : v.u) nu += std::norm(q);
-        auto match = [&](double e, double n) {
+        auto match = [&, &v = v](double e, double n) {   // (named: Apple clang 14 captures no structured binding)
             cd s = 0;
             for (size_t k = 0; k < M; k++) s += std::conj(std::polar(1.0, arr_c_[k] + K * (arr_x_[k] * e + arr_y_[k] * n))) * v.u[k];
             return std::norm(s) / (static_cast<double>(m) * std::max(nu, 1e-30));

@@ -7,6 +7,7 @@
 // process - and publishes results / status under st_mu for the uWS thread.
 
 #include "voice2text.hpp"
+#include "load_guard.hpp"
 #include "playback.hpp"
 
 #include <dirent.h>
@@ -1843,7 +1844,8 @@ void Worker::live_drop(uint64_t key) {
 // for one (see LIVE_*), only while nothing else is in flight or queued
 // (finals first) and the helper takes them
 void Worker::maybe_partial(int64_t t) {
-    const bool can = live_on_ && proc_on_ && ready_ && helper_live_ && !playback::active();
+    const bool can = live_on_ && proc_on_ && ready_ && helper_live_ && !playback::active() &&
+                     loadguard::level() == 0;   // (a transmission's final text still comes)
     Tap* best = nullptr;
     int best_vfo = -1;
     for (auto& kv : taps_) {
@@ -2211,7 +2213,7 @@ void Worker::helper(int64_t t) {
     }
     if (!ready_) return;
     sync_options(c);
-    if (!has_job_ && !has_partial_ && !pending_.empty()) {
+    if (!has_job_ && !has_partial_ && !pending_.empty() && loadguard::level() < 3) {   // (at 3 they wait)
         job_ = std::move(pending_.front());
         pending_.pop_front();
         has_job_ = true;

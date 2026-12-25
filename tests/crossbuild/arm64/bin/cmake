@@ -1,0 +1,6 @@
+#!/bin/bash
+# a build for a Pi; test programs it builds and runs (liquid-dsp's SIMD choice) run under qemu
+case " $* " in *" --build "*|*" -E "*|*" -P "*|*" --version "*|*" --install "*) exec /usr/bin/cmake "$@" ;; esac
+exec /usr/bin/cmake "$@" -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+    -DCMAKE_C_COMPILER=/shim/gcc -DCMAKE_CXX_COMPILER=/shim/g++ -DCMAKE_AR=/shim/ar -DCMAKE_RANLIB=/shim/ranlib \
+    -DCMAKE_LIBRARY_ARCHITECTURE=aarch64-linux-gnu -DCMAKE_CROSSCOMPILING_EMULATOR=/usr/bin/qemu-aarch64

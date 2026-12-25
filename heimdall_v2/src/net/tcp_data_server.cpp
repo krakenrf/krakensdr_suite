@@ -1,4 +1,5 @@
 #include "tcp_data_server.hpp"
+#include "../sdr/sdr_pipeline.hpp"
 #include "../core/config.hpp"
 #include "../core/utils.hpp"
 #include "../dsp/compensation.hpp"
@@ -218,6 +219,8 @@ void TcpDataServer::broadcast_data(const std::vector<ComplexBuffer>& channel_dat
     //   bit 14 (0x4000) = manual calibration mode (calibration_mode manual):
     //                     heimdall calibrates only when the user asks; never
     //                     with 0x100 (plain --kerberos keeps its own bit)
+    //   bit 15 (0x8000) = heimdall is behind (pipeline_behind; or this client
+    //                was skipped): a client on the same computer lowers its load
     //   bits 16-31 = sets missing immediately before this packet on this
     //                connection (dropped at L2-raw or by a downstream flush,
     //                or skipped while the client was behind), saturating at
@@ -236,6 +239,7 @@ void TcpDataServer::broadcast_data(const std::vector<ComplexBuffer>& channel_dat
     if (independent || sweep) phase_state_value |= 0x800u;
     if (sweep) phase_state_value |= 0x2000u;
     if (generic_rtlsdr()) phase_state_value |= 0x1000u;
+    const bool behind = pipeline_behind();
     // the noise flag of THIS set, stamped when its samples were collected
     // (RawSet::noise): never 0 on a set holding noise-source samples
     uint32_t noise_source_active = noise ? 1 : 0;
@@ -347,7 +351,8 @@ void TcpDataServer::broadcast_data(const std::vector<ComplexBuffer>& channel_dat
     // skipped packet's count waits for the client's next one, so a hole is
     // told exactly once, in the first packet the client gets after it.
     uint8_t* const header = packet.data() + iqshm::PACKET_PREFIX;
-    auto tell_gap = [header](uint64_t sets) {
+    auto tell_gap = [header, behind](uint64_t sets, bool skipped) {
+        header[14] = static_cast<uint8_t>((header[14] & 0x7Fu) | (behind || skipped ? 0x80u : 0u));   // bit 15
         const uint32_t g = static_cast<uint32_t>(std::min<uint64_t>(sets, 0xFFFFu));
         header[12] = static_cast<uint8_t>(g >> 8);
         header[13] = static_cast<uint8_t>(g);
@@ -382,7 +387,8 @@ void TcpDataServer::broadcast_data(const std::vector<ComplexBuffer>& channel_dat
         // a client that has had nothing yet misses nothing: its first packet tells 0 (the
         // hole before it - dropped_before, packets skipped before its first byte - happened
         // before its stream began)
-        tell_gap(client->sent_any ? client->untold_sets + dropped_before : 0);
+        tell_gap(client->sent_any ? client->untold_sets + dropped_before : 0,
+                 client->sent_any && client->untold_sets > 0);
         const uint8_t* out;
         size_t out_size;
         const bool shm = client->shm_active && payload_size <= client->ring->offer().slot_bytes;

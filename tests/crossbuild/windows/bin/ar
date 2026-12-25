@@ -1,0 +1,3 @@
+#!/bin/bash
+# ar, ranlib, objdump, strip, nm of the cross toolchain
+exec /usr/bin/x86_64-w64-mingw32-${0##*/} "$@"

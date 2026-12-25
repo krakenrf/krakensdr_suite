@@ -38,7 +38,7 @@ Unknown command → `{"status":"error","message":"Unknown command"}`.
 - Missing/garbled field: `{"status":"error","message":"Invalid frequency format"}`
 
 **Side effects (coherent mode):**
-1. `update_sdr_settings(frequency, -999, devices)` retunes all tuners in parallel (gain `-999` = "don't touch gain"). Returns `changed=true` only if `|new−old| > 1000` Hz — a retune of ≤ 1 kHz does NOT trigger recalibration (and in the wideband variant, only if the LO reprogram succeeded).
+1. `update_sdr_settings(frequency, -999, devices)` retunes all tuners in parallel (gain `-999` = "don't touch gain"). Returns `changed=true` for any frequency other than the current one (an old 1 kHz dead band is gone); the current frequency again writes nothing and does NOT trigger recalibration (in the wideband variant: `true` only if the LO reprogram succeeded).
 2. If `changed` and **not** `recovery_in_progress`:
    - `set_bias_tee_all_devices(false, ...)` — **noise source OFF** (GPIO0; "bias tee" here = the calibration noise source, not antenna bias tees).
    - Under `phase_compensation->state_mutex`: `last_frequency_change = now`, `cooldown_active = true`, `state = PhaseCompensatorState::WAITING_FOR_STABILITY` (numeric **5**), `compensation_applied=false`, counters zeroed, `per_bin_measured=false`, `per_bin_cal.ready=false`, and the compensation vector reset to identity `Complex(1,0)` for every channel except `REF_CHANNEL`.
@@ -535,6 +535,7 @@ One line per broadcast, terminated `"}\n"`:
   "recovering": false,               // true while a coherence recovery (flush + full recal) is in flight
   "lag_no_peak": [],                 // channels whose lag calibration finds no correlation peak (below)
   "raw_sets_dropped": 0,             // whole sets dropped at L2-raw since the start (below)
+  "conversion_boosts": 0,            // times the conversion took realtime priority to catch up (2026-12-25)
   "cal_check": {"result": "none", "lag": 0, "phase": 0, "running": false},  // the last check (below)
   "version": {                       // the suite's version (below)
     "text": "r294 · 63a4917",
@@ -637,7 +638,7 @@ then uint8 interleaved IQ per channel
     `0x800` independent, `0x1000` generic RTL-SDRs (no coherent array; set on
     every frame with `0x800` or `0x400`, §2.16), `0x2000` sweep mode (with
     `0x800`, §2.18), `0x4000` manual calibration mode (§2.20; never with
-    `0x100`).
+    `0x100`), `0x8000` heimdall is behind (data protocol §1.4).
 - `noise_source` = `bias_tee_enabled ? 1 : 0` (1 = calibration noise source is routed in; data is NOT antenna signal).
 - Lag states (`LagCompensatorState`, types.hpp:22): `0`=`MEASURING`, `1`=`SERVOING`, `2`=`CONVERGED` — visible only in the web UI/WebSocket, not on 8092/8091.
 

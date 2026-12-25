@@ -44,6 +44,7 @@ struct Reply {
     bool cacheable = false;            // a tile: Cache-Control: private, max-age=300
     std::string content_encoding;      // "gzip": a vector tile stored gzip'd (its bytes start 1f 8b)
     std::string etag;                  // /vendor/ files
+    std::string path;                  // (theirs too: the file)
 };
 using Done = std::function<void(Reply)>;   // called once, on any thread
 const char* status_line(int code);         // 200 -> "200 OK", ...

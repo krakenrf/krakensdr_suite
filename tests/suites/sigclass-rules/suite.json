@@ -1,0 +1,1 @@
+{"title": "Signal ID's rules in full, with the Monte Carlo of the sweep's busy test", "tier": "full", "cmd": ["bash", "run.sh"], "cores": "all", "timeout_s": 1200}

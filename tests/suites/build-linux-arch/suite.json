@@ -1,0 +1,1 @@
+{"title": "Arch Linux build: the newest compiler and libraries, every program run", "tier": "final", "cmd": ["python3", "../../crossbuild/linux_suite.py", "arch"], "cores": "all", "timeout_s": 2400, "tools": ["bwrap"]}

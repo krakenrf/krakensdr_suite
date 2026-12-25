@@ -179,7 +179,8 @@ Sandboxes and secrets
 
 ## Testing a change
 
-No automated suite in the repo; the harness is `tools/pagetest/` (read its
+`tests/run.py` (`tests/README.md`): the page, bearings, HTTP routes, every
+decoder signal. For a test of your own the harness is `tools/pagetest/` (read its
 README), the tests themselves go in the job's scratch directory (not
 committed):
 - A TEST receiver: any build, started by `tools/pagetest/stack.py` on a
@@ -239,6 +240,7 @@ committed):
 | Send IQ to KrakenRF (`SUBMIT_*`) | `send-iq.md` |
 | Decoder data log; Voice to Text | `decoder-log.md`, `voice-to-text.md` |
 | AI assistant; web mapper | `ai-assistant.md`, `web-mapper.md` |
+| Load saving: a computer that can't keep up (`LOAD_SAVE:`, 8091 flag 0x8000, heimdall's catch-up priority) | `load-saving.md` |
 | HTTPS certificate | `https-certificate.md` |
 | Restart / Shut down; a Pi's WiFi country; Update; antenna bias tees | `power.md`, `wifi-country.md`, `update.md`, `bias-tees.md` |
 | Hot paths, DC correction, MUSIC gates (`DOA_DEBUG:`), common issues | `reference.md` |

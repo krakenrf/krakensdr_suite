@@ -82,7 +82,8 @@ Coherence
 - The conversion worker handles sets in order (FIR tails): a set's
   channels run on `ConvertPool`, one thread per channel, joined before the
   next set; scratch is `thread_local`; normal priority on purpose
-  (realtime would priority-invert malloc / mutexes). Block conversion
+  (realtime would priority-invert malloc / mutexes), raised only in bursts
+  while sets pile up (`CatchUp`, `kraken_doa_v2/docs/dev/load-saving.md`). Block conversion
   (`CONVERT_BLOCK`) must not change the output
   (`tools/convert_blocks/convert_blocks_test.cpp`). Set-wide state is read
   once per set (`SetConversionState`); compensation elements are
@@ -199,7 +200,8 @@ Performance
 
 ## Checking a change
 
-No automated suite. On hardware: every channel CONVERGED within ~25-30 s,
+`tests/run.py -k heimdall` runs the real heimdall on simulated dongles
+(`tests/rig/README.md` says what they don't model). On hardware: every channel CONVERGED within ~25-30 s,
 Check Calibration (`check_calibration`) reports |lag| 0 and |phase| < 1 deg,
 and `coherence_events` stays 0 (`lag_no_peak` empty) across retunes, gain
 and element-count changes. Measurements: scripts that drive 8092 and read

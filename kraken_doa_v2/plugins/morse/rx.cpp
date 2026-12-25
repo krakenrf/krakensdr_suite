@@ -3346,6 +3346,42 @@ void Receiver::process(const kp::cf* x, size_t n, std::vector<ChanReport>* out) 
     }
 }
 
+namespace {
+// Numbers filed by value in cells at least `width` wide, for "the first one filed within width of v"
+// (an FM signal with a sub-tone has hundreds of lines: a look through all for each pair of them took
+// four fifths of this decoder's time)
+class Cells {
+public:
+    Cells(double lo, double hi, double width) : lo_(lo), inv_(1 / (1.001 * width)), first_(cell_of(hi) + 3, -1), last_(first_.size(), -1) {}
+    void add(double v) {
+        const size_t c = cell(v);
+        const int i = static_cast<int>(v_.size());
+        v_.push_back(v);
+        next_.push_back(-1);
+        (last_[c] < 0 ? first_[c] : next_[static_cast<size_t>(last_[c])]) = i;
+        last_[c] = i;
+    }
+    int first_within(double v, double width) const {   // -1: none
+        const size_t c = cell(v);
+        int hit = -1;
+        for (size_t k = c - 1; k <= c + 1; k++)
+            for (int i = first_[k]; i >= 0 && (hit < 0 || i < hit); i = next_[static_cast<size_t>(i)])
+                if (std::fabs(v_[static_cast<size_t>(i)] - v) <= width) {
+                    hit = i;
+                    break;
+                }
+        return hit;
+    }
+
+private:
+    size_t cell_of(double v) const { return v > lo_ ? static_cast<size_t>((v - lo_) * inv_) : 0; }
+    size_t cell(double v) const { return std::min(cell_of(v) + 1, first_.size() - 2); }   // (one empty cell at each end)
+    double lo_, inv_;
+    std::vector<int> first_, last_, next_;
+    std::vector<double> v_;
+};
+}  // namespace
+
 void Receiver::finder() {
     for (int k = 0; k < NF; k++) {
         const kp::cf v = ring_[(ring_pos_ + k) % NF] * win_[k];
@@ -3467,14 +3503,27 @@ void Receiver::finder() {
         std::sort(byf.begin(), byf.end(), [&](size_t x, size_t y) { return lines[x].f < lines[y].f; });
         std::vector<double> fsort(lines.size());
         for (size_t m = 0; m < lines.size(); m++) fsort[m] = lines[byf[m]].f;
-        // (a line already in the chain is not taken again)
-        auto nearest = [&](double want, const std::vector<size_t>& mem) {
+        // from[c]: the first of them at or over the frequency where cell c (a bin wide) begins
+        const double f0 = -SEARCH_HZ - 4 * BIN_HZ;
+        std::vector<size_t> from(static_cast<size_t>(2 * SEARCH_HZ / BIN_HZ) + 10);
+        for (size_t c = 0, q = 0; c < from.size(); c++) {
+            while (q < fsort.size() && fsort[q] < f0 + static_cast<double>(c) * BIN_HZ) q++;
+            from[c] = q;
+        }
+        // (a line already in the chain is not taken again: in_chain = this chain's number)
+        std::vector<unsigned> in_chain(lines.size(), 0);
+        unsigned chain_no = 0;
+        auto nearest = [&](double want) {
             size_t hit = lines.size();
-            for (size_t q = static_cast<size_t>(std::lower_bound(fsort.begin(), fsort.end(), want - tol) - fsort.begin());
-                 q < fsort.size() && fsort[q] <= want + tol; q++)
-                if (!used[byf[q]] && (hit == lines.size() || std::fabs(fsort[q] - want) < std::fabs(lines[hit].f - want)) &&
-                    std::find(mem.begin(), mem.end(), byf[q]) == mem.end())
-                    hit = byf[q];
+            const double lo = want - tol, c = (lo - f0) / BIN_HZ - 1;
+            if (c >= static_cast<double>(from.size())) return hit;
+            size_t q = c > 0 ? from[static_cast<size_t>(c)] : 0;
+            while (q < fsort.size() && fsort[q] < lo) q++;
+            double off = 0;
+            for (; q < fsort.size() && fsort[q] <= want + tol; q++) {
+                const double o = std::fabs(fsort[q] - want);
+                if ((hit == lines.size() || o < off) && !used[byf[q]] && in_chain[byf[q]] != chain_no) hit = byf[q], off = o;
+            }
             return hit;
         };
         // Bounded (review C1): the refitted spacing stays within COMB_MIN_HZ -
@@ -3485,18 +3534,20 @@ void Receiver::finder() {
         auto chain = [&](size_t i, double sp0, std::vector<size_t>& mem, std::vector<long>& ks) {
             mem.assign(1, i);
             ks.assign(1, 0);
+            in_chain[i] = ++chain_no;
             double a = lines[i].f, sp = sp0;
             double sk = 0, sf = lines[i].f, skk = 0, skf = 0;
             for (int dir : {1, -1}) {
                 int miss = 0;
                 for (long k = dir; miss <= COMB_MISS && std::labs(k) <= COMB_STEPS && std::fabs(static_cast<double>(k) * sp) <= COMB_SPAN_HZ;
                      k += dir) {
-                    const size_t hit = nearest(a + static_cast<double>(k) * sp, mem);
+                    const size_t hit = nearest(a + static_cast<double>(k) * sp);
                     if (hit == lines.size()) {
                         miss++;
                         continue;
                     }
                     miss = 0;
+                    in_chain[hit] = chain_no;
                     mem.push_back(hit);
                     ks.push_back(k);
                     // least squares f = a + k sp over the members
@@ -3515,6 +3566,8 @@ void Receiver::finder() {
             }
             return std::make_pair(a, sp);
         };
+        std::vector<size_t> mem;
+        std::vector<long> ks;
         for (size_t i = 0; i < lines.size(); i++) {
             if (used[i]) continue;
             std::vector<size_t> best;
@@ -3523,8 +3576,6 @@ void Receiver::finder() {
                 if (j == i || used[j]) continue;
                 const double sp0 = std::fabs(lines[j].f - lines[i].f);
                 if (sp0 < COMB_MIN_HZ || sp0 > COMB_MAX_HZ) continue;
-                std::vector<size_t> mem;
-                std::vector<long> ks;
                 const auto [a0, sp] = chain(i, sp0, mem, ks);
                 if (mem.size() < 3 || mem.size() <= best.size()) continue;
                 // its centre: on the chain, where its two sides mirror each
@@ -3560,10 +3611,10 @@ void Receiver::finder() {
                     const long kx = ks[x] - kc;
                     if (kx < 0) lo += lines[mem[x]].p;
                     if (kx > 0) hi += lines[mem[x]].p;
-                    for (size_t y = 0; y < mem.size(); y++)
-                        if (kx > 0 && ks[y] - kc == -kx && lines[mem[x]].p <= 2.8f * lines[mem[y]].p &&
-                            lines[mem[y]].p <= 2.8f * lines[mem[x]].p)
-                            pair = true;
+                    if (kx > 0 && kc - kx >= kmin) {
+                        const float p = lines[mem[x]].p, q = pk[static_cast<size_t>(kc - kx - kmin)];   // (0 = no line there)
+                        if (p <= 2.8f * q && q <= 2.8f * p) pair = true;
+                    }
                 }
                 if (!pair || lo > 2.5 * hi || hi > 2.5 * lo) continue;
                 best = mem;
@@ -3665,22 +3716,23 @@ void Receiver::finder() {
             cen.push_back(h);
         }
     auto matched = [](float a, float b) { return a >= 0.5f * b && a <= 2 * b; };
+    Cells cen_at(-SEARCH_HZ, SEARCH_HZ, 2.5 * BIN_HZ);
+    for (const auto& c : cen) cen_at.add(c.f);
     for (size_t i = 0; i < lines.size(); i++)
         for (size_t j = i + 1; j < lines.size(); j++) {
             const double d = std::fabs(lines[i].f - lines[j].f);
             if (d < 400 || d > 16000 || !matched(lines[i].p, lines[j].p)) continue;
             const double m = 0.5 * (lines[i].f + lines[j].f);
             const float pp = std::max(lines[i].p, lines[j].p);
-            bool found = false;
-            for (auto& c : cen)
-                if (std::fabs(c.f - m) <= 2.5 * BIN_HZ) {
-                    c.votes++;
-                    c.p = std::max(c.p, pp);
-                    c.d.push_back(0.5 * d);
-                    found = true;
-                    break;
-                }
-            if (!found) cen.push_back({m, pp, 1, false, {0.5 * d}});
+            if (const int at = cen_at.first_within(m, 2.5 * BIN_HZ); at >= 0) {
+                Centre& c = cen[static_cast<size_t>(at)];
+                c.votes++;
+                c.p = std::max(c.p, pp);
+                c.d.push_back(0.5 * d);
+            } else {
+                cen.push_back({m, pp, 1, false, {0.5 * d}});
+                cen_at.add(m);
+            }
         }
     for (auto& c : cen)
         for (const Line& l : lines)

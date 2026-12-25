@@ -2,6 +2,7 @@
 // and docs/dev/signal-classifier.md
 
 #include "sigclass_service.hpp"
+#include "load_guard.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -816,6 +817,8 @@ void worker() {
     budgets.b[1].share = SWEEP_CPU_SHARE;
     budgets.b[1].min_s = 0.0;
     budgets.b[1].max_s = MAX_PERIOD_S;
+    // the period to wait out: longer while the computer can't keep up (load_guard.hpp)
+    const auto rest_s = [&budgets] { return budgets.planned_s() * loadguard::pick(1.0, 2.0, 4.0, 4.0); };
     // KRAKEN_SIGCLASS_ANALYSIS_X=<x> (tests only, read once): every analysis counts x times its time for
     // the budget, and the thread really spends it (sleeps the difference) - a slower machine (a Pi: x 3 - 4)
     const double ana_x = [] {
@@ -1293,9 +1296,9 @@ void worker() {
             if (!sn.started) {
                 const double elapsed = last_start_ms >= 0 ? static_cast<double>(now_ms() - last_start_ms) / 1000.0 : 1e9;
                 const double cap = FIRST_LOOK_DEBT_LOOKS * ewma_ms / 1000.0;
-                const bool skip = sn.first && budgets.may_skip(1, elapsed, ewma_ms / 1000.0, cap);
-                if (!skip && elapsed < budgets.planned_s()) {
-                    rest(static_cast<int64_t>(std::ceil((budgets.planned_s() - elapsed) * 1000.0)));
+                const bool skip = sn.first && loadguard::level() == 0 && budgets.may_skip(1, elapsed, ewma_ms / 1000.0, cap);
+                if (!skip && elapsed < rest_s()) {
+                    rest(static_cast<int64_t>(std::ceil((rest_s() - elapsed) * 1000.0)));
                     return;   // (everything again: the mode, the range, a disable)
                 }
                 if (last_start_ms >= 0) budgets.started(1, elapsed, ewma_ms / 1000.0);
@@ -1496,9 +1499,9 @@ void worker() {
         if (last_start_ms >= 0) {
             const double elapsed = static_cast<double>(now_ms() - last_start_ms) / 1000.0;
             const double cap = FIRST_LOOK_DEBT_LOOKS * ewma_ms / 1000.0;
-            const bool skip = first && budgets.may_skip(1, elapsed, ewma_ms / 1000.0, cap);
-            if (!skip && elapsed < budgets.planned_s()) {
-                rest(static_cast<int64_t>(std::ceil((budgets.planned_s() - elapsed) * 1000.0)));
+            const bool skip = first && loadguard::level() == 0 && budgets.may_skip(1, elapsed, ewma_ms / 1000.0, cap);
+            if (!skip && elapsed < rest_s()) {
+                rest(static_cast<int64_t>(std::ceil((rest_s() - elapsed) * 1000.0)));
                 return;
             }
         }
@@ -1517,7 +1520,7 @@ void worker() {
         // (tests: which limit set this ask's time - R6's earliest, the budget's earliest, the latest hold's start)
         if (g_swlog && !r3)
             SWLOG("pace r6 " << (sw_last_hold == std::numeric_limits<int64_t>::min() ? 0 : rules::next_hold_ms(sw_last_hold, sw_last_held, HOLD_SHARE))
-                             << " cpu " << (last_start_ms >= 0 ? last_start_ms + static_cast<int64_t>(std::ceil(budgets.planned_s() * 1000.0)) : 0)
+                             << " cpu " << (last_start_ms >= 0 ? last_start_ms + static_cast<int64_t>(std::ceil(rest_s() * 1000.0)) : 0)
                              << " first " << int(first) << " confirm " << int(confirm) << " packets " << packets << " last_held " << sw_last_held);
         // capture: arm the tap, then ask heimdall to hold the round (R1: the one command)
         const int64_t cycle0 = now_ms();
@@ -1827,9 +1830,9 @@ void worker() {
         if (last_start_ms >= 0) {
             const double elapsed = static_cast<double>(now_ms() - last_start_ms) / 1000.0;
             const double cap = FIRST_LOOK_DEBT_LOOKS * ewma_ms / 1000.0;
-            const bool skip = first_look && budgets.may_skip(0, elapsed, ewma_ms / 1000.0, cap);
-            if (!skip && elapsed < budgets.planned_s()) {
-                rest(static_cast<int64_t>(std::ceil((budgets.planned_s() - elapsed) * 1000.0)));
+            const bool skip = first_look && loadguard::level() == 0 && budgets.may_skip(0, elapsed, ewma_ms / 1000.0, cap);
+            if (!skip && elapsed < rest_s()) {
+                rest(static_cast<int64_t>(std::ceil((rest_s() - elapsed) * 1000.0)));
                 continue;   // (everything again: parked, retunes, the mode, the band)
             }
         }

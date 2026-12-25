@@ -214,12 +214,31 @@
 // resist CFS preemption under load (the cause of USB FIFO overflow). Applied
 // best-effort: if the process can't get realtime scheduling it runs at normal
 // priority. USB readers > sample drain so reads always win a core. The
-// conversion worker deliberately runs at NORMAL priority (it can fall behind
-// safely, and at RT its malloc/mutex use would priority-invert against the web/
-// correlation threads), so it has no RT priority here.
+// conversion worker runs at NORMAL priority (it can fall behind safely, and
+// at RT its malloc/mutex use would priority-invert against the web/correlation
+// threads) - except while it is behind: RT_PRIO_CONVERT_BOOST, for bursts.
 #define RT_PRIO_USB_READER      20  // per-device librtlsdr async reader threads
 #define RT_PRIO_SAMPLE_DRAIN    15  // L1 -> L2-raw aligned-collection thread
 #define RT_PRIO_LAG_SHIFT       10  // the lag shift's timer (sleeps; ends each register span on time)
+
+// Conversion behind: with CONVERT_BOOST_DEPTH sets waiting in L2-raw (of 16;
+// CONVERT_BOOST_DEPTH_CAL of the 4 while calibrating) the conversion threads
+// run at RT_PRIO_CONVERT_BOOST until the queue is empty, at most
+// CONVERT_BOOST_MAX_MS at a time, then CONVERT_BOOST_REST_MS at normal priority
+// (less than the queue holds, ~107 ms) before the next one - a computer that
+// can't keep up at all still runs everything else.
+#define RT_PRIO_CONVERT_BOOST    5
+#define CONVERT_BOOST_DEPTH      5
+#define CONVERT_BOOST_DEPTH_CAL  2
+#define CONVERT_BOOST_MAX_MS   200
+#define CONVERT_BOOST_REST_MS   40
+// "Behind", told to the 8091 clients (phase_state bit 15) so they can lower
+// their own load before sets are lost: this many sets waiting in L2-raw or
+// packets in a dongle's L1, a set dropped, or this client skipped - and for
+// BEHIND_HOLD_MS after.
+#define BEHIND_L2_RAW_SETS       6
+#define BEHIND_L1_PACKETS       10
+#define BEHIND_HOLD_MS         500
 
 // librtlsdr async USB transfer buffers (buf_num passed to rtlsdr_read_async).
 // 0 = library default (15 x 32 KB ~= 102 ms cushion @ 2.4 MSPS). A larger ring

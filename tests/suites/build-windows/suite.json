@@ -1,0 +1,1 @@
+{"title": "Windows build (windows/build.sh, MSYS2's libraries), every program run under Wine", "tier": "final", "cmd": ["python3", "run.py"], "cores": "all", "timeout_s": 2400, "tools": ["bwrap"]}

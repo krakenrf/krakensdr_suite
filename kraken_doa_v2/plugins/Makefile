@@ -303,7 +303,11 @@ $(PLUGIN_OBJS): %.o: $$(subst /build/obj/,/,$$*).cpp $$(wildcard $$(firstword $$
 # does, + its tools/gen_<sys>.hpp modules - */*.hpp)
 GEN_BUILD_DIRS :=
 ifeq ($(WINDOWS),1)
-GEN_SRCS := $(foreach p,$(PLUGINS),$(wildcard $(p)/tools/*.cpp))
+# only what a catalogue's steps name: the other programs there (gnss's
+# monitor_test, osnma_replay) are developer tools of several files, with their
+# own build lines, and failed to link here in every Windows build
+GEN_SRCS := $(foreach p,$(PLUGINS),$(foreach s,$(wildcard $(p)/tools/*.cpp),\
+	$(if $(shell grep -sF '/$(notdir $(s))"' $(p)/tools/testsignals.json),$(s))))
 GEN_TARGETS := $(foreach s,$(GEN_SRCS),$(dir $(s))build/$(basename $(notdir $(s)))$(EXE))
 GEN_BUILD_DIRS := */tools/build
 gen_plugin = $(firstword $(subst /, ,$(1)))

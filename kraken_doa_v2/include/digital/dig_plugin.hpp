@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "utils/chunk_queue.hpp"
 #include "utils/process.hpp"
 
 namespace dig {
@@ -209,8 +210,7 @@ private:
     kproc::Process proc_;          // stdin / stdout / stderr pipes, non-blocking on our side
     bool reaped_ = false;
     kproc::ExitStatus exit_status_;   // once reaped
-    std::string wbuf_;
-    size_t wpos_ = 0;           // wbuf_[0, wpos_) is written (flush())
+    ChunkQueue wbuf_;           // not written yet
     std::vector<char> rbuf_;
     std::string ebuf_;
     mutable std::mutex tail_mu_;

@@ -1,0 +1,1 @@
+{"title": "Web, DoA and MCP ports: every route answers as it should, good and bad requests, Host / Origin / token / traversal", "tier": "quick", "cmd": ["python3", "run.py"], "cores": 2, "timeout_s": 300, "build": ["kraken_doa_v2"], "tools": ["ss"]}

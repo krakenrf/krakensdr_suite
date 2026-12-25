@@ -2108,7 +2108,8 @@ areas overlap it)". Measured with one full area of 1,987,933 keys:
   most (before: 7.15 s). The collection read the 1,987,933 keys and
   removed none, in 0.9 - 1.5 s.
 
-**`/vendor/`** (`vendor_get`, read per request like the page). The path is
+**`/vendor/`** (`vendor_get`, read per request like the page; both go out
+gzip'd once `gz_cache.hpp` has compressed that version of the file). The path is
 checked as text before the disk: 1 - 4 segments of
 `[A-Za-z0-9][A-Za-z0-9._@-]{0,63}`, none holding `..`, the last ending
 `.js`, `.mjs`, `.css`, `.json`, `.png` or `.txt` (so `%`, `\`, NUL, an empty
