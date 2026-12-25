@@ -117,7 +117,7 @@ bool write_file_atomic(const char* path, const std::string& data) {
         // FFT
         {"fft_size",                 "FFT_SIZE:",                 VType::NUMBER, "16384"},
         // Load saving: extras slowed down while the computer can't keep up (load_guard.hpp)
-        {"load_save",                "LOAD_SAVE:",                VType::BOOL,   "1"},
+        {"load_save",                "LOAD_SAVE:",                VType::BOOL,   "0"},
         // 🎨 Bearing spectrum: the spectrum coloured by direction (bin_doa.hpp)
         {"bin_doa",                  "BIN_DOA:",                  VType::BOOL,   "0"},
         // Educational mode: Bartlett / Capon / MEM next to MUSIC on the DoA plots (edu_doa.hpp)

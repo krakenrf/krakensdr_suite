@@ -25,7 +25,7 @@ constexpr int TICK_MS = 250;
 constexpr int64_t TRIM_EVERY_MS = 60000;
 constexpr size_t BACKLOG_PACKETS = 30;   // ~200 ms of the receive queue
 
-std::atomic<bool> g_on{true};
+std::atomic<bool> g_on{false};
 std::atomic<int> g_level{0};
 std::atomic<int> g_why{0};
 std::atomic<int64_t> g_behind_ms{INT64_MIN / 2};

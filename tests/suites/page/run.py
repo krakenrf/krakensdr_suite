@@ -384,7 +384,7 @@ def early(port):
 
 def saving(port):
     """load saving at its last level: the top bar says so, the switch in the sidebar ends it"""
-    r = start('saving', port, settings=dict(SETTINGS, bin_doa=True), env={'KRAKEN_DOA_LOAD_LEVEL': '3'})
+    r = start('saving', port, settings=dict(SETTINGS, bin_doa=True, load_save=True), env={'KRAKEN_DOA_LOAD_LEVEL': '3'})
     c = Chrome(r.run, 'saving')
     c.open(r)
     p, says = c.p, "document.getElementById('hw-stats').innerText.includes('Saving load')"
