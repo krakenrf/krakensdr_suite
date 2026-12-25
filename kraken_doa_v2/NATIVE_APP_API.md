@@ -322,8 +322,8 @@ still waiting, which gets no answer - send the next when the last is answered.
 |---|---|
 | `BEAMFORMING:<0\|1>` | Enable/disable. |
 | `BEAMFORMING_MODE:<DAS\|FREQ_DAS\|MVDR\|DIVERSITY>` | Mode. |
-| `MVDR_DIAGONAL_LOADING:<a>` / `MVDR_SNAPSHOTS:<n>` | MVDR regularization / snapshots. |
-| `MANUAL_STEERING:<0\|1>` / `STEERING_ANGLE:<deg>` | Manual steer on/off + angle. |
+| `MVDR_DIAGONAL_LOADING:<a>` / `MVDR_SNAPSHOTS:<n>` | MVDR regularization (0.01-1) / snapshots (64-4096). |
+| `MANUAL_STEERING:<0\|1>` / `STEERING_ANGLE:<deg>` | Manual steer on/off + angle: a bearing in the DoA spectrum's own angles (counter-clockwise, `ARRAY_OFFSET` included), like `beamforming_status.steering_angle`. |
 
 ### Squelch
 | Command | Meaning |

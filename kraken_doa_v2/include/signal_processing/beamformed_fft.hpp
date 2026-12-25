@@ -17,6 +17,8 @@ struct BeamformedFFTData {
     mutable std::mutex mutex;               // Guards magnitudes / averaged (mutable: readers hold const refs)
     std::vector<float> magnitudes;          // Raw dB (display order, DC-centered)
     std::vector<float> averaged;            // EWMA dB
+    float noise_avg = 0.0f;                 // EWMA dB of a bin's mean noise, from the tuners' own (noise_known)
+    bool noise_known = false;
     std::atomic<float> center_freq_hz{0.0f};
     std::atomic<float> bandwidth_hz{0.0f};
     std::atomic<bool> valid{false};         // True once a block has been produced

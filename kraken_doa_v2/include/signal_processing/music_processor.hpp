@@ -79,10 +79,14 @@ public:
 
     // External publish hold: while set, frames are computed (ratio, frame
     // tap stay fresh) but never published. Used for the FFT method with
-    // beamforming (MUSIC must keep running for the steering, a closed
-    // squelch still freezes the displayed DoA) and for the Digital squelch
-    // (the VFO's DoA comes from publishFromCovariance instead).
-    void setPublishHold(bool hold) {
+    // beamforming (a closed squelch freezes the displayed DoA) and for the
+    // Digital squelch (the VFO's DoA comes from publishFromCovariance
+    // instead). steer: held frames still say where a beam should point
+    // (getSteering) - the beam's squelch and the decoder only hear what the
+    // beam lets through: left on the last station, one from another
+    // direction never opened it.
+    void setPublishHold(bool hold, bool steer = false) {
+        hold_steers_.store(steer, std::memory_order_relaxed);
         publish_hold_.store(hold, std::memory_order_relaxed);
     }
 
@@ -92,6 +96,12 @@ public:
     // stamp), with the current array setup like spectrumFromCovariance.
     // false: R doesn't fit (element count changed) / no steering vectors.
     bool publishFromCovariance(const Eigen::MatrixXcd& R);
+
+    // Where a beam should point: the last published peak, or the newer one of
+    // a held frame that has a signal in it (setPublishHold). Degrees in the
+    // array's own frame (no array offset); the elevation is a 3D array's,
+    // else 0. false: nothing measured yet
+    bool getSteering(float* azimuth, float* elevation) const;
 
     // Monotonic-per-frame stamp (system_clock ms) set whenever a NEW pseudospectrum
     // is published. Used by the DoA logger to dedup: the same frame is never logged
@@ -591,6 +601,12 @@ private:
 
     // Publish hold (see setPublishHold)
     std::atomic<bool> publish_hold_{false};
+    std::atomic<bool> hold_steers_{false};
+    // getSteering's (config_mutex_)
+    bool steer_valid_ = false;
+    float steer_az_ = 0.0f, steer_el_ = 0.0f;
+    void steerFromPublishedLocked(bool use_2d);
+    void steerFromHeldLocked(int signal_dimension, bool use_2d);
 
     // Educational mode (see getEducational; under config_mutex_)
     EduSpectra edu_;

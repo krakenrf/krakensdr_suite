@@ -805,6 +805,7 @@ void MUSICProcessor::computeMUSICSpectrumOptimized() {
     // Also skips the (relatively costly) noise-subspace projection.
     if (publish_hold_.load(std::memory_order_relaxed)) {
         frame_published_ = false;
+        if (hold_steers_.load(std::memory_order_relaxed)) steerFromHeldLocked(signal_dimension, false);
         return;
     }
 
@@ -835,6 +836,7 @@ void MUSICProcessor::computeMUSICSpectrumOptimized() {
 
     // ULA front/back truncation and array orientation offset
     applyOutputTransforms();
+    steerFromPublishedLocked(false);
 
     // Educational mode: Bartlett / Capon / MEM from this R (one atomic load when off)
     updateEducationalLocked(eigensolver_->eigenvalues(), eigenvectors, signal_dimension,
@@ -993,6 +995,53 @@ float MUSICProcessor::getPeakAngle() const {
     if (max_val <= 0) return -1.0f;
 
     return interpolatePeakAngle(max_idx, max_val);
+}
+
+bool MUSICProcessor::getSteering(float* azimuth, float* elevation) const {
+    lock_guard<mutex> config_lock(config_mutex_);
+    if (!steer_valid_) return false;
+    *azimuth = steer_az_;
+    *elevation = steer_el_;
+    return true;
+}
+
+void MUSICProcessor::steerFromPublishedLocked(bool use_2d) {
+    if (pseudospectrum.size() == 0) return;
+    Eigen::Index i;
+    const double top = pseudospectrum.maxCoeff(&i);
+    // (even weak steering beats none: any peak above the mean counts)
+    if (!(top > 0.0) || !(peakConfidenceOf(pseudospectrum, top) > 0.001f)) return;
+    steer_az_ = wrap_degrees(interpolatePeakAngle(i, top) - spectrum_offset_deg_);
+    steer_el_ = use_2d ? peak_elevation_ * elevation_resolution_ - 90.0f : 0.0f;
+    steer_valid_ = true;
+}
+
+static bool keepHalfPlane(ULAOutputMode mode, float angle);   // below
+
+// A held frame: its peak, when the array hears a signal at all - on noise alone the beam stays
+// where the last station was. Noise's own largest eigenvalue over the others' mean is up to about
+// (1 + sqrt(M / samples))^2, a little more with unequal antennas
+void MUSICProcessor::steerFromHeldLocked(int signal_dimension, bool use_2d) {
+    const int M = static_cast<int>(eigensolver_->eigenvalues().size());
+    const double samples = static_cast<double>(std::max<size_t>(1, frame_.count * frame_.step));
+    const double noise = 1.0 + std::sqrt(M / samples);
+    if (eigenvalue_ratio_.load(std::memory_order_relaxed) < 1.07 * noise * noise) return;
+    const auto E = eigensolver_->eigenvectors().leftCols(M - signal_dimension);
+    const MatrixXcd& S = use_2d ? steering_vectors_2d_ : steering_vectors;
+    if (S.rows() != M || S.cols() == 0) return;
+    VectorXd p = (E.adjoint() * S).colwise().squaredNorm();
+    p = p.cwiseMax(1e-15).cwiseInverse();
+    const ULAOutputMode half = activeOutputMode();
+    const int per = use_2d ? num_elevation_angles_ : 1;
+    if (half != ULAOutputMode::BOTH)
+        for (int az = 0; az < num_angles_; az++)
+            if (!keepHalfPlane(half, az * angular_resolution_)) p.segment(static_cast<Eigen::Index>(az) * per, per).setZero();
+    Eigen::Index i;
+    const double top = p.maxCoeff(&i);
+    if (!(top > 0.0)) return;
+    steer_az_ = use_2d ? static_cast<float>(i / per) * angular_resolution_ : interpolatePeakAngleOf(p, i, top, 0.0f);
+    steer_el_ = use_2d ? static_cast<float>(i % per) * elevation_resolution_ - 90.0f : 0.0f;
+    steer_valid_ = true;
 }
 
 std::pair<float, float> MUSICProcessor::getPeakAngleWithConfidence() const {
@@ -1941,6 +1990,7 @@ void MUSICProcessor::computeMUSICSpectrum2D() {
     // the 2D peak while held.
     if (publish_hold_.load(std::memory_order_relaxed)) {
         frame_published_ = false;
+        if (hold_steers_.load(std::memory_order_relaxed)) steerFromHeldLocked(signal_dimension, true);
         return;
     }
 
@@ -1985,6 +2035,7 @@ void MUSICProcessor::computeMUSICSpectrum2D() {
 
     // Array orientation offset (ULA truncation is a no-op for 3D custom arrays)
     applyOutputTransforms();
+    steerFromPublishedLocked(true);
 
     // Educational mode: the extras on the same 2D grid, projected alike
     updateEducationalLocked(eigensolver_->eigenvalues(), eigenvectors, signal_dimension,
@@ -2062,6 +2113,7 @@ bool MUSICProcessor::publishFromCovariance(const Eigen::MatrixXcd& R) {
         pseudospectrum = pseudospectrum.cwiseMax(1e-15).cwiseInverse();
     }
     applyOutputTransforms();
+    steerFromPublishedLocked(use_2d);
     // Educational mode: the extras from this R too (the Digital squelch publishes through here)
     updateEducationalLocked(es.eigenvalues(), es.eigenvectors(), signal_dimension, auto_num_sources_ ? k : -1, use_2d);
     result_stale_.store(false, std::memory_order_relaxed);

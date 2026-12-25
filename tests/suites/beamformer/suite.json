@@ -1,0 +1,10 @@
+{
+  "title": "Beamforming end to end: gain of every mode, squelch, array offset, manual steering, 3D arrays",
+  "tier": "full",
+  "cmd": ["python3", "run.py"],
+  "timeout_s": 400,
+  "cores": 4,
+  "build": ["kraken_doa_v2"],
+  "python": ["numpy"],
+  "tools": ["ss"]
+}

@@ -22,6 +22,10 @@ TESTS = [
     ('cross_spectra', K, '-g -O1 -fsanitize=address,undefined -Iinclude tools/cross_spectra_test.cpp'),
     ('pack16', K, '-g -O1 -fsanitize=address,undefined -Iinclude tools/pack16_test.cpp'),
     ('chunk_queue', K, '-g -O1 -fsanitize=address,undefined -Iinclude tools/chunk_queue_test.cpp'),
+    ('beamformer', K, '-O2 -march=native -Iinclude -Iplugins/sdk -Iexternal/pffft -IuWebSockets/src -IuWebSockets/uSockets/src '
+     '-isystem /usr/include/eigen3 -isystem /usr/local/include/eigen3 tools/beamformer_test.cpp '
+     + ' '.join('obj/%s.o' % o for o in ('signal_processing/beamformer', 'signal_processing/music_processor', 'signal_processing/edu_doa',
+                                         'signal_processing/edu_param', 'pffft/pffft', 'pffft/pffft_common')) + ' -lpthread'),
     ('m17_coding', os.path.join(K, 'plugins'),
      '-O2 -Im17 -Ilib -Isdk m17/tests/unit.cpp m17/m17_coding.cpp lib/build/libkrakendig.a -lm -ldl'),
 ]

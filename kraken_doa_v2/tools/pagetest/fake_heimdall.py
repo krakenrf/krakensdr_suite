@@ -13,11 +13,11 @@ followed (the header carries the new frequency).
 
 Scene JSON (re-read when it changes):
   channels 5, topology "uca" | "ula" | "custom", radius_m, spacing_m,
-  positions [[x, y], ...] (m), center_hz (until the client tunes),
+  positions [[x, y], ...] or [[x, y, z], ...] (m), center_hz (until the client tunes),
   noise 6.0 (std per I/Q, counts), noise_source false (identical noise on
   every antenna + the header flag), cal_stale false, conj false (an
   uncorrected spectral inversion: every sample conjugated),
-  signals: [{f: offset Hz (integer), az: deg, amp: counts, type: cw | fm |
+  signals: [{f: offset Hz (integer), az: deg, el: deg (0), amp: counts, type: cw | fm |
             band, dev: Hz, fm: Hz, bw: Hz, burst: [t0, dur] s within the loop}]
 Logs every control command to --log (one JSON object a line); prints
 "fake heimdall up" once both ports listen.
@@ -59,7 +59,8 @@ def positions(cfg, M):
         d = float(cfg.get('spacing_m', 0.3))
         return np.array([[-m * d, 0.0] for m in range(M)]), 'ula'   # element 0 leftmost (distance to the left)
     if t == 'custom':
-        return np.array(cfg['positions'][:M], dtype=float), 'custom'
+        p = np.array(cfg['positions'][:M], dtype=float)
+        return np.pad(p, ((0, 0), (0, 3 - p.shape[1]))), 'custom'
     r = float(cfg.get('radius_m', 0.294))
     a = -2 * np.pi * np.arange(M) / M
     return np.stack([r * np.cos(a), r * np.sin(a)], 1), 'uca'
@@ -85,7 +86,9 @@ def build(cfg, center):
         ep = np.deg2rad(erng.standard_normal(M) * float(cfg.get('phase_err_deg', 0)))
         epos = erng.standard_normal((M, 2)) * float(cfg.get('pos_err_m', 0))
         elem = (eg * np.exp(1j * ep)).astype(np.complex64)
-        pos_true = pos + epos
+        pos_true = pos.copy()
+        pos_true[:, :2] += epos
+        z = pos[:, 2] if pos.shape[1] > 2 else np.zeros(M)
         for s in cfg.get('signals', []):
             f = round(float(s['f']) * L / FS) * FS / L   # whole cycles in the loop
             amp = float(s.get('amp', 20))
@@ -131,7 +134,8 @@ def build(cfg, center):
                 if topo == 'ula':
                     ph = 2 * np.pi * pos_true[:, 0] * np.sin(th) / lam
                 else:
-                    ph = 2 * np.pi * (pos_true[:, 0] * np.cos(th) + pos_true[:, 1] * np.sin(th)) / lam
+                    e = np.deg2rad(float(s.get('el', 0)))
+                    ph = 2 * np.pi * ((pos_true[:, 0] * np.cos(th) + pos_true[:, 1] * np.sin(th)) * np.cos(e) + z * np.sin(e)) / lam
                 a = (elem * np.exp(1j * ph)).astype(np.complex64)
                 ww = np.roll(w, int(pdel)) * np.complex64(pamp * np.exp(1j * 0.7 * pdel)) if pdel or pamp != 1.0 else w
                 x += a[:, None] * ww[None, :]

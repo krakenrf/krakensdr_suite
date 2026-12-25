@@ -429,6 +429,27 @@ def colours(port):
     nothing_refused('colours', r)
 
 
+def beam(port):
+    """the beam's angle in the sidebar and the one typed there are bearings as the DoA plots show them"""
+    r = start('beam', port, settings=dict(SETTINGS, beamforming=True, doa_enabled=True))
+    c = Chrome(r.run, 'beam')
+    c.open(r)
+    p, shown = c.p, "parseInt(document.getElementById('bf-steering').textContent)"
+    c.wait("Math.abs(%s - 300) <= 3" % shown, 'the beam at 300 degrees, a compass bearing (60 counter-clockwise)')
+    p.ev("setDoaConvention('unit'); 1")
+    check('the beam\'s angle follows the DoA angles\' setting', p.wait("Math.abs(%s - 60) <= 3" % shown, 10), p.ev(shown))
+    p.ev("setDoaConvention('compass'); { window.sent = []; const s = ws.send.bind(ws); ws.send = m => { sent.push(String(m)); s(m); }; } toggleManualSteering(); setManualSteeringAngle('90'); 1")
+    check('90 typed as a compass bearing steers to 270', p.ev("sent.includes('STEERING_ANGLE:270.0')"), p.ev("sent.join(' ')"))
+    check('and shows as 90, by hand and in the status', p.wait("Math.abs(%s - 90) <= 1 && document.getElementById('manual-steer-val').textContent === '90°'" % shown, 10),
+          p.ev("[%s, document.getElementById('manual-steer-val').textContent].join(' ')" % shown))
+    c.reload()
+    check('and after a reload', p.wait("document.getElementById('manual-steer-val').textContent === '90°'", 10), p.ev("document.getElementById('manual-steer-val').textContent"))
+    e = c.new_errors()
+    check('beam: no error', not e, e)
+    c.stop()
+    nothing_refused('beam', r)
+
+
 def decoder(port):
     """Debug Playback, by clicks: a decoder's test signal made, played, decoded, and each talker at its bearing"""
     r = start('decoder', port)
@@ -460,7 +481,7 @@ def decoder(port):
 
 
 OUT, PORT, check = rig.suite()
-GROUPS = {'loads': (loads, 0), 'phone': (phone, 10), 'modes': (modes, 20), 'journeys': (journeys, 40), 'decoder': (decoder, 50), 'early': (early, 60), 'saving': (saving, 70), 'colours': (colours, 80)}
+GROUPS = {'loads': (loads, 0), 'phone': (phone, 10), 'modes': (modes, 20), 'journeys': (journeys, 40), 'decoder': (decoder, 50), 'early': (early, 60), 'saving': (saving, 70), 'colours': (colours, 80), 'beam': (beam, 90)}
 want = sys.argv[1:] or ['commands'] + list(GROUPS)
 if 'commands' in want:
     check.group('commands', commands)
