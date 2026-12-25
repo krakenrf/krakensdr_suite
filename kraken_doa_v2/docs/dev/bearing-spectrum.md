@@ -379,4 +379,9 @@ CW burst +600 kHz 200 deg once a second (amp 15). Clients: scratch wsc.py
 - Chunks and four blocks a pass (2026-12-25, i7-11800H): the sums 61 -> 42
   us per block at 8192 bins with cold caches; the live worker 14.3 -> 13.0 %
   of a core (three pairs, old and new receiver side by side - one after the
-  other the clock hides it). Not measured on a Pi
+  other the clock hides it). On the Pis (2026-12-26, 5 runs of 10 s, load saving
+  off, one narrow FM VFO beside it): coverage 20 - 29 -> 30 - 40 % on a Pi 5 that
+  also ran a second receiver, for 53 -> 56 % of a core (kraken_doa in all);
+  Pi 4 83 -> 86 %, coverage 37 - 46 % (the old one's: 30 - 32 % in the two runs
+  that reported it). Compare builds with `LOAD_SAVE` set in both: at level 3
+  this is paused, which looked like 24 points saved
