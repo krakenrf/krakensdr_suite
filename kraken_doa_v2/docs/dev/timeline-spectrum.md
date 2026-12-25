@@ -133,7 +133,7 @@ on a mutant):
 
 ## 8. The page (kraken_doa.html, "TIMELINE SPECTRUM")
 
-**Controls.** `#dr-spec` (the chip beside Audio) and `#dr-spec-box` (Recording settings), rendered from
+**Controls.** `#dr-spec` (the chip beside Audio) and `#dr-spec-box` (Setup Settings -> Timeline), rendered from
 `brg_hist.spectrum` by `tspRecRender`; what was clicked shows at once (`drPend*`), the status has the last word; hidden
 without the member. The MB an hour beside each rate are worked out from `h_bytes` (1 kB a line before it is known). The
 storage figures and `bhKeepCalc` count it. The recordings' list reads the spectrum's bytes as `sb` (beside `bb`, `ab`).

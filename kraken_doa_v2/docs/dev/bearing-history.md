@@ -12731,3 +12731,15 @@ Before, a drag held the heat map until the release.
   most (a longer export comes thinned). At 50x the images are 100 s apart, one every 2 s, as at the other speeds.
 - A computer slower than the playing: the job's newest image is shown, and over `BH_PH_LATE_MS` behind a new job starts at
   the playhead (before: the heat map stood still until the job caught up).
+
+## The recording's settings in Setup Settings (2026-12-25)
+
+The Timeline's gear (`#bh-recbtn`) and its popover (`#bh-recpop`) are gone: what they held - limits, data points, IDs,
+audio, spectrum, archives, the shown frequency's Delete, an older receiver's Start / Stop logger - is the **Timeline**
+section of the cog's dialog (`.set-pane[data-t="tl"]`, `#dr-set`; the same `dr-*` ids and `drRender` / `baRecRender` /
+`tspRecRender`). `setDlgOpen('tl')` opens it; the DF panel's data-point line does (`rdfOpenRecSettings`), with the
+Timeline closed too. Earlier sections that say "Recording settings" or "the gear" mean this place. View (the graph's
+options), Export, the storage figures and the Rec chips stay on the Timeline's top line.
+
+The maximise button (`#bh-maxbtn`) is a neighbour of the panel's close button (`.info-tabs`, shown with `.brg` only), no
+part of `#bh-head`: `bhHeadFit` fits the line's own buttons and no longer looks where that button went.

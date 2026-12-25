@@ -703,9 +703,6 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
   #info-panel.brg .info-tabs {flex-wrap:wrap;row-gap:4px}
   #info-panel.brg .bh-head {order:1;flex:1 1 100%;margin-left:0}
   #info-panel.brg .bh-hl {flex:0 1 auto}
-  /* (W16: with the record chips' words the line can be too long: its buttons wrap beside maximise, not under it) */
-  #info-panel.brg .bh-head.two .bh-hl {flex:1 1 0}
-  #info-panel.brg .bh-head.two .bh-maxb {align-self:flex-start}
   .bh-rec-t, .bh-head .bh-xl {display:none}
   .bh-hl select {max-width:none;min-width:0;flex:1 1 auto}
   .bh-rec {flex:none;overflow:visible}
@@ -721,10 +718,26 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-pop .ctrl-row {display:flex;align-items:center;gap:6px;margin:5px 0}
 .bh-pop .ctrl-row label {color:var(--t3);min-width:64px}
 .bh-pop [hidden] {display:none !important}
-.bh-pop .dr-gl {display:flex;align-items:center;gap:6px;margin:6px 0 2px;color:var(--t3)}
-.bh-pop .dr-gate .ctrl-row {margin-top:2px}
 .bh-pop .kv {display:flex;justify-content:space-between;gap:8px;margin:5px 0}
-.bh-pop #bh-store {margin-top:6px;border-top:1px solid var(--l1);padding-top:6px}
+/* (Setup Settings -> Timeline: the recording's settings, the names in one column) */
+.dr-set .ctrl-row {gap:8px;margin:6px 0;min-height:28px}
+.dr-set .ctrl-row > label:first-child {color:var(--t2);font-size:12.5px;min-width:190px}
+.dr-set [hidden] {display:none !important}
+.dr-set .sec > span {display:inline-flex;align-items:center;gap:6px}
+.dr-set .ctrl-row select {width:auto;min-width:118px;max-width:100%}
+.dr-set .ctrl-row .u {color:var(--t3);font-size:12px}
+.dr-set .dr-gl {display:flex;align-items:center;gap:6px}
+.dr-set .dr-gate {display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;margin:6px 0}
+.dr-set .dr-gate .dr-gl {min-width:190px;color:var(--t2);font-size:12.5px}
+.dr-set .dr-gate .ctrl-row {margin:0}
+.dr-set .dr-gate #dr-gsql-row {flex:1 1 100%}
+.dr-set #dr-gsql {height:auto;margin:0 4px 0 0;padding:0;border:0;background:none;box-shadow:none;vertical-align:-2px}
+.dr-set #dr-aud-box, .dr-set #dr-spec-box, .dr-set #dr-arch, .dr-set #bh-store:not(:empty) {margin-top:12px;padding-top:8px;border-top:1px solid var(--l1)}
+.dr-set #dr-aud-box > .ctrl-row:first-child > label, .dr-set #dr-spec-box > .ctrl-row:first-child > label, .dr-set #dr-arch > .kv > span:first-child {font-weight:600;color:var(--t0)}
+.dr-set #dr-arch > .kv {justify-content:flex-start;gap:8px;align-items:center;font-size:12.5px}
+.dr-set #dr-arch > .kv > span:first-child {min-width:190px}
+.dr-set #dr-arch > .kv > span:last-child {text-align:left}
+@media (max-width:639px) { .dr-set .ctrl-row > label:first-child, .dr-set .dr-gate .dr-gl, .dr-set #dr-arch > .kv > span:first-child {min-width:110px} }
 /* File mode with no file shown: this receiver's files | this computer */
 .bh-files {flex:1;display:flex;flex-direction:column;gap:6px;min-height:0;font-size:12px;color:var(--t3)}
 .bh-files[hidden] {display:none}
@@ -977,14 +990,15 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .spectrum-panel.bh-max > #info-panel {flex:1 1 auto;height:auto !important;min-height:0;border-top:0}
 .spectrum-panel.bh-max .info-resize {display:none}
 /* (the big layout: as the small one since TL3-ROWS 4 - the readout line over the graph, the graph the whole width) */
-.bh-head .bh-maxb {margin-left:auto}
+.info-tabs > .bh-maxb {display:none;height:22px;align-items:center;padding:0 7px;flex:none}
+#info-panel.brg .info-tabs > .bh-maxb {display:inline-flex}
 /* the DoA recording's controls (the Bearings window's top line and its Recording / Export popovers since 2026-11-25;
    until then the sidebar's DoA Recording box; script "DoA Recording controls"): its state,
    notes, the export's progress */
 .dr-used {color:var(--t1);font-size:12px;white-space:nowrap}
 .dr-sub {margin-top:8px;border-top:1px solid var(--l1);padding-top:2px}
 .dr-note {font-size:12px;color:var(--t3);line-height:1.45;margin:3px 0}
-/* Recordings (brcRender; a receiver with brg_hist.rec): in the Recording popover the present one, New recording and
+/* Recordings (brcRender; a receiver with brg_hist.rec): in Setup Settings -> Timeline the present one, New recording and
    Recordings (n); the list is the Recordings dialog (.brc-dlg) */
 .dr-rec-cur {display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;margin:2px 0 4px;min-width:0}
 .dr-rec-cur .n {color:var(--t1);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
@@ -4680,7 +4694,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <!-- ? help mode (helpModeToggle): the next tap / click on a control shows its tooltip instead of working it -->
       <button type="button" class="tb-help hm-btn" id="help-btn" onclick="helpModeToggle()" aria-pressed="false" aria-label="Help mode" title="Help mode: then tap or click a control to see what it does (Esc leaves it). On a touch screen, pressing and holding a button shows its help too."><svg class="ic" aria-hidden="true"><use href="#i-help"/></svg></button>
       <!-- ⚙ Setup Settings (#set-dlg): as tall as the chips' and the telemetry's lines together; the phone layout puts it on the chips' line -->
-      <button type="button" class="tb-cog" id="settings-btn" onclick="setDlgOpen()" title="Setup Settings: the map provider and its key, the decoders, Decoder Logging, Voice to Text, the AI assistant, the HTTPS certificate, restart and shut down, software updates" aria-label="Setup Settings"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg></button>
+      <button type="button" class="tb-cog" id="settings-btn" onclick="setDlgOpen()" title="Setup Settings: map, decoders, logging, Timeline, Voice to Text, system, updates" aria-label="Setup Settings"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg></button>
       </div>
     </div>
 
@@ -4802,7 +4816,6 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 <button type="button" class="btn sm" id="bh-recsbtn" hidden onclick="brcOpen(this)" aria-haspopup="dialog" aria-label="Recordings" title="Recordings: show, open a file, save, rename, delete"><svg class="ic" aria-hidden="true"><use href="#i-tape"/></svg><span>Recordings</span></button>
                 <!-- the storage figures (bhPopToggle('use'), bhUseRender); a warning: its short words here too -->
                 <button type="button" class="btn sm" id="bh-usebtn" hidden onclick="bhPopToggle('use')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-usepop" aria-label="Storage used" title="Storage used"><svg class="ic" aria-hidden="true"><use href="#i-chart"/></svg><span id="bh-usew"></span></button>
-                <button type="button" class="btn sm" id="bh-recbtn" onclick="bhPopToggle('rec')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-recpop" aria-label="Recording settings" title="Recording settings"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg></button>
                 <button type="button" class="btn sm" id="bh-xbtn" onclick="bhPopToggle('x')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-xpop" aria-label="Export" title="Export a span of the recording to a file"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="bh-xl">Export</span><span class="bh-xpct" id="bh-xpct"></span></button>
                 <!-- the window's "..." menu (bhPopToggle('more')): what the window does beyond the timeline -->
                 <button type="button" class="btn sm bh-viewb" id="bh-viewbtn" onclick="bhPopToggle('view')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-viewpop" title="Graph options: colour scale, peak line, bearing frame"><svg class="ic" aria-hidden="true"><use href="#i-sliders"/></svg><span>View</span></button>
@@ -4811,8 +4824,6 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <span class="bh-hf">
                 <button class="btn sm" type="button" id="bh-open" onclick="lrOpenDialog()" aria-label="Open a DoA log" title="Open a DoA log from this computer (read only), or drop it here"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Open</span></button>
               </span>
-              <!-- the window over the whole spectrum + waterfall pane and back (bhMaxSet; remembered with the window's state) -->
-              <button type="button" class="btn sm bh-maxb" id="bh-maxbtn" onclick="bhMaxSet(!bhUi.max)" aria-pressed="false" aria-label="Maximise" title="Maximise the Timeline (Esc: back)"><svg class="ic" aria-hidden="true"><use href="#i-max"/></svg></button>
             </span>
             <!-- every installed decoder, filterable (decAllOpen); the tabs are only those in use -->
             <button type="button" class="info-all" id="dec-all-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="dec-all-pop"
@@ -4823,154 +4834,9 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <div class="da-list" id="dec-all-list" role="listbox" aria-label="Decoders"></div>
             </div>
             <span class="info-sub"></span>
+            <!-- the Timeline over the whole spectrum + waterfall pane and back (bhMaxSet; remembered with the window's state) -->
+            <button type="button" class="btn sm bh-maxb" id="bh-maxbtn" onclick="bhMaxSet(!bhUi.max)" aria-pressed="false" aria-label="Maximise" title="Maximise the Timeline (Esc: back)"><svg class="ic" aria-hidden="true"><use href="#i-max"/></svg></button>
             <button type="button" class="info-close" onclick="infoPanelClose()" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></button>
-          </div>
-          <!-- the recording's settings (the top line's Recording; bhPopToggle): what the DoA Recording box of
-               the sidebar held - an older receiver (no brg_hist interval_ms): its Start / Stop logger (#dr-legacy) -->
-          <div class="view-pop bh-pop" id="bh-recpop" role="dialog" aria-label="Recording" hidden>
-            <div class="vp-head">Recording <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps the <b>bearings</b> of every VFO with DoA, <b>all the time</b> in coherent mode, on <span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>; past the limits the oldest go. The <b>Timeline</b> shows them. For IQ or audio use the <b>IQ &amp; Audio Recorder</b>.</span></span></div>
-            <div id="dr-new" style="display:none">
-              <div class="kv" id="dr-since-row"><span>Since</span><span id="dr-since">&mdash;</span></div>
-              <!-- recordings (a receiver with brg_hist.rec - brcRender): the present one (the list itself: the
-                   Recordings dialog, #brc-dlg-bg) -->
-              <div id="dr-recs" hidden>
-                <!-- (2026-12-20: New recording and Recordings are on the top line) -->
-                <div class="dr-rec-cur"><span class="s">Recording</span><span class="n" id="dr-rec-name">&mdash;</span><span class="s" id="dr-rec-since"></span></div>
-                <div class="dr-note" id="dr-rec-note" aria-live="polite"></div>
-              </div>
-              <!-- (2026-12-21) the limits by size or by time (BRG_KEEP_H; a receiver with brg_hist.keep_h - drKeepRender) -->
-              <div class="ctrl-row" id="dr-keep-row" hidden>
-                <label for="dr-keep-mode" title="How the oldest recording is deleted">Limits</label>
-                <select id="dr-keep-mode" style="width:118px" aria-label="Limits by size or by time" title="Delete the oldest past a size, or past an age" onchange="drKeepMode(this.value)"><option value="size">By size</option><option value="time">By time</option></select>
-                <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>By size</b>: past each MB limit the oldest goes; for a small disk. <b>By time</b>: keeps the last hours or days recorded, bearings, audio and spectrum; for a big disk. Time not recording doesn't count. A full disk always loses the oldest first.</span></span>
-              </div>
-              <div class="ctrl-row" id="dr-keep-n-row" hidden>
-                <label for="dr-keep-n" title="Recording kept: bearings, audio and spectrum">Keep last</label>
-                <input type="number" id="dr-keep-n" min="1" max="876000" step="1" style="width:62px" aria-label="Keep last" title="Hours or days of recording to keep" onkeydown="if(event.key==='Enter')this.blur()" onchange="drKeepSet()">
-                <select id="dr-keep-u" style="width:80px" aria-label="Keep unit" title="Hours or days" onchange="drKeepSet()"><option value="h">hours</option><option value="d">days</option></select>
-              </div>
-              <div class="ctrl-row">
-                <label title="Space the recording uses on the receiver">Stored</label>
-                <span id="dr-used" class="dr-used">&mdash;</span><span id="dr-mb-lim"><span class="u">of</span>
-                <input type="number" id="dr-mb" min="20" max="100000" step="10" style="width:62px" aria-label="Size limit" title="Size limit (20 - 100000 MB); past it the oldest are deleted" onkeydown="if(event.key==='Enter')this.blur()" onchange="drSetMb(this)">
-                <span class="u">MB</span></span>
-              </div>
-              <!-- the data points (LOG_GATE / LOG_GATE_M / LOG_INTERVAL, brg_hist.gate) - drRender / drSetGate*;
-                   a receiver without brg_hist.gate: the old "Rows every" below -->
-              <div class="dr-gate" id="dr-gate" hidden>
-                <div class="dr-gl"><label for="dr-gmode">A data point every</label><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">A <b>data point</b> is one stored bearing; the map's <b>heat map</b> uses them. <b>By distance</b>: every N m (empty = automatic, 15-60 m); <b>by time</b>: every 0.1 - 3600 s, 1 s ~25 MB per VFO a day. The graph keeps every second anyway.</span></span></div>
-                <div class="ctrl-row">
-                  <select id="dr-gmode" aria-label="Data point mode" style="width:118px" onchange="drSetGate(this.value)"><option value="distance">by distance</option><option value="time">by time</option></select>
-                  <input type="number" id="dr-gv" min="0" max="1000" step="1" style="width:66px" aria-label="Every" onkeydown="if(event.key==='Enter')this.blur()" onchange="drSetGateVal(this)">
-                  <span class="u" id="dr-gu">m</span>
-                </div>
-                <!-- + a point when a VFO's squelch opens (LOG_GATE_SQL, brg_hist.gate.sql; a receiver without it: hidden) -->
-                <div class="ctrl-row" id="dr-gsql-row" hidden>
-                  <label title="Also a point as soon as a VFO's squelch opens: catches short bursts"><input type="checkbox" id="dr-gsql" onchange="drSetGateSql(this)"> On squelch open</label>
-                </div>
-              </div>
-              <div class="dr-note" id="dr-gnote" hidden></div>
-              <div class="ctrl-row" id="dr-int-row">
-                <label title="Rows kept per VFO, 1 ms - 60 s: 1 s ~25 MB a day, 0.1 s ~165 MB">Rows every</label>
-                <input type="number" id="dr-int" min="0.001" max="60" step="0.001" style="width:62px" aria-label="Row interval" title="1 ms - 60 s" onkeydown="if(event.key==='Enter')this.blur()" onchange="drSetInterval(this.value)">
-                <span class="u">s</span>
-              </div>
-              <!-- the IDs a decoder names (aircraft, radio units ...), each with its own bearings (a receiver with brg_hist.ids) -->
-              <div class="ctrl-row" id="dr-ids-row" hidden>
-                <label title="Record each decoder ID's own bearings (aircraft, radio units)">IDs</label>
-                <input type="checkbox" class="sw" id="dr-ids" aria-label="Record IDs" title="Record the IDs' bearings" onchange="drSetIds(this)">
-              </div>
-              <!-- the audio recorded with the bearings (a receiver with brg_hist.audio - 🔊 BEARING AUDIO, baRecRender):
-                   its space and limit (BRG_AUD_MB), Delete audio (BRG_AUD_DELETE); its switch is in the top line -->
-              <div id="dr-aud-box" style="display:none">
-                <div class="ctrl-row">
-                  <label title="Space the recorded audio uses on the receiver">Audio</label>
-                  <input type="checkbox" class="sw" id="dr-aud2" aria-label="Record audio" onchange="baSetRec(this.checked)">
-                  <span class="dr-aud-lim"><span id="dr-aud-used" class="dr-used">&mdash;</span><span id="dr-aud-lim2"><span class="u">of</span>
-                  <input type="number" id="dr-aud-mb" min="20" max="100000" step="10" style="width:62px" aria-label="Audio size limit" title="Audio size limit (20 - 100000 MB); past it the oldest audio is deleted" onkeydown="if(event.key==='Enter')this.blur()" onchange="baSetMb(this)">
-                  <span class="u">MB</span></span>
-                  <button type="button" class="btn sm" id="dr-aud-del" onclick="baDelete()" aria-label="Delete audio" title="Delete all recorded audio; the bearings stay"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg></button></span>
-                </div>
-                <!-- ("Audio quality", 2026-12-18) the Opus bitrate of what is recorded from now on (BRG_AUD_KBPS; a receiver
-                     with audio.kbps - baQualRender) -->
-                <div class="ctrl-row" id="dr-aud-q-row" hidden>
-                  <label for="dr-aud-kbps">Audio quality</label>
-                  <select id="dr-aud-kbps" style="flex:1 1 100%;min-width:0;max-width:none" title="Higher quality uses more disk. Applies to new audio." onchange="baSetKbps(this)"></select>
-                </div>
-                <div class="dr-note" id="dr-aud-note"></div>
-              </div>
-              <!-- (2026-12-25) the spectrum recorded for the Timeline (a receiver with brg_hist.spectrum - tspRecRender):
-                   its space and limit (BRG_SPEC_MB), lines a second (BRG_SPEC_RATE), the last 30 min in memory
-                   (BRG_SPEC_RAM), Delete (BRG_SPEC_DELETE) -->
-              <div id="dr-spec-box" hidden>
-                <div class="ctrl-row">
-                  <label title="Space the recorded spectrum uses on the receiver">Spectrum</label>
-                  <input type="checkbox" class="sw" id="dr-spec2" aria-label="Record spectrum" title="Record the spectrum for playback in the Timeline" onchange="tspSetRec(this.checked)">
-                  <span class="dr-aud-lim"><span id="dr-spec-used" class="dr-used">&mdash;</span><span id="dr-spec-lim"><span class="u">of</span>
-                  <input type="number" id="dr-spec-mb" min="20" max="100000" step="10" style="width:62px" aria-label="Spectrum size limit" title="Spectrum size limit (20 - 100000 MB); past it the oldest goes" onkeydown="if(event.key==='Enter')this.blur()" onchange="tspSetMb(this)">
-                  <span class="u">MB</span></span>
-                  <button type="button" class="btn sm" id="dr-spec-del" onclick="tspDelete()" aria-label="Delete spectrum" title="Delete the recorded spectrum; bearings and audio stay"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg></button></span>
-                </div>
-                <div class="ctrl-row">
-                  <label for="dr-spec-rate">Lines a second</label>
-                  <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">How often the spectrum is stored. More lines look <b>smoother</b> in playback and take <b>more space</b>. A line holds the peaks since the one before, so short bursts are never missed.</span></span>
-                  <select id="dr-spec-rate" style="flex:1 1 100%;min-width:0;max-width:none" title="More lines look smoother and take more space" onchange="tspSetRate(this)"></select>
-                </div>
-                <div class="ctrl-row">
-                  <label for="dr-spec-ram">Keep the last 30 min in memory</label>
-                  <input type="checkbox" class="sw" id="dr-spec-ram" title="Keep the last 30 min at 20 lines a second in memory" onchange="tspSetRam(this)">
-                  <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The last <b>30 minutes</b> at 20 lines a second, as smooth as live, without using the disk. It works with or without the switch above. <b>Lost on a restart</b> of the receiver, or when switched off.</span></span>
-                </div>
-                <div class="dr-note" id="dr-spec-note"></div>
-              </div>
-              <!-- protocol 3: the archives - what they hold, their limits (BRG_ARCH_MB / BRG_ARCH_DAYS), a rotation,
-                   the grace after a limit change, errors (drArchRender) -->
-              <div id="dr-arch" hidden>
-                <div class="kv"><span>Archives</span><span id="dr-a-held">&mdash;</span></div>
-                <div class="ctrl-row" id="dr-a-mb-row">
-                  <label title="Archive size limit; 0 = no archives: a full recording deletes its oldest data">Archive limit</label>
-                  <input type="number" id="dr-a-mb" min="0" max="1000000" step="10" style="width:70px" aria-label="Archive size limit" title="0 (no archives) or 20 - 1000000 MB" onkeydown="if(event.key==='Enter')this.blur()" onchange="drArchSet('MB', this)">
-                  <span class="u">MB</span>
-                </div>
-                <div class="ctrl-row" id="dr-a-days-row">
-                  <label title="Keep the newest N days with data; 0 = no day limit">Keep</label>
-                  <input type="number" id="dr-a-days" min="0" max="36500" step="1" style="width:70px" aria-label="Archive days" title="0 (no day limit) or 1 - 36500 days recorded" onkeydown="if(event.key==='Enter')this.blur()" onchange="drArchSet('DAYS', this)">
-                  <span class="u">days</span>
-                </div>
-                <div class="dr-note" id="dr-a-note"></div>
-              </div>
-              <div class="dr-note" id="dr-log"></div>
-              <div class="bh-box" id="bh-store"></div>
-            </div>
-            <!-- an older receiver: its Start / Stop logger, as before -->
-            <div id="dr-legacy" style="display:none">
-              <div class="ctrl-row">
-                <label>Format</label>
-                <select id="log-format" onchange="setLogFormat(this.value)" style="flex:1">
-                  <option value="sqlite" selected>SQLite Database</option>
-                  <option value="csv">Legacy CSV</option>
-                </select>
-              </div>
-              <div class="ctrl-row">
-                <label title="How often a record is written: 1 ms - 60 s">Every</label>
-                <input type="number" id="log-interval" value="1" min="0.001" max="60" step="0.001" title="1 ms - 60 s" onchange="setLogInterval()">
-                <span class="u">s</span>
-              </div>
-              <div class="ctrl-row">
-                <label>File name</label>
-                <input type="text" id="log-path" placeholder="(auto-named)" style="flex:1;min-width:0" onchange="setLogFile()">
-                <button class="btn sm" title="Auto-name from current date &amp; time" onclick="autoNameLog()"><svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg></button>
-              </div>
-              <div class="ctrl-row">
-                <button id="log-toggle-btn" class="btn" style="flex:1" onclick="toggleLogging()">Start Recording</button>
-              </div>
-              <div id="log-status" style="margin-top:4px">
-                <div class="kv"><span>Status</span><span id="log-state">Stopped</span></div>
-                <div class="kv"><span>File</span><span id="log-file">&mdash;</span></div>
-                <div class="kv"><span>Size</span><span id="log-size">&mdash;</span></div>
-                <div class="kv"><span>Entries</span><span id="log-entries">0</span></div>
-              </div>
-            </div>
           </div>
           <!-- a span of the recording to a file (the top line's Export) -->
           <div class="view-pop bh-pop" id="bh-xpop" role="dialog" aria-label="Export" hidden>
@@ -5156,7 +5022,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               </div>
               <div class="bh-fcols">
                 <div class="bh-fcol bh-farch" id="bh-farch" hidden>
-                <div class="bh-fh"><span class="sb-sub" title="Older data moved out of a full recording, by day; limits in Recording settings">Archived days</span><span class="bh-a-sum" id="bh-a-sum"></span>
+                <div class="bh-fh"><span class="sb-sub" title="Older data moved out of a full recording, by day; limits in Setup Settings → Timeline">Archived days</span><span class="bh-a-sum" id="bh-a-sum"></span>
                     <button class="btn sm" type="button" id="bh-a-ref" aria-label="Refresh the archived days" title="Refresh the list" onclick="bhArchRefresh()"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></button></div>
                   <div id="bh-a-list" class="bh-flist bh-alist" role="listbox" aria-label="Archived days" tabindex="0"></div>
                   <div class="ctrl-row bh-fbtns">
@@ -5328,7 +5194,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 <button type="button" class="map-btn" onclick="rdfReset()" title="Forget the bearings collected (the shown VFO / radio, or all)">Reset</button>
               </div>
               <!-- the heat map's bearings are the DoA recording's data points (LOG_GATE / LOG_GATE_M / LOG_INTERVAL,
-                   brg_hist.gate): what makes one - a click opens the Recording settings (rdfGateLine; a receiver without
+                   brg_hist.gate): what makes one - a click opens Setup Settings -> Timeline (rdfGateLine; a receiver without
                    brg_hist.gate: hidden) -->
               <div class="map-df-row" id="map-df-gl" style="display:none"><button type="button" class="map-df-gline" id="map-df-gline" onclick="rdfOpenRecSettings()"></button></div>
             </div>
@@ -5455,8 +5321,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
 
 <!-- ⚙ Setup Settings (see ⚙ SETUP SETTINGS): everything about setting the
      software up, one section each, listed down the left - the map provider, the
-     digital decoders (voice codecs, plugins), Decoder Logging, Voice to Text, the
-     AI assistant, the HTTPS certificate, System and Update -->
+     digital decoders (voice codecs, plugins), Decoder Logging, the Timeline's recording,
+     Voice to Text, the AI assistant, the HTTPS certificate, System and Update -->
 <div class="sf-dlg-bg" id="set-dlg-bg" style="display:none" onpointerdown="if(event.target===this)setDlgClose()">
   <div class="sf-dlg set-dlg" id="set-dlg" role="dialog" aria-modal="true" aria-labelledby="set-dlg-title">
     <div class="sf-dlg-h"><span id="set-dlg-title"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg><span>Setup Settings</span></span><button type="button" class="hm-btn" onclick="helpModeToggle()" aria-pressed="false" aria-label="Help mode" title="Help mode: then tap or click a control to see what it does"><svg class="ic" aria-hidden="true"><use href="#i-help"/></svg></button><span class="x" onclick="setDlgClose()" title="Close (Esc)"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></span></div>
@@ -5464,6 +5330,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <button type="button" role="tab" data-t="map" onclick="setDlgTab('map')"><svg class="ic" aria-hidden="true"><use href="#i-map"/></svg><span>Map</span></button>
       <button type="button" role="tab" data-t="dec" onclick="setDlgTab('dec')"><svg class="ic" aria-hidden="true"><use href="#i-decoder"/></svg><span>Decoders</span><span class="n" id="set-tab-dec-n"></span></button>
       <button type="button" role="tab" data-t="declog" onclick="setDlgTab('declog')"><svg class="ic" aria-hidden="true"><use href="#i-log"/></svg><span>Decoder Logging</span><span class="n" id="set-tab-declog-n"></span></button>
+      <button type="button" role="tab" data-t="tl" onclick="setDlgTab('tl')"><svg class="ic" aria-hidden="true"><use href="#i-bhist"/></svg><span>Timeline</span></button>
       <button type="button" role="tab" data-t="v2t" onclick="setDlgTab('v2t')"><svg class="ic" aria-hidden="true"><use href="#i-speech"/></svg><span>Voice to Text</span><span class="n" id="set-tab-v2t-n"></span></button>
       <button type="button" role="tab" data-t="ai" onclick="setDlgTab('ai')"><svg class="ic" aria-hidden="true"><use href="#i-bot"/></svg><span>Assistant</span></button>
       <button type="button" role="tab" data-t="cert" onclick="setDlgTab('cert')"><svg class="ic" aria-hidden="true"><use href="#i-lock"/></svg><span>Certificate</span><span class="n" id="set-tab-cert-n"></span></button>
@@ -5575,6 +5442,155 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
         <button class="btn sm" type="button" onclick="dlApplyDir()" title="Use this folder">Apply</button>
       </div>
       <div id="dl-dir-err" class="info" style="display:none;color:#fb8d85"></div>
+    </div>
+    <!-- Timeline: what its recording keeps - data points, IDs, audio, spectrum, limits, archives (drRender, baRecRender,
+         tspRecRender). Until 2026-12-25 a popover of the Timeline's own gear. An older receiver (no brg_hist
+         interval_ms): its Start / Stop logger (#dr-legacy) -->
+    <div class="set-pane dr-set" data-t="tl" id="dr-set" role="tabpanel">
+      <div class="sec"><span>Timeline recording <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps the <b>bearings</b> of every VFO with DoA, <b>all the time</b> in coherent mode, on <span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>; past the limits the oldest go. The <b>Timeline</b> shows them. For IQ or audio use the <b>IQ &amp; Audio Recorder</b>.</span></span></span></div>
+      <div class="dr-note" id="dr-none">Waiting for the receiver…</div>
+      <div id="dr-new" style="display:none">
+        <div class="kv" id="dr-since-row"><span>Since</span><span id="dr-since">&mdash;</span></div>
+        <!-- recordings (a receiver with brg_hist.rec - brcRender): the present one (the list itself: the
+             Recordings dialog, #brc-dlg-bg) -->
+        <div id="dr-recs" hidden>
+          <!-- (2026-12-20: New recording and Recordings are on the top line) -->
+          <div class="dr-rec-cur"><span class="s">Recording</span><span class="n" id="dr-rec-name">&mdash;</span><span class="s" id="dr-rec-since"></span></div>
+          <div class="dr-note" id="dr-rec-note" aria-live="polite"></div>
+        </div>
+        <!-- (2026-12-21) the limits by size or by time (BRG_KEEP_H; a receiver with brg_hist.keep_h - drKeepRender) -->
+        <div class="ctrl-row" id="dr-keep-row" hidden>
+          <label for="dr-keep-mode" title="How the oldest recording is deleted">Limits</label>
+          <select id="dr-keep-mode" style="width:118px" aria-label="Limits by size or by time" title="Delete the oldest past a size, or past an age" onchange="drKeepMode(this.value)"><option value="size">By size</option><option value="time">By time</option></select>
+          <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>By size</b>: past each MB limit the oldest goes; for a small disk. <b>By time</b>: keeps the last hours or days recorded, bearings, audio and spectrum; for a big disk. Time not recording doesn't count. A full disk always loses the oldest first.</span></span>
+        </div>
+        <div class="ctrl-row" id="dr-keep-n-row" hidden>
+          <label for="dr-keep-n" title="Recording kept: bearings, audio and spectrum">Keep last</label>
+          <input type="number" id="dr-keep-n" min="1" max="876000" step="1" style="width:62px" aria-label="Keep last" title="Hours or days of recording to keep" onkeydown="if(event.key==='Enter')this.blur()" onchange="drKeepSet()">
+          <select id="dr-keep-u" style="width:80px" aria-label="Keep unit" title="Hours or days" onchange="drKeepSet()"><option value="h">hours</option><option value="d">days</option></select>
+        </div>
+        <div class="ctrl-row">
+          <label title="Space the recording uses on the receiver">Stored</label>
+          <span id="dr-used" class="dr-used">&mdash;</span><span id="dr-mb-lim"><span class="u">of</span>
+          <input type="number" id="dr-mb" min="20" max="100000" step="10" style="width:62px" aria-label="Size limit" title="Size limit (20 - 100000 MB); past it the oldest are deleted" onkeydown="if(event.key==='Enter')this.blur()" onchange="drSetMb(this)">
+          <span class="u">MB</span></span>
+        </div>
+        <!-- the data points (LOG_GATE / LOG_GATE_M / LOG_INTERVAL, brg_hist.gate) - drRender / drSetGate*;
+             a receiver without brg_hist.gate: the old "Rows every" below -->
+        <div class="dr-gate" id="dr-gate" hidden>
+          <div class="dr-gl"><label for="dr-gmode">A data point every</label><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">A <b>data point</b> is one stored bearing; the map's <b>heat map</b> uses them. <b>By distance</b>: every N m (empty = automatic, 15-60 m); <b>by time</b>: every 0.1 - 3600 s, 1 s ~25 MB per VFO a day. The graph keeps every second anyway.</span></span></div>
+          <div class="ctrl-row">
+            <select id="dr-gmode" aria-label="Data point mode" style="width:118px" onchange="drSetGate(this.value)"><option value="distance">by distance</option><option value="time">by time</option></select>
+            <input type="number" id="dr-gv" min="0" max="1000" step="1" style="width:66px" aria-label="Every" onkeydown="if(event.key==='Enter')this.blur()" onchange="drSetGateVal(this)">
+            <span class="u" id="dr-gu">m</span>
+          </div>
+          <!-- + a point when a VFO's squelch opens (LOG_GATE_SQL, brg_hist.gate.sql; a receiver without it: hidden) -->
+          <div class="ctrl-row" id="dr-gsql-row" hidden>
+            <label title="Also a point as soon as a VFO's squelch opens: catches short bursts"><input type="checkbox" id="dr-gsql" onchange="drSetGateSql(this)"> On squelch open</label>
+          </div>
+        </div>
+        <div class="dr-note" id="dr-gnote" hidden></div>
+        <div class="ctrl-row" id="dr-int-row">
+          <label title="Rows kept per VFO, 1 ms - 60 s: 1 s ~25 MB a day, 0.1 s ~165 MB">Rows every</label>
+          <input type="number" id="dr-int" min="0.001" max="60" step="0.001" style="width:62px" aria-label="Row interval" title="1 ms - 60 s" onkeydown="if(event.key==='Enter')this.blur()" onchange="drSetInterval(this.value)">
+          <span class="u">s</span>
+        </div>
+        <!-- the IDs a decoder names (aircraft, radio units ...), each with its own bearings (a receiver with brg_hist.ids) -->
+        <div class="ctrl-row" id="dr-ids-row" hidden>
+          <label title="Record each decoder ID's own bearings (aircraft, radio units)">IDs</label>
+          <input type="checkbox" class="sw" id="dr-ids" aria-label="Record IDs" title="Record the IDs' bearings" onchange="drSetIds(this)">
+        </div>
+        <!-- the audio recorded with the bearings (a receiver with brg_hist.audio - 🔊 BEARING AUDIO, baRecRender):
+             its space and limit (BRG_AUD_MB), Delete audio (BRG_AUD_DELETE); its switch is in the top line -->
+        <div id="dr-aud-box" style="display:none">
+          <div class="ctrl-row">
+            <label title="Space the recorded audio uses on the receiver">Audio</label>
+            <input type="checkbox" class="sw" id="dr-aud2" aria-label="Record audio" onchange="baSetRec(this.checked)">
+            <span class="dr-aud-lim"><span id="dr-aud-used" class="dr-used">&mdash;</span><span id="dr-aud-lim2"><span class="u">of</span>
+            <input type="number" id="dr-aud-mb" min="20" max="100000" step="10" style="width:62px" aria-label="Audio size limit" title="Audio size limit (20 - 100000 MB); past it the oldest audio is deleted" onkeydown="if(event.key==='Enter')this.blur()" onchange="baSetMb(this)">
+            <span class="u">MB</span></span>
+            <button type="button" class="btn sm" id="dr-aud-del" onclick="baDelete()" aria-label="Delete audio" title="Delete all recorded audio; the bearings stay"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg></button></span>
+          </div>
+          <!-- ("Audio quality", 2026-12-18) the Opus bitrate of what is recorded from now on (BRG_AUD_KBPS; a receiver
+               with audio.kbps - baQualRender) -->
+          <div class="ctrl-row" id="dr-aud-q-row" hidden>
+            <label for="dr-aud-kbps">Audio quality</label>
+            <select id="dr-aud-kbps" title="Higher quality uses more disk. Applies to new audio." onchange="baSetKbps(this)"></select>
+          </div>
+          <div class="dr-note" id="dr-aud-note"></div>
+        </div>
+        <!-- (2026-12-25) the spectrum recorded for the Timeline (a receiver with brg_hist.spectrum - tspRecRender):
+             its space and limit (BRG_SPEC_MB), lines a second (BRG_SPEC_RATE), the last 30 min in memory
+             (BRG_SPEC_RAM), Delete (BRG_SPEC_DELETE) -->
+        <div id="dr-spec-box" hidden>
+          <div class="ctrl-row">
+            <label title="Space the recorded spectrum uses on the receiver">Spectrum</label>
+            <input type="checkbox" class="sw" id="dr-spec2" aria-label="Record spectrum" title="Record the spectrum for playback in the Timeline" onchange="tspSetRec(this.checked)">
+            <span class="dr-aud-lim"><span id="dr-spec-used" class="dr-used">&mdash;</span><span id="dr-spec-lim"><span class="u">of</span>
+            <input type="number" id="dr-spec-mb" min="20" max="100000" step="10" style="width:62px" aria-label="Spectrum size limit" title="Spectrum size limit (20 - 100000 MB); past it the oldest goes" onkeydown="if(event.key==='Enter')this.blur()" onchange="tspSetMb(this)">
+            <span class="u">MB</span></span>
+            <button type="button" class="btn sm" id="dr-spec-del" onclick="tspDelete()" aria-label="Delete spectrum" title="Delete the recorded spectrum; bearings and audio stay"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg></button></span>
+          </div>
+          <div class="ctrl-row">
+            <label for="dr-spec-rate">Lines a second</label>
+            <select id="dr-spec-rate" title="More lines look smoother and take more space" onchange="tspSetRate(this)"></select>
+            <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">How often the spectrum is stored. More lines look <b>smoother</b> in playback and take <b>more space</b>. A line holds the peaks since the one before, so short bursts are never missed.</span></span>
+          </div>
+          <div class="ctrl-row">
+            <label for="dr-spec-ram">Keep the last 30 min in memory</label>
+            <input type="checkbox" class="sw" id="dr-spec-ram" title="Keep the last 30 min at 20 lines a second in memory" onchange="tspSetRam(this)">
+            <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The last <b>30 minutes</b> at 20 lines a second, as smooth as live, without using the disk. It works with or without the switch above. <b>Lost on a restart</b> of the receiver, or when switched off.</span></span>
+          </div>
+          <div class="dr-note" id="dr-spec-note"></div>
+        </div>
+        <!-- protocol 3: the archives - what they hold, their limits (BRG_ARCH_MB / BRG_ARCH_DAYS), a rotation,
+             the grace after a limit change, errors (drArchRender) -->
+        <div id="dr-arch" hidden>
+          <div class="kv"><span>Archives</span><span id="dr-a-held">&mdash;</span></div>
+          <div class="ctrl-row" id="dr-a-mb-row">
+            <label title="Archive size limit; 0 = no archives: a full recording deletes its oldest data">Archive limit</label>
+            <input type="number" id="dr-a-mb" min="0" max="1000000" step="10" style="width:70px" aria-label="Archive size limit" title="0 (no archives) or 20 - 1000000 MB" onkeydown="if(event.key==='Enter')this.blur()" onchange="drArchSet('MB', this)">
+            <span class="u">MB</span>
+          </div>
+          <div class="ctrl-row" id="dr-a-days-row">
+            <label title="Keep the newest N days with data; 0 = no day limit">Keep</label>
+            <input type="number" id="dr-a-days" min="0" max="36500" step="1" style="width:70px" aria-label="Archive days" title="0 (no day limit) or 1 - 36500 days recorded" onkeydown="if(event.key==='Enter')this.blur()" onchange="drArchSet('DAYS', this)">
+            <span class="u">days</span>
+          </div>
+          <div class="dr-note" id="dr-a-note"></div>
+        </div>
+        <div class="dr-note" id="dr-log"></div>
+        <div class="bh-box" id="bh-store"></div>
+      </div>
+      <!-- an older receiver: its Start / Stop logger, as before -->
+      <div id="dr-legacy" style="display:none">
+        <div class="ctrl-row">
+          <label>Format</label>
+          <select id="log-format" onchange="setLogFormat(this.value)" style="flex:1">
+            <option value="sqlite" selected>SQLite Database</option>
+            <option value="csv">Legacy CSV</option>
+          </select>
+        </div>
+        <div class="ctrl-row">
+          <label title="How often a record is written: 1 ms - 60 s">Every</label>
+          <input type="number" id="log-interval" value="1" min="0.001" max="60" step="0.001" title="1 ms - 60 s" onchange="setLogInterval()">
+          <span class="u">s</span>
+        </div>
+        <div class="ctrl-row">
+          <label>File name</label>
+          <input type="text" id="log-path" placeholder="(auto-named)" style="flex:1;min-width:0" onchange="setLogFile()">
+          <button class="btn sm" title="Auto-name from current date &amp; time" onclick="autoNameLog()"><svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg></button>
+        </div>
+        <div class="ctrl-row">
+          <button id="log-toggle-btn" class="btn" style="flex:1" onclick="toggleLogging()">Start Recording</button>
+        </div>
+        <div id="log-status" style="margin-top:4px">
+          <div class="kv"><span>Status</span><span id="log-state">Stopped</span></div>
+          <div class="kv"><span>File</span><span id="log-file">&mdash;</span></div>
+          <div class="kv"><span>Size</span><span id="log-size">&mdash;</span></div>
+          <div class="kv"><span>Entries</span><span id="log-entries">0</span></div>
+        </div>
+      </div>
     </div>
     <!-- 🗣 Voice to Text (voice2text.cpp, transcribe/; v2tRenderBox): set up or
          not and what to run, then its settings - each sends its command at once -
@@ -23827,6 +23843,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const n = $id('dr-new'), l = $id('dr-legacy');
     if (n) n.style.display = m === 'new' ? '' : 'none';
     if (l) l.style.display = m === 'legacy' ? '' : 'none';
+    $id('dr-none').hidden = !!m;
     if (m === 'new') drRender();
     if (typeof bhRecLine === 'function') bhRecLine();
   }
@@ -25334,6 +25351,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       e.classList.toggle('on', on);
       if (e.tagName === 'BUTTON') { e.setAttribute('aria-selected', on ? 'true' : 'false'); e.tabIndex = on ? 0 : -1; }
     }
+    if (t === 'tl') { drRender(true); if (bhReady) bhRenderSide(); }   // (its last line: the frequency shown in the Timeline)
     if (t === 'ai') setDlgAi();
     if (t === 'cert') certSectionUpdate();
     if (t === 'sys') setDlgSys();
@@ -25440,7 +25458,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     if (el.dataset.html !== h) { el.dataset.html = h; el.innerHTML = h; }
   }
-  // tab: 'map' | 'dec' | 'declog' | 'v2t' | 'ai' | 'cert' | 'sys' | 'upd'; none = the section shown last
+  // tab: 'map' | 'dec' | 'declog' | 'tl' | 'v2t' | 'ai' | 'cert' | 'sys' | 'upd'; none = the section shown last
   function setDlgOpen(tab) {
     setDlgCfg = JSON.parse(JSON.stringify(mapProvCfg));
     if (!mapHas(MAP_PROVIDERS, setDlgCfg.p)) setDlgCfg.p = 'osm';
@@ -26911,8 +26929,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     rdfRenderPanel();
   }
   // The DF panel's line: the heat map's bearings are the DoA recording's DATA POINTS (brg_hist.gate:
-  // {mode, m, s, eff, why} - LOG_GATE / LOG_GATE_M / LOG_INTERVAL); a click opens the Bearings window's
-  // Recording settings, where they are set. A receiver without brg_hist.gate (before 2026-12-17): no line
+  // {mode, m, s, eff, why} - LOG_GATE / LOG_GATE_M / LOG_INTERVAL); a click opens Setup Settings ->
+  // Timeline, where they are set. A receiver without brg_hist.gate (before 2026-12-17): no line
   function rdfGateText(g) {
     if (!g) return null;
     const why = g.why === 'fixed' ? ' (a fixed station)' : g.why === 'no_position' ? ' (no position)' : '';
@@ -26932,17 +26950,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       (g.eff === 'time' ? 'every ' + (+(+g.s).toFixed(1)) + ' s' + (g.why === 'fixed' ? ' (a static location or a typed heading: always by time)' : g.why === 'no_position' ? ' (no position: by time)' : '')
                         : (g.m > 0 ? 'every ' + g.m + ' m driven' : 'every 15-60 m driven, from the distance to the estimate (about 52 m before there is one)')) +
       (g.sql ? ', and one as a VFO\'s squelch opens' : '') +
-      '. The replay of the recording gives the same heat map. Click: the Recording settings (Timeline)';
+      '. The replay of the recording gives the same heat map. Click: Setup Settings → Timeline';
     if ('tip' in b.dataset) { if (b.dataset.tip !== tip) b.dataset.tip = tip; if (b.title) b.title = ''; }
     else if (b.title !== tip) b.title = tip;
   }
   function rdfOpenRecSettings() {
-    if (!bhShown()) infoPanelOpen('brg');
-    setTimeout(() => {
-      if (bhPopOn !== 'rec') bhPopToggle('rec');
-      const f = $id('dr-gmode');
-      if (f && !f.disabled) f.focus(); else if ($id('dr-gv')) $id('dr-gv').focus();
-    }, 60);
+    setDlgOpen('tl');
+    const f = $id('dr-gmode');
+    (f && !f.disabled ? f : $id('dr-gv')).focus();
   }
   function rdfSetRange(v) {
     const km = Math.round(parseFloat(v));
@@ -45051,12 +45066,7 @@ function bhHeadFit() {
   if (!t || !head || head.hidden || !head.offsetParent) return;
   const hl = head.classList.contains('file') ? head.querySelector('.bh-hf') : rec ? rec.parentElement : null;   // (the group shown)
   // (cut: the switches' box - flex:none, clipped by it -, an older receiver's text, or the line's buttons past its room)
-  // (a phone - the line may wrap: the maximise button pushed under the buttons counts too, until only a warning's
-  // words are left to give way - they stay, the button goes under them)
-  const mx = $id('bh-maxbtn'), mid = el => { const r = el.getBoundingClientRect(); return (r.top + r.bottom) / 2; };
-  const wrapped = () => !!(mx && hl && mx.offsetParent && hl.offsetParent) && mid(mx) - mid(hl) > 6;
-  const over = n => t.scrollWidth > t.clientWidth + 1 || (!!rec && rec.scrollWidth > rec.clientWidth + 1) || (!!hl && hl.scrollWidth > hl.clientWidth + 1) ||
-                    (n < LV.length - 1 && wrapped());
+  const over = () => t.scrollWidth > t.clientWidth + 1 || (!!rec && rec.scrollWidth > rec.clientWidth + 1) || (!!hl && hl.scrollWidth > hl.clientWidth + 1);
   // the labels given up, in order (2026-12-20): "Rec:", Export's word, View's, Recordings', New's, a warning's words
   // (the storage's and Paused / Error: the icon stays, in the warning's colour) - never the record chips' DoA / Audio
   const LV = ['norecl', 'tight', 'noview', 'nolist', 'nonew', 'nowarnw'];
@@ -45066,24 +45076,24 @@ function bhHeadFit() {
   const txt = bhHeadParts.join(' · ');
   for (const tx of txt ? [txt, ''] : ['']) {
     if (t.textContent !== tx) t.textContent = tx;
-    for (let n = 0; n <= LV.length; n++) { labels(n); if (!over(n)) return; }
+    for (let n = 0; n <= LV.length; n++) { labels(n); if (!over()) return; }
   }
   head.classList.add('tighter');
   // (still too long: the buttons wrap onto a second line rather than run under the maximise and close buttons)
   if (over()) head.classList.add('two');
 }
 try { new ResizeObserver(() => bhHeadFit()).observe($id('bh-head')); } catch (e) {}
-// the top line's popovers: Recording (the recording's settings) and Export
+// the top line's popovers: Export, View ... (the recording's settings: Setup Settings -> Timeline)
 let bhPopOn = '';
 // (each popover: its element and its button)
-const BH_POPS = {rec: ['bh-recpop', 'bh-recbtn'], x: ['bh-xpop', 'bh-xbtn'], go: ['bh-gopop', 'bh-clk'], zoom: ['bh-zoompop', 'bh-zoombtn'], more: ['bh-morepop', 'bh-morebtn'], view: ['bh-viewpop', 'bh-viewbtn'], use: ['bh-usepop', 'bh-usebtn'],
+const BH_POPS = {x: ['bh-xpop', 'bh-xbtn'], go: ['bh-gopop', 'bh-clk'], zoom: ['bh-zoompop', 'bh-zoombtn'], more: ['bh-morepop', 'bh-morebtn'], view: ['bh-viewpop', 'bh-viewbtn'], use: ['bh-usepop', 'bh-usebtn'],
                  lane: ['bh-lanepop', 'bh-lanebtn'], frq: ['bh-frqpop', 'bh-frqbtn'], ids: ['bh-idpop', 'bh-idbtn']};
 function bhPopToggle(k) {
   if (bhPopOn === k) { bhPopClose(false); return; }
   bhPopClose(false);
   bhPopOn = k;
   const pop = $id(BH_POPS[k][0]), btn = $id(BH_POPS[k][1]);
-  (k === 'rec' ? bhRecDismiss : k === 'go' ? bhGoDismiss : k === 'zoom' ? bhZoomDismiss : k === 'more' ? bhMoreDismiss : k === 'view' ? bhViewDismiss :
+  (k === 'go' ? bhGoDismiss : k === 'zoom' ? bhZoomDismiss : k === 'more' ? bhMoreDismiss : k === 'view' ? bhViewDismiss :
    k === 'lane' ? bhLaneDismiss : k === 'frq' ? bhFrqDismiss : k === 'ids' ? bhIdDismiss : k === 'use' ? bhUseDismiss : bhXDismiss).opened();
   if (k === 'go') bhGoFill();
   if (k === 'lane') bhLnPopRender();
@@ -45133,7 +45143,6 @@ function bhPopPlace() {
     pop.style.maxHeight = Math.round(above) + 'px';
   } else pop.style.maxHeight = Math.round(Math.max(0, below)) + 'px';
 }
-const bhRecDismiss = popDismiss({pop: () => $id('bh-recpop'), btn: () => bhPopOn === 'rec' ? $id('bh-recbtn') : null, close: bhPopClose, place: bhPopPlace});
 const bhXDismiss = popDismiss({pop: () => $id('bh-xpop'), btn: () => bhPopOn === 'x' ? $id('bh-xbtn') : null, close: bhPopClose, place: bhPopPlace});
 const bhZoomDismiss = popDismiss({pop: () => $id('bh-zoompop'), btn: () => bhPopOn === 'zoom' ? $id('bh-zoombtn') : null, close: bhPopClose, place: bhPopPlace});
 const bhViewDismiss = popDismiss({pop: () => $id('bh-viewpop'), btn: () => bhPopOn === 'view' ? $id('bh-viewbtn') : null, close: bhPopClose, place: bhPopPlace});
@@ -51450,9 +51459,9 @@ function bhRenderSide() {
   const vs = bhSubjStatus(v);
   h = '';
   if (bhStatus) {
-    // (the recording's on / off is in the window's top line; the size limit, the row interval in its Recording popover - here too)
+    // (the recording's on / off is in the window's top line; the size limit, the row interval in Setup Settings -> Timeline)
     const lines = [];
-    if (!bhStatus.on) lines.push('<span class="w" title="Switch it on at the top of this window">Recording is off</span>');
+    if (!bhStatus.on) lines.push('<span class="w" title="Switch it on at the top of the Timeline">Recording is off</span>');
     // (the recording shown - bhScope: its part - from its start, to its end)
     const [sa, sb] = bhScope(), sf = x => Math.max(+x, sa), sl = x => Math.min(+x, sb);
     const own = bhIsTk(v) ? bhFltVfo() : v;
@@ -56552,7 +56561,7 @@ function baMark() {
 // room left and the disk's free bytes - from the status members rate / rate_s / wrote / wrote_s / last_w / free /
 // reserve / cut (a receiver without them: the size only, as before). -> null (no audio member) or {has (the receiver
 // sends the counters), fig: {size, rate, left} (the storage popup's figures - only while audio is recorded), lines:
-// [[class, html]] (the Recording popover's Audio row), warn (the disk's warning, plain text, or '')}
+// [[class, html]] (the Timeline settings' Audio row), warn (the disk's warning, plain text, or '')}
 const BA_IDLE_S = 120;   // nothing written for this long: "nothing written", never a stale rate
 function baCount(S) {
   const A = S && S.audio;
@@ -57091,7 +57100,7 @@ function brcOnDelq(q) {
 // (W16) audio is recorded only while the bearings are (bearing-audio.md section 1): DoA recording on - as just pressed;
 // (W20) always, with a receiver that always records them (brg_hist.always)
 function baDoaOn() { return !!(bhStatus && bhStatus.always === true) || !!drPendVal('BRG_HIST', !!(bhStatus && bhStatus.on)); }
-// the top line's Audio chip and the Recording popover's Audio switch - one setting (drPend), both greyed while DoA
+// the top line's Audio chip and the settings' Audio switch - one setting (drPend), both greyed while DoA
 // recording is off; the chip's dot red while audio is recorded
 function baChipRender() {
   const A = baHas() ? bhStatus.audio : null, c = $id('dr-aud'), cb2 = $id('dr-aud2');

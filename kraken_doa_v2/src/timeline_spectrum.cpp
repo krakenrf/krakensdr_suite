@@ -784,6 +784,7 @@ struct Writer {
         while (sizes.size() > 1 && steady_ms() - sizes.front().at > 600000) sizes.pop_front();
         int64_t by = 0, n = 0;
         for (const Sz& s : sizes) by += s.bytes, n += s.rows;
+        if (n < 20) return;   // (a chunk's own bytes over a few lines only: far too much a line)
         std::lock_guard<std::mutex> lk(s_mu);
         g_st.line_bytes = static_cast<double>(by) / static_cast<double>(std::max<int64_t>(1, n));
     }

@@ -575,8 +575,8 @@ Direction finding needs Coherent mode.
   and its 95 % ellipse. It needs the station's position and heading
   (Station Information → GPS, through gpsd), and the array's ANT0 must face
   the front of the vehicle. The heat map's bearings are the DoA
-  recording's **data points**: the Timeline's Recording settings
-  (the gear; the map's **DF** panel has a line that opens them) set **A
+  recording's **data points**: **Setup Settings → Timeline**
+  (the cog; the map's **DF** panel has a line that opens it) sets **A
   data point every** - **by distance** (every so many metres driven; empty
   = automatic, 15-60 m, or 5-1000 m) for driving, or **by time** (every
   0.1-3600 s) for a station that stands, such as a GPS with a compass. A
@@ -646,11 +646,10 @@ Direction finding needs Coherent mode.
     with the playhead (the speaker beside the speed turns it on / off, the
     next button skips silence). **Mark** (or M) adds the transmission you
     just heard to the ranges - select by ear; pressed again it takes it out.
-    **Audio quality** (Recording settings, the gear) trades sound for disk
+    **Audio quality** (Setup Settings → Timeline) trades sound for disk
     space; it applies to audio recorded from then on.
-  - **Recordings**: the timeline shows one recording at a time. **New
-    recording** (the gear beside **Recording**) starts an empty one;
-    **Recordings…** → **Show** shows an earlier one (**LIVE** returns),
+  - **Recordings**: the timeline shows one recording at a time. **New**
+    starts an empty one; **Recordings** → **Show** shows an earlier one (**LIVE** returns),
     **Show all** every recording on one timeline.
   - **A file**: **…** → **Open a recording file…** lists this receiver's
     exports and archived days, or opens a file from your computer - a drive
