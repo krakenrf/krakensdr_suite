@@ -75,3 +75,50 @@ chunks where it has the time, the store's elsewhere. At most 6 h asked (400 beyo
 - The page reads them from the zip as it opens it; an older kraken_doa ignores them.
 - Deleting a recording deletes its span; By time and the disk's reserve apply as to the audio; `BRG_HIST_DELETE:-1` (all)
   deletes it too, one frequency's deletion does not (the band is no one frequency's).
+
+## 8. The page (kraken_doa.html, "TIMELINE SPECTRUM")
+
+**Controls.** `#dr-spec` (the chip beside Audio) and `#dr-spec-box` (Recording settings), rendered from
+`brg_hist.spectrum` by `tspRecRender`; what was clicked shows at once (`drPend*`), the status has the last word; hidden
+without the member. The MB an hour beside each rate are worked out from `h_bytes` (1 kB a line before it is known). The
+storage figures and `bhKeepCalc` count it. The recordings' list reads the spectrum's bytes as `sb` (beside `bb`, `ab`).
+
+**One switch.** `tspSync` sets `tspOn = bhMapPastOn()`; it is called by the clock's one writer, the "REPLAYED" bar, a
+loaded file, the mode, and before each live frame, always in the caller's own task: no frame of the other display is
+painted. The past has boxes of its own over the pane (`#tsp-fp`, `#tsp-wf`, with their own uPlot, bars canvas and
+`WaterfallDisplay`); the live ones are `visibility: hidden`, not drawn on, and only the live waterfall's lines go on in
+memory (as `specCovered`), so LIVE continues at once. Live audio: gain 0 all the while (`baLiveMute`). The past boxes
+handle the pointer themselves: the wheel zooms and a drag pans the recorded spectrum (its own `tsp.zoom`; `FFT_VIEW` is
+untouched), a click says "Playback: go LIVE to tune", nothing tunes.
+
+**The picture** (`tspDraw` -> `tspWalk`, `tspPic`, `tspWf`).
+- Plot: standing, the recorded line at the playhead; playing, the newest waterfall row. At most 2 s or 2.5 line periods
+  old, else black with "No spectrum recorded at this time".
+- Waterfall: a recorded line is one row, as tall as a live line. A row stands for at least 50 ms of real time (50 ms x
+  speed): lines closer than that are joined by their maximum, so bursts stay visible. The joined groups are fixed in
+  time, so rows only move down. Paused, rows are single lines again. Gaps are black, as long as they were.
+- Rows from before a retune are drawn at their own frequencies on the shown axis.
+- Auto contrast is one range per chunk; a row's colours do not change as it moves.
+- VFOs: `drawBox(pv)` and the waterfall's `drawOverlay` draw the recorded list. The name is `D<id> <mode or decoder>
+  <name>`; a dot = squelch open, a pale bar = closed.
+
+**Fetching** (`tspPump`): one request at a time: the playhead, then 8 s x speed ahead, then back to the waterfall's foot.
+Chunks are decoded once into rows, joined on arrival when the speed allows, and kept up to 48 MB; the farthest go first.
+`cov` holds what is known and how finely; the live edge is asked again each second. Answers for a place the playhead
+left are dropped. Within one answer finer lines (the memory's) win over the store's. A 503 is asked again after 1 s,
+other errors after 1 - 8 s.
+
+**A loaded .zip**: `brcZipRead` lists `spectrum/*.ksp`; times come from the manifest, else from the names. A file's chunk
+places are read on first use, then only the chunks needed. A damaged chunk or file gives one short message and is black.
+
+**Tests** (headless Chromium, real mouse / touch events; a generator and reader written from sections 4 and 6):
+
+| Test | What it checks |
+|---|---|
+| `t1` | LIVE -> past -> LIVE: screenshots and every frame's state, live audio's gain, clicks / drags / wheel send nothing that tunes, a retune and a resize meanwhile, the live waterfall kept |
+| `t2` (1600, 1024) | plotted line and waterfall rows equal the generated ones: paused, 1x / 8x / 50x, a gap, a retune, memory over store, a drag |
+| `t3` | each control's command, the status deciding, storage figures, delete, an older receiver, four widths |
+| `t5` | reload, maximised, deletion, 503 / 500 / slow answers, 50x for minutes and 60 jumps within the memory limit, other modes |
+| `t6` | a zip with spectrum (stored, deflated, no manifest rows), without, damaged; 8x and 500x |
+| `t7` | the bar's longest words at four widths, a finger, the camera, the divider, with recorded audio |
+| `r2` | the real receiver: recorded, played, saved as one file, opened, deleted |
