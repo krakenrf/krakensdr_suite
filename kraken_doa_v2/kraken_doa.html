@@ -57753,6 +57753,7 @@ function tspFit(U) {
   if (U.u.width !== w || U.u.height !== h) U.u.setSize({width: w, height: h});
   U.wf.resize(w, H, U.u.bbox.left / devicePixelRatio, U.u.over.clientWidth);
   for (const c of [U.wf.canvas, U.wf.overlay]) { c.style.width = w + 'px'; c.style.height = H + 'px'; }
+  U.box = U.u.bbox.left + ':' + U.u.bbox.width;
   U.size = [w, h, H, U.wf.plotLeft, U.wf.plotWidth, devicePixelRatio].join();
   U.ax = '';
   return true;
@@ -57760,7 +57761,7 @@ function tspFit(U) {
 function tspDraw() {
   if (!tspOn || specCovered) return;
   const U = tspUi();
-  if ((tsp.fit || !U.size) && !tspFit(U)) return;
+  if ((tsp.fit || !U.size || U.box !== U.u.bbox.left + ':' + U.u.bbox.width) && !tspFit(U)) return;   // (box: the axis' room changed)
   const C = tspClock(), sp = Math.max(1, Math.min(10, viewCommon.speed)), H = Math.ceil(U.wf.height / sp), now = performance.now();
   tsp.seen = C.t;
   const B = TSP_TICK * (C.play ? C.sp : 1);   // (standing: the lines as recorded)
@@ -57860,6 +57861,7 @@ function tspWf(U, rows, ax, sp) {
   if (fresh) {
     if (wf.scheme !== viewCommon.cmap) { wf.scheme = viewCommon.cmap; wf.generateColormap(viewCommon.cmap); }
     U.ax = key; U.maps.clear(); tsp.full++;
+    wf.d32.fill(0xff000000);   // (black beside the plot too: a resize stretches the old picture there)
   }
   let s = 0;   // (rows the picture moves down)
   if (!fresh && old.length === n && old[1]) {
