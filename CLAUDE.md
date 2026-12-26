@@ -77,7 +77,7 @@ build_windows.bat   run.bat   windows/package.sh
 | 8091 | heimdall | multi-channel IQ; header carries channel count, frequency, phase state (a kraken_doa on the same machine gets the samples through shared memory, `KRAKEN_IQ_SHM=0` = off) |
 | 8092 | heimdall | JSON control; no auth, hangs up on HTTP requests |
 | 1234 | heimdall | RTL-TCP read-only tap (busy port not fatal) |
-| 8080 | kraken_doa | web UI (HTTPS + WSS) |
+| 8080 | kraken_doa | web UI (HTTPS + WSS); UDP: WebRTC, for pages set to it |
 | 8081 | kraken_doa | plain-HTTP DoA page for the Android app |
 | 8079 | kraken_doa | AI assistant's MCP server, 127.0.0.1, bearer token per run |
 | 8021 | kraken_doa | optional local web-mapper broadcast |
@@ -286,6 +286,7 @@ once). Every consumer masks the low byte.
   gr-krakensdr_v2.
 - **liquid-dsp**: v1.7.0 from source (`kraken_doa_v2/liquid.mk`, static,
   no FFTW / libfec).
+- **libdatachannel** (WebRTC): v0.24.9 from source (`kraken_doa_v2/rtc.mk`, static).
 - **System**: libusb-1.0, cmake, Eigen3, OpenSSL, Opus, zlib, SQLite,
   pkg-config, a C++20 compiler (`make deps` / install.sh).
 

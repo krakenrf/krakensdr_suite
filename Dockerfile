@@ -70,6 +70,9 @@ RUN git init -q uws && cd uws \
 # own recipe, run here in a layer of its own (rebuilt only when it changes)
 COPY kraken_doa_v2/liquid.mk kraken_doa_v2/liquid.mk
 RUN make -C kraken_doa_v2 -f liquid.mk -j"$JOBS" liquid
+# libdatachannel (WebRTC, MPL-2.0) for kraken_doa, the same way: rtc.mk
+COPY kraken_doa_v2/rtc.mk kraken_doa_v2/rtc.mk
+RUN make -C kraken_doa_v2 -f rtc.mk -j"$JOBS" rtc
 
 COPY heimdall_v2/ heimdall_v2/
 COPY kraken_doa_v2/ kraken_doa_v2/

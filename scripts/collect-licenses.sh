@@ -95,6 +95,12 @@ if [[ -f $UWS_DIR/src/MoveOnlyFunction.h ]]; then   # MIT, its notice is the fil
     sed -n '1,/\*\//p' "$UWS_DIR/src/MoveOnlyFunction.h" > "$DEST/third-party/uWebSockets/MoveOnlyFunction-LICENSE.txt"
 fi
 put liquid-dsp "$LIQUID_DIR/LICENSE"
+# WebRTC (rtc.mk): libdatachannel and libjuice (MPL-2.0), usrsctp (BSD-3-Clause), plog (MIT)
+RTC_DIR="$ROOT/kraken_doa_v2/libdatachannel"
+put libdatachannel "$RTC_DIR/LICENSE"
+put libjuice "$RTC_DIR/deps/libjuice/LICENSE"
+put usrsctp "$RTC_DIR/deps/usrsctp/LICENSE.md"
+put plog "$RTC_DIR/deps/plog/LICENSE"
 # minimp3 (CC0, vendored in the dab plugin for DAB's Layer II audio): its
 # dedication is the header's first comment
 if [[ -f $ROOT/kraken_doa_v2/plugins/dab/minimp3.h ]]; then
@@ -192,6 +198,15 @@ complete source code:
 $GPL_PLUGINS
 EOF
 fi
+cat >> "$DEST/SOURCE.txt" <<EOF
+
+kraken_doa also contains these, unmodified, under the Mozilla Public License
+2.0 (third-party/libdatachannel, third-party/libjuice). Their source code:
+
+  libdatachannel   https://github.com/paullouisageneau/libdatachannel
+                   commit $(sed -n 's/^RTC_COMMIT[ ?]*= *//p' "$ROOT/kraken_doa_v2/rtc.mk" 2>/dev/null)
+  libjuice         the deps/libjuice submodule of that commit
+EOF
 cat >> "$DEST/SOURCE.txt" <<EOF
 
 If you cannot get it there, ask KrakenRF Inc.: thekraken@krakenrf.com.

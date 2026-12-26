@@ -70,5 +70,8 @@ clone uWebSockets https://github.com/uNetworking/uWebSockets "$(sed -n 's/^UWS_C
 git -C "$TC/src/uWebSockets" submodule update -q --init uSockets
 clone liquid-dsp "$(sed -n 's/^LIQUID_REPO[ ?:]*= *//p' "$ROOT/kraken_doa_v2/liquid.mk")" \
     "$(sed -n 's/^LIQUID_COMMIT[ ?:]*= *//p' "$ROOT/kraken_doa_v2/liquid.mk")"
+clone libdatachannel "$(sed -n 's/^RTC_REPO[ ?:]*= *//p' "$ROOT/kraken_doa_v2/rtc.mk")" \
+    "$(sed -n 's/^RTC_COMMIT[ ?:]*= *//p' "$ROOT/kraken_doa_v2/rtc.mk")"
+git -C "$TC/src/libdatachannel" submodule update -q --init deps/plog deps/usrsctp deps/libjuice
 date +%F > "$TC/ready"
 say "Ready: $(du -sh "$TC" | cut -f1) in $TC"

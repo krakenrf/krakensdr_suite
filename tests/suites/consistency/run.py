@@ -134,7 +134,7 @@ def pins():
 # --- the compiler flags ---
 def flags():
     wrong = []
-    for f in [H + '/Makefile', H + '/CMakeLists.txt', K + '/Makefile', K + '/CMakeLists.txt', K + '/liquid.mk',
+    for f in [H + '/Makefile', H + '/CMakeLists.txt', K + '/Makefile', K + '/CMakeLists.txt', K + '/liquid.mk', K + '/rtc.mk',
               K + '/plugins/Makefile', 'Dockerfile', 'install.sh', 'windows/build.sh'] + \
             [os.path.relpath(p, ROOT) for p in glob.glob(path(K, 'plugins', '*', 'CXXFLAGS'))]:
         text = without_comments(read(f), '#')

@@ -470,6 +470,24 @@ def udp(port):
     c.wait("rtc.state === 'on'", 'UDP again after a reload', 20)
     r.restart()
     c.wait("ws && ws.readyState === 1 && rtc.state === 'on'", 'UDP again after the receiver restarted', 60)
+    # the page's channels can open before the receiver has seen all of them (an opening message lost on the way):
+    # its RTC_ON then comes first
+    p.ev("""{ const s = rtcSend; window.keepSend = s; rtcSend = m => { if (m.startsWith('RTC_ON:')) return; s(m); if (m.startsWith('RTC_OFFER:')) s('RTC_ON:' + rtc.id); }; } 1""")
+    c.choose('#set-rtc', 'tcp')
+    c.choose('#set-rtc', 'webrtc')
+    c.wait("rtc.state === 'on'", 'UDP with an early RTC_ON', 20)
+    p.ev('window.g0 = rtc.got; 1')
+    time.sleep(2)
+    check('RTC_ON before the channels are open here: it still switches', p.ev('rtc.got - g0') > 60, p.ev('rtc.got - g0'))
+    # UDP that can't get through: the answer names a port nobody listens on
+    p.ev("""{ rtcSend = keepSend; const f = rtcOnMsg; rtcOnMsg = m => { if (m.answer) { m.answer = m.answer.replaceAll(' ' + m.port + ' typ', ' 9 typ'); m.port = 9; } return f(m); }; } 1""")
+    c.choose('#set-rtc', 'tcp')
+    c.choose('#set-rtc', 'webrtc')
+    p.ev("{ window.n7 = 0; const d = rtc.deliver; rtc.deliver = e => { if (typeof e.data !== 'string' && new DataView(e.data).getUint32(0, true) === 7) n7++; d(e); }; } 1")
+    c.wait("rtc.state === 'failed'", 'the page to give up', 20)
+    t = p.ev("document.getElementById('set-rtc-msg').textContent")
+    check('UDP blocked: said, with TCP in use and the next try', "can't be reached - using TCP, next try in" in t, t)
+    check('and the spectrum went on over TCP meanwhile', p.ev('n7') > 150, p.ev('n7'))
     e = c.new_errors()
     check('WebRTC: no error', not [x for x in e if 'WebSocket' not in str(x)], e)
     c.stop()
@@ -528,7 +546,7 @@ def decoder(port):
 
 
 OUT, PORT, check = rig.suite()
-GROUPS = {'loads': (loads, 0), 'phone': (phone, 10), 'modes': (modes, 20), 'journeys': (journeys, 40), 'decoder': (decoder, 50), 'early': (early, 60), 'saving': (saving, 70), 'colours': (colours, 80), 'beam': (beam, 90), 'udp': (udp, 100)}
+GROUPS = {'loads': (loads, 0), 'phone': (phone, 10), 'modes': (modes, 20), 'journeys': (journeys, 40), 'decoder': (decoder, 50), 'early': (early, 60), 'saving': (saving, 70), 'colours': (colours, 80), 'beam': (beam, 90), 'udp': (udp, 130)}
 want = sys.argv[1:] or ['commands'] + list(GROUPS)
 if 'commands' in want:
     check.group('commands', commands)

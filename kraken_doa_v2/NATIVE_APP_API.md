@@ -122,6 +122,8 @@ SUBSCRIBE:FFT,AUDIO,DOA      # any subset; or "ALL"; or empty for control-only
   correct multi-client state sync.
 - The server acks with `{"subscribed":{"fft":<bool>,"audio":<bool>,"doa":<bool>}}`.
 - You may re-`SUBSCRIBE` at any time to change the set.
+- A client with a WebRTC stack can take these streams over UDP instead
+  (`RTC_OFFER:`; `docs/dev/webrtc.md` has the protocol). It never happens unasked.
 
 ---
 

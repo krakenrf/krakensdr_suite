@@ -81,6 +81,7 @@ every session needs and points here.
 | `saved-frequency-scan.md` | Saved-frequency scan |
 | `signal-classifier.md` | Signal ID: the signal classifier (core, training, runtime, labels on the spectrum); the Bands bar |
 | `spectrum-views.md` | Spectrum views (FFT message type 7) |
+| `webrtc.md` | WebRTC: the live data over UDP, chosen in Setup Settings → Connection |
 | `station-on-map.md` | Station on the map |
 | `sweep-mode.md` | Sweep mode: the tuners step through a range, one wide spectrum + waterfall (FFT types 10 / 11, the gain by region, its levels) |
 | `tempest-deep-plan.md` | TEMPEST deep-reconstruction plan |

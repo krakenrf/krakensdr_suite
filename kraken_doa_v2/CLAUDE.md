@@ -214,6 +214,7 @@ committed):
 | Wideband (downconverter) variant | `wideband-variant.md` |
 | Patch / 3D topology; array calculator | `patch-3d-topology.md`, `array-calculator.md` |
 | Spectrum views (FFT type 7), Data rate (`NET_STATS:`), waterfall recolour, PNG export | `spectrum-views.md` |
+| WebRTC: the live data over UDP (`RTC_OFFER:` / `RTC_ON:` / `RTC_OFF`, Setup Settings → Connection) | `webrtc.md` |
 | Noise floor; bearing spectrum (type 9, `BIN_DOA:`) | `noise-floor.md`, `bearing-spectrum.md` |
 | Educational mode (Bartlett / Capon / MEM beside MUSIC, `EDU_DOA:`, the type 3 trailer) | `educational-doa.md` |
 | Signal ID (classifier, training, `SIGCLASS:`; in sweep mode looks on a held round: `set_sweep_look`, rules R1 - R12, the message's `sweep` key); the Bands bar | `signal-classifier.md` |

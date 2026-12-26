@@ -236,7 +236,8 @@ make status     # check deps / build state
 `libsqlite3-dev`, `build-essential`, `cmake`, `git`, `pkg-config`.
 uWebSockets is vendored/auto-installed; liquid-dsp is fetched at a pinned
 commit and built by `make` as a static library without FFTW / libfec
-(`liquid.mk` - no `libliquid-dev` needed); the FFT (pffft) is vendored in
+(`liquid.mk` - no `libliquid-dev` needed), libdatachannel (WebRTC) the same
+way (`rtc.mk`); the FFT (pffft) is vendored in
 `external/pffft`.
 
 **Usage:**

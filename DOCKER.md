@@ -8,7 +8,7 @@ The whole suite runs from one Docker image, as two containers:
 | `kraken_doa` | DoA client (spectrum, audio, MUSIC DoA) | https://PI_IP_ADDR:8080 (DoA value page http://PI_IP_ADDR:8081) |
 
 Both use the host's network directly, so every port, URL and tool works the
-same as with `./run.sh`: 8070, 8080, 8081, 8091, 8092, 1234 (RTL-TCP), 8021
+same as with `./run.sh`: 8070, 8080 (TCP, and UDP for WebRTC), 8081, 8091, 8092, 1234 (RTL-TCP), 8021
 (local web mapper). gpsd on the host is reached on `localhost:2947`.
 
 The dongles are passed through as the host's whole USB bus. That doesn't

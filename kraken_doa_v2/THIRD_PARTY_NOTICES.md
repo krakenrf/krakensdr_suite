@@ -63,6 +63,10 @@ These are not under the KrakenSDR Source Available Licence (its section 6):
 | uWebSockets + uSockets | commit fe7da4cb (`UWS_COMMIT`) | kraken_doa | Apache-2.0 | https://github.com/uNetworking/uWebSockets |
 | uWebSockets `MoveOnlyFunction.h` | (part of uWebSockets) | kraken_doa | MIT - Copyright (c) 2020 Oleg Fatkhiev | as above |
 | liquid-dsp | v1.7.0 (4dda702, `liquid.mk`), built without FFTW / libfec | kraken_doa, plugins | MIT - Copyright (c) 2007 - 2016 Joseph Gaeddert | https://github.com/jgaeddert/liquid-dsp |
+| libdatachannel | v0.24.9 (bdd115e, `rtc.mk`), unmodified, without its media and WebSocket parts | kraken_doa | MPL-2.0 | https://github.com/paullouisageneau/libdatachannel |
+| libjuice | the submodule of that commit, unmodified | kraken_doa (in libdatachannel) | MPL-2.0 | https://github.com/paullouisageneau/libjuice |
+| usrsctp | the submodule of that commit | kraken_doa (in libdatachannel) | BSD-3-Clause - Copyright (c) 2015, Randall Stewart and Michael Tuexen, and the authors its files name (`third-party/usrsctp` of a package has the text) | https://github.com/sctplab/usrsctp |
+| plog | the submodule of that commit, headers only | kraken_doa (in libdatachannel) | MIT - Copyright (c) 2022 Sergey Podobry | https://github.com/SergiusTheBest/plog |
 | Eigen | the system's (Debian 3.4, MSYS2 5.x), headers only, unmodified | kraken_doa | MPL-2.0 | https://gitlab.com/libeigen/eigen |
 | OpenSSL | 3.x | kraken_doa | Apache-2.0 | https://www.openssl.org/source/ |
 | Opus (libopus) | the system's | kraken_doa | BSD-3-Clause (text E) | https://opus-codec.org/ |

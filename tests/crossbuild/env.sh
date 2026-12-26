@@ -31,5 +31,6 @@ copy_tree() {
     cp -a "$TC/src/uWebSockets" "$dest/heimdall_v2/uWebSockets"
     cp -a "$TC/src/uWebSockets" "$dest/kraken_doa_v2/uWebSockets"
     cp -a "$TC/src/liquid-dsp" "$dest/kraken_doa_v2/liquid-dsp"
+    cp -a "$TC/src/libdatachannel" "$dest/kraken_doa_v2/libdatachannel"
     rm -rf "$dest/librtlsdr/build" "$dest"/kraken_doa_v2/liquid-dsp/build-kraken*
 }

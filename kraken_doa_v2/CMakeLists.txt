@@ -72,6 +72,19 @@ add_custom_target(liquid_build ALL
     COMMENT "liquid-dsp (static, without FFTW / libfec)"
 )
 
+# libdatachannel (WebRTC data channels, static): rtc.mk, the same way. Its
+# pinned commit names the build folder
+file(STRINGS rtc.mk RTC_COMMIT REGEX "^RTC_COMMIT")
+string(REGEX REPLACE ".*= *" "" RTC_COMMIT "${RTC_COMMIT}")
+set(RTC_BUILD_DIR ${CMAKE_CURRENT_SOURCE_DIR}/libdatachannel/build-${RTC_COMMIT})
+set(RTC_LIBS ${RTC_BUILD_DIR}/libkrakenrtc.a ${RTC_BUILD_DIR}/libjuice.a ${RTC_BUILD_DIR}/libusrsctp.a)
+add_custom_target(rtc_build ALL
+    COMMAND make -f rtc.mk rtc
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    BYPRODUCTS ${RTC_LIBS}
+    COMMENT "libdatachannel (static)"
+)
+
 # Try to find uWebSockets first
 find_path(UWS_INCLUDE uWS/App.h PATHS /usr/local/include /usr/include)
 find_library(UWS_LIB uWS PATHS /usr/local/lib /usr/lib)
@@ -172,7 +185,12 @@ set(ALL_SOURCES
 
 # Create executable
 add_executable(${PROJECT_NAME} ${ALL_SOURCES})
-add_dependencies(${PROJECT_NAME} liquid_build)
+add_dependencies(${PROJECT_NAME} liquid_build rtc_build)
+# the only file that sees libdatachannel's headers
+set_source_files_properties(src/networking/rtc_link.cpp PROPERTIES
+    COMPILE_OPTIONS "-isystem;${CMAKE_CURRENT_SOURCE_DIR}/libdatachannel/include"
+    COMPILE_DEFINITIONS "RTC_STATIC;RTC_ENABLE_WEBSOCKET=0;RTC_ENABLE_MEDIA=0"
+    OBJECT_DEPENDS ${RTC_BUILD_DIR}/libkrakenrtc.a)
 
 # Include directories
 target_include_directories(${PROJECT_NAME} PRIVATE
@@ -187,6 +205,7 @@ target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE ${LIQUID_INCLUDE})
 target_link_libraries(${PROJECT_NAME}
     pffft
     ${LIQUID_LIB}
+    ${RTC_LIBS}
     ${UWS_LIB}
     OpenSSL::SSL
     OpenSSL::Crypto

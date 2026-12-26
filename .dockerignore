@@ -29,6 +29,8 @@
 # liquid-dsp's pinned build recipe (the Dockerfile fetches and builds it;
 # a local kraken_doa_v2/liquid-dsp/ checkout stays out)
 !kraken_doa_v2/liquid.mk
+# libdatachannel's, the same way (a local kraken_doa_v2/libdatachannel/ stays out)
+!kraken_doa_v2/rtc.mk
 !kraken_doa_v2/include/
 !kraken_doa_v2/src/
 # vendored FFT library (pffft) the build compiles in

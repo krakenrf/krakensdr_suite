@@ -133,7 +133,7 @@ def commands():
         if not src or not os.path.exists(os.path.join(cwd, args[args.index('-o') + 1] if '-o' in args else '')):
             continue
         rel = os.path.relpath(os.path.join(cwd, src), TREE)
-        if rel.startswith(('heimdall_v2/', 'kraken_doa_v2/')) and not re.search('uWebSockets|liquid-dsp', rel):
+        if rel.startswith(('heimdall_v2/', 'kraken_doa_v2/')) and not re.search('uWebSockets|liquid-dsp|libdatachannel', rel):
             yield cxx == '1', cwd, args, src, rel
 
 

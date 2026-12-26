@@ -141,6 +141,15 @@ liquid_ok() {
     return 0
 }
 
+# libdatachannel (rtc.mk): its folder is named by the commit, the archive is made last
+rtc_ok() {
+    local want
+    want="$(sed -n 's/^RTC_COMMIT[[:space:]]*?=[[:space:]]*//p' "$K/rtc.mk" 2>/dev/null)"
+    [[ -z "$want" || -f "$K/libdatachannel/build-$want/libkrakenrtc.a" ]] && return 0
+    need "libdatachannel ${want:0:7} not built"
+    return 1
+}
+
 # the newer of the executable and the last successful autobuild's start
 ref_file() {
     if [[ -f "$2" && "$2" -nt "$1" ]]; then echo "$2"; else echo "$1"; fi
@@ -207,11 +216,12 @@ check_kraken() {
     stamp_ok "$K/obj/.flags" 1 || return 1
     stamp_older "$K/obj/.flags" "$exe" || return 1
     liquid_ok 1 || return 1
+    rtc_ok || return 1
     if [[ ! -f "$K/plugins/lib/build/libkrakendig.a" ]]; then need "decoder plugins not built"; return 1; fi
     stamp_ok "$K/plugins/lib/build/.flags" 1 || return 1
     stamp_older "$K/plugins/lib/build/.flags" "$K/plugins/lib/build/libkrakendig.a" || return 1
     ref="$(ref_file "$exe" "$OK_STAMP_K")"
-    f="$(newer_source "$ref" "$K/src" "$K/include" "$K/external" "$K/Makefile" "$K/liquid.mk" "$K/plugins" ${MAC_DIR_K:+"$MAC_DIR_K"})"
+    f="$(newer_source "$ref" "$K/src" "$K/include" "$K/external" "$K/Makefile" "$K/liquid.mk" "$K/rtc.mk" "$K/plugins" ${MAC_DIR_K:+"$MAC_DIR_K"})"
     [[ -n "$f" ]] && { need "$(rel "$f") is newer than the build"; return 1; }
     uws_ok "$K" || return 1
     return 0
@@ -339,6 +349,7 @@ W_LIBOBJ = 0.6         # each plugins/lib object (and the plugin host, the codec
 W_PLUGIN_BASE = 0.3    # a plugin = one g++ run over all its files + link:
 W_PLUGIN_PER_KB = 0.021  # 1 s + 0.065 s per KB of its .cpp/.hpp (measured, 28 plugins)
 W_LIQUID = 7.0         # liquid-dsp: fetch + cmake configure + 159 C files
+W_RTC = 9.0            # libdatachannel: fetch + cmake configure + ~90 files
 W_CLONE = 1.5          # a git clone (network bound: worth less on a slow CPU)
 W_USOCKETS = 0.5       # uSockets (a dozen small C files)
 W_RTL = 2.0            # the librtlsdr fork: cmake configure + rtlsdr_static
@@ -510,6 +521,10 @@ def plan_kraken():
               or (" cpu " not in stamp and HOST_CPU and os.uname().machine in ("x86_64", "aarch64", "armv7l")))
     if liquid:
         add("liquid", app, "kraken_doa: liquid-dsp", W_LIQUID, "Building liquid-dsp", "explicit")
+    m = re.search(r"^RTC_COMMIT\s*\?=\s*(\S+)", read(os.path.join(K, "rtc.mk")), re.M)
+    rtc = bool(m) and mtime(os.path.join(K, "libdatachannel", "build-" + m.group(1), "libkrakenrtc.a")) is None
+    if rtc:
+        add("rtc", app, "kraken_doa: libdatachannel", W_RTC, "Building libdatachannel", "explicit")
     all_stale = liquid or not stamp_matches(os.path.join(K, "obj", ".flags"))
     srcs = sources_from_makefile(os.path.join(K, "Makefile"), "src")
     stale = stale_objects(K, srcs, "obj", "dep", all_stale)
@@ -520,7 +535,7 @@ def plan_kraken():
                 (mtime(os.path.join(K, "obj", ".flags")) or 1):
             add("k:external/pffft/%s.c" % p, app, "kraken_doa", W_PFFFT, "Compiling external/pffft/%s.c" % p)
     exe = os.path.join(K, "kraken_doa")
-    if stale or liquid or all_stale or mtime(exe) is None:
+    if stale or liquid or rtc or all_stale or mtime(exe) is None:
         add("k:link", app, "kraken_doa", W_LINK, "Linking kraken_doa", "explicit")
     plan_plugins(liquid)
 
@@ -770,6 +785,12 @@ def on_line(app, line):
     if s.startswith("liquid-dsp: building"):
         liquid_pos[0] = 0
         start(unplanned("liquid", app, "kraken_doa: liquid-dsp", W_LIQUID, "Building liquid-dsp", "explicit"))
+        return
+    if s.startswith("libdatachannel: building"):
+        start(unplanned("rtc", app, "kraken_doa: libdatachannel", W_RTC, "Building libdatachannel", "explicit"))
+        return
+    if s.startswith("libdatachannel: libdatachannel/"):
+        finish_where(lambda it: it.key == "rtc")
         return
     if s.startswith("liquid-dsp: ") and "objects)" in s:
         finish_where(lambda it: it.key == "liquid")

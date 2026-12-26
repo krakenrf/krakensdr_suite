@@ -109,6 +109,8 @@ Then open the web pages from any computer on the network:
 
 - **KrakenSDR DOA:** `https://krakensdr.local:8080` or `https://PI_IP_ADDR:8080` (note the `s` in https;
   install the receiver's [HTTPS certificate](#https-certificate) once per device, or the browser warns)
+  On weak WiFi or a mobile link choose ⚙ Setup Settings → Connection → **WebRTC (UDP)**: the audio and spectrum
+  then drop late data instead of falling behind. From outside your network this needs UDP port 8080 forwarded too.
 - **Heimdall:** `http://krakensdr.local:8070` or `http://PI_IP_ADDR:8070`
 
 Options:

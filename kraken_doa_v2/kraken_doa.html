@@ -14059,6 +14059,7 @@ function rtcFail(why) {
   rtc.retryAt = Date.now() + rtc.retryMs;
   rtc.timer = setTimeout(rtcStart, rtc.retryMs);
   rtc.retryMs = Math.min(RTC_RETRY_MAX_MS, rtc.retryMs * 2);
+  rtcRender();
 }
 async function rtcStart() {
   if (!rtc.want || rtc.state === 'connecting' || rtc.state === 'on' || !ws || ws.readyState !== 1) return;
