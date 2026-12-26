@@ -6481,7 +6481,7 @@ inbetween bursts indicating that some time has passed". Page only; the receiver'
 `BRG_AUD_ENV` with `audio.env >= 2` - "A segmented time axis, heard runs, the lanes' bearings" in the test history).
 
 **The button.** `#bh-silbtn` (squiggle icon `i-hidesil`) right after the zoom button, key **H**, `bhUi.sil` remembered in
-`kraken_bh` (off by default); the View menu's **Join bursts closer than** 2 s / 5 s / 15 s / 1 min (`bhUi.silg`, 5 s).
+`kraken_bh` (off by default); **Join bursts closer than** 2 s / 5 s / 15 s / 1 min (`bhUi.silg`, 5 s; Setup Settings -> Timeline since 2026-12-26, before in View).
 The subject is the graph's (`bhGSubj()`: the selected lane, the filter's `T<track>`, a picked ID's handle). On only
 in LIVE-recording mode (`bhSilOn()`): a receiver without `axis` (804a3c4a) - the button disabled, its title "needs the
 receiver update", nothing new asked even with it saved ON; a file open in the window - the button hidden.

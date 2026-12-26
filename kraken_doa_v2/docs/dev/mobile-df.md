@@ -247,7 +247,7 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   a talker's earlier bearings, the driving records' lines - the peak lines
   used to come with Lobe, so Lines did nothing at a fixed station),
   Collect (RDF:), Range (RDF_RANGE_KM:), Heatmap Window (RDF_WINDOW_MIN:, also in
-  the Timeline's View), ◎ (centre on the estimate), Reset,
+  Setup Settings -> Timeline), ◎ (centre on the estimate), Reset,
   then one line saying how the heat map's bearings are made - the DoA
   recording's data points; a click opens the Recording settings (*Data
   points*);

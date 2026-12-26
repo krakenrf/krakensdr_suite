@@ -639,7 +639,7 @@ Direction finding needs Coherent mode.
     **combined bearing** of those moments), and the bar above the graph
     offers **Export…** (CSV or SQLite), **Zoom to it** and **Clear**.
   - **Heatmap Window**: the map's heat map holds this many minutes of
-    bearings (default 180; the Map's DF panel or the Timeline's View) -
+    bearings (default 180; the Map's DF panel or Setup Settings → Timeline) -
     live, and in the past up to the playhead.
   - **Recorded audio**: when the receiver records audio with the bearings
     (**Rec: Audio** on the window's top line), playing the past at 1x plays it in step

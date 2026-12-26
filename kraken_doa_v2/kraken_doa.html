@@ -599,7 +599,8 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
    waterfall, the long-term histogram */
 .info-tab-list > .help {align-self:center}   /* the panel title's ? (Bearings): on the title's middle */
 .bh-viewpop .bh-row {margin-top:4px}
-.bh-viewpop label.off {opacity:.5}   /* (an option a file does not have: Join bursts) */
+.view-pop.bh-viewpop {width:min(300px, calc(100vw - 24px))}
+.bh-viewpop .bh-scalel {flex-wrap:nowrap}
 .bh-viewpop select,.bh-viewpop input[type="number"] {background:var(--s1);border:1px solid var(--l2);color:var(--t0);border-radius:5px;height:26px;padding:3px 7px;font-size:12px}
 .bh-row {display:flex;gap:5px;align-items:center;flex-wrap:wrap}
 .bh-row.sws {gap:5px 16px}
@@ -4879,20 +4880,12 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <!-- the window's View menu: how the graph is drawn (bhUi: remembered) -->
           <div class="view-pop bh-pop bh-viewpop" id="bh-viewpop" role="dialog" aria-label="View" hidden>
             <div class="vp-head">View</div>
-              <div class="bh-row">
-                <label title="Colour scale: over the whole span, or per row (shows weak moments too)">Scale <select id="bh-norm" onchange="bhUi.norm = this.value; bhSave(); bhDraw()"><option value="span">Span</option><option value="row">Per row</option></select></label>
-              </div>
-              <div class="bh-row sws">
+              <div class="bh-row sws bh-scalel">
+                <label>Scale<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Brightness shows how long and how clearly a bearing was heard. <b>Span</b>: compared with the strongest moment in view, so weak moments look dim. <b>Per row</b>: every moment gets its own scale, so its best bearing is always bright; moments can't be compared.</span></span> <select id="bh-norm" aria-label="Scale" title="Brightness: compared over the whole span, or each moment on its own" onchange="bhUi.norm = this.value; bhSave(); bhDraw()"><option value="span">Span</option><option value="row">Per row</option></select></label>
                 <label title="A line along the strongest bearing over time"><input type="checkbox" class="sw" id="bh-peak" onchange="bhUi.peak = this.checked; bhSave(); bhDraw()"><span>Peak line</span></label>
               </div>
               <div class="bh-row">
                 <label class="bh-framel">Bearing<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Relative</b>: the angle from the array's front. <b>As recorded</b>: from north, by the heading the receiver used then. <b>By GPS course</b>, <b>By compass</b>, <b>By fixed heading</b>: from north by that heading instead - they differ only on a moving station or where the headings disagree.</span></span> <select id="bh-frame" onchange="bhSetFrame(this.value)"><option value="rec">As recorded</option></select></label>
-              </div>
-              <div class="bh-row">
-                <label title="Hide silence: gaps shorter than this stay; longer ones fold into a squiggle">Join bursts closer than <select id="bh-silg" onchange="bhSilGap(this.value)"><option value="2">2 s</option><option value="5">5 s</option><option value="15">15 s</option><option value="60">1 min</option></select></label>
-              </div>
-              <div class="bh-row rdf-winl" hidden>
-                <label title="Bearings older than this leave the heat map, live and in the past">Heatmap Window <input type="number" id="bh-win" min="1" max="1440" step="1" style="width:56px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="rdfSetWin(this.value)"> min</label>
               </div>
           </div>
           <!-- the window's "..." menu: open a file (W19: the heat map follows the playhead / the selected ranges by
@@ -5447,6 +5440,19 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
          tspRecRender). Until 2026-12-25 a popover of the Timeline's own gear. An older receiver (no brg_hist
          interval_ms): its Start / Stop logger (#dr-legacy) -->
     <div class="set-pane dr-set" data-t="tl" id="dr-set" role="tabpanel">
+      <!-- how the Timeline shows it (2026-12-26: from its View menu): the heat map's window (RDF_WINDOW_MIN; rdfWinRender),
+           Hide silence's gap (bhUi.silg: this browser's) -->
+      <div class="sec"><span>Timeline display</span></div>
+      <div class="ctrl-row rdf-winl" hidden>
+        <label for="bh-win" title="Bearings older than this leave the heat map, live and in the past">Heatmap Window</label>
+        <input type="number" id="bh-win" min="1" max="1440" step="1" style="width:62px" title="1 - 1440 minutes" onkeydown="if(event.key==='Enter')this.blur()" onchange="rdfSetWin(this.value)">
+        <span class="u">min</span>
+      </div>
+      <div class="ctrl-row">
+        <label for="bh-silg" title="Only while Hide silence is on: shorter gaps stay shown">Join bursts closer than</label>
+        <select id="bh-silg" title="Only while Hide silence is on" onchange="bhSilGap(this.value)"><option value="2">2 s</option><option value="5">5 s</option><option value="15">15 s</option><option value="60">1 min</option></select>
+        <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Only does something while <b>Hide silence</b> <svg class="ic" aria-hidden="true"><use href="#i-hidesil"/></svg> is on, the button below the Timeline's graph. Gaps shorter than this stay in the graph, so a conversation stays together; longer ones are folded away.</span></span>
+      </div>
       <div class="sec"><span>Timeline recording <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps the <b>bearings</b> of every VFO with DoA, <b>all the time</b> in coherent mode, on <span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>; past the limits the oldest go. The <b>Timeline</b> shows them. For IQ or audio use the <b>IQ &amp; Audio Recorder</b>.</span></span></span></div>
       <div class="dr-note" id="dr-none">Waiting for the receiver…</div>
       <div id="dr-new" style="display:none">
@@ -25351,7 +25357,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       e.classList.toggle('on', on);
       if (e.tagName === 'BUTTON') { e.setAttribute('aria-selected', on ? 'true' : 'false'); e.tabIndex = on ? 0 : -1; }
     }
-    if (t === 'tl') { drRender(true); if (bhReady) bhRenderSide(); }   // (its last line: the frequency shown in the Timeline)
+    if (t === 'tl') { drRender(true); rdfWinRender(); if (bhReady) { bhSilRender(); bhRenderSide(); } }   // (its last line: the frequency shown in the Timeline)
     if (t === 'ai') setDlgAi();
     if (t === 'cert') certSectionUpdate();
     if (t === 'sys') setDlgSys();
@@ -26964,7 +26970,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (km >= 1 && km <= 50) send('RDF_RANGE_KM:' + km);
     else rdfRenderPanel();
   }
-  // the heat map's sliding window (RDF_WINDOW_MIN, W19): the DF panel's and the Timeline View's field, from the status
+  // the heat map's sliding window (RDF_WINDOW_MIN, W19): the DF panel's and Settings -> Timeline's field, from the status
   // (no optimistic update); a receiver without it: hidden
   function rdfSetWin(v) {
     const n = Math.round(parseFloat(v));
@@ -44905,10 +44911,10 @@ function bhLayoutClasses() {
   // (W21: loaded data - read or being read - has the live top line; File's Open only with the lists)
   const lists = file && !fileLr && !reading;
   if (head.classList.contains('file') !== lists) { head.classList.toggle('file', lists); bhHeadFit(); }
+  if (bhReady) bhSilRender();   // (Hide silence: not for a file)
   // (2026-12-21) View in File too: after Open; in Live before "..."
   const vb = $id('bh-viewbtn'), hf = head.querySelector('.bh-hf'), mb = $id('bh-morebtn'), to = lists ? hf : mb && mb.parentElement;
   if (vb && to && vb.parentElement !== to) { if (lists) to.appendChild(vb); else to.insertBefore(vb, mb); bhHeadFit(); }
-  if (bhReady) bhSilRender();   // (its Join bursts greyed for a file)
 }
 // the recording's part of the top line (Live): "Rec: [Audio]" - an older receiver "Rec: [DoA] [Audio]" (drRender,
 // baRecRender; Paused / Error a chip);
@@ -49425,7 +49431,7 @@ function bhSilToggle() {
   bhQuery(0); bhLnWant(0, true); bhIdViewMoved();
   bhDrawSoon();
 }
-// the View popover's "Join bursts closer than" (2 s / 5 s / 15 s / 1 min)
+// Settings -> Timeline: "Join bursts closer than" (2 s / 5 s / 15 s / 1 min)
 function bhSilGap(s) {
   s = +s;
   if (!BH_SIL_GAPS.includes(s) || s === bhUi.silg) return;
@@ -49449,10 +49455,6 @@ function bhSilRender() {
   const b = $id('bh-silbtn'), sel = $id('bh-silg');
   if (sel && sel.value !== String(bhUi.silg)) sel.value = String(bhUi.silg);
   const file = bhRpView() || bhModeNow() !== 'live';
-  // (View's "Join bursts": Hide silence's - not for a file, greyed there)
-  const sl = sel && sel.closest('label'), stp = file ? 'Hide silence is not for a file' : 'Hide silence: gaps shorter than this stay; longer ones fold into a squiggle';
-  if (sel && sel.disabled !== file) { sel.disabled = file; sl.classList.toggle('off', file); }
-  if (sl && tipText(sl) !== stp) sl.title = stp;
   if (!b) return;
   if (b.hidden !== file) { b.hidden = file; bhTrFitSoon(); }
   if (file) return;
