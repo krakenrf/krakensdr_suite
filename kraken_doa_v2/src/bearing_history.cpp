@@ -53,6 +53,12 @@
 #include <unordered_set>
 #ifdef __linux__
 #include <pthread.h>
+#ifdef __linux__
+#include <csignal>
+#include <cstdlib>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #endif
 
 namespace bhist {
@@ -8760,6 +8766,59 @@ void finish_job(Job& j, int code0, const std::string& msg0) {
     }
 }
 
+// A stream's temporary file - the page asks one at every step into the past - is made in memory where there is room: on
+// the disk it cost the SD card about twice its size (the writer's WAL, then the file) and a sync each time. A folder of
+// this process alone (0700) in /dev/shm; a big one, little memory, Windows and macOS: doa_recordings, as before
+constexpr double SHM_MAX = 64e6;     // bytes: the most one of them may be
+constexpr double SHM_SPARE = 128e6;  // bytes: the memory left to everything else
+#ifdef __linux__
+std::string g_shm_dir;   // (the export thread's only)
+void shm_sweep() {       // (the folders of runs that ended without their end: a crash)
+    std::error_code ec;
+    std::vector<std::filesystem::path> old;
+    const std::string pre = "kraken_doa_bhx_";
+    for (std::filesystem::directory_iterator it("/dev/shm", ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string n = it->path().filename().string();
+        struct stat st {};
+        if (n.rfind(pre, 0) != 0 || ::lstat(it->path().c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid()) continue;
+        const long pid = std::strtol(n.c_str() + pre.size(), nullptr, 10);
+        if (pid > 0 && (pid == static_cast<long>(::getpid()) || (::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH))) old.push_back(it->path());
+    }
+    for (const auto& f : old) std::filesystem::remove_all(f, ec);
+}
+void shm_end() {
+    std::error_code ec;
+    if (!g_shm_dir.empty()) std::filesystem::remove_all(g_shm_dir, ec);
+    g_shm_dir.clear();
+}
+int64_t mem_available() {
+    std::ifstream f("/proc/meminfo");
+    std::string k, u;
+    int64_t kb = 0;
+    while (f >> k >> kb && std::getline(f, u))
+        if (k == "MemAvailable:") return kb * 1024;
+    return 0;
+}
+// the job's file in memory: true = j.tmp is there
+bool stream_in_memory(Job& j, double need) {
+    if (!j.stream || need > SHM_MAX || static_cast<double>(mem_available()) < 2 * need + SHM_SPARE) return false;
+    std::error_code ec;
+    const auto sp = std::filesystem::space("/dev/shm", ec);
+    if (ec || static_cast<double>(sp.available) < 2 * need + 4e6) return false;
+    if (g_shm_dir.empty() || !std::filesystem::is_directory(g_shm_dir, ec)) {
+        std::string d = "/dev/shm/kraken_doa_bhx_" + std::to_string(::getpid()) + "_XXXXXX";
+        if (!::mkdtemp(d.data())) return false;
+        g_shm_dir = d;
+    }
+    j.tmp = g_shm_dir + "/" + std::filesystem::path(j.tmp).filename().string();
+    return true;
+}
+#else
+void shm_sweep() {}
+void shm_end() {}
+bool stream_in_memory(Job&, double) { return false; }
+#endif
+
 // the streams' temporary files but keep's: left over by an earlier run, or
 // sent already on Windows (it can't remove a file being sent; POSIX removes
 // each once its download has it open)
@@ -8924,7 +8983,7 @@ bool id_job_step(Job* j, const std::function<bool(int, const std::string&)>& don
         std::error_code ec;
         const auto sp = std::filesystem::space(doa_recordings_dir(), ec);
         const double need = static_cast<double>(a.rows.size()) * (j->sp.fmt == DoaFormat::CSV ? CSV_ROW_BYTES : SQL_ROW_BYTES);
-        if (!ec && need + FREE_RESERVE > static_cast<double>(sp.available))
+        if (!stream_in_memory(*j, need) && !ec && need + FREE_RESERVE > static_cast<double>(sp.available))
             return done(507, "not enough disk space: " + std::to_string(static_cast<int64_t>(need / 1e6)) + " MB needed");
         std::string err;
         sweep_streams(j->tmp, false);
@@ -9171,7 +9230,7 @@ bool job_step() {
         std::error_code ec;
         const auto sp = std::filesystem::space(doa_recordings_dir(), ec);
         const double need = n * (j->sp.fmt == DoaFormat::CSV ? CSV_ROW_BYTES : SQL_ROW_BYTES);
-        if (!ec && need + FREE_RESERVE > static_cast<double>(sp.available))
+        if (!stream_in_memory(*j, need) && !ec && need + FREE_RESERVE > static_cast<double>(sp.available))
             return done(507, "not enough disk space: " + std::to_string(static_cast<int64_t>(need / 1e6)) + " MB needed");
         std::string err;
         if (j->stream) sweep_streams(j->tmp, false);
@@ -9554,6 +9613,7 @@ bool session_step() {
 
 void export_main() {
     sweep_streams("", true);
+    shm_sweep();
     bool more = false;
     while (true) {
         if (!more) {
@@ -9569,6 +9629,7 @@ void export_main() {
         }
     }
     g_rd.close();
+    shm_end();
 }
 
 bool name_in_session(const std::string& base) {

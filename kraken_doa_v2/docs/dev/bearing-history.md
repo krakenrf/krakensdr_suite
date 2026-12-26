@@ -12771,6 +12771,13 @@ Pi to not be able to boot." A review found four ways to 0 bytes free, each repro
 - **`secure_delete=FAST`** in the three stores: Debian's SQLite writes zeros over deleted pages. At the limit, where every
   new chunk replaces an old one, that was 4.1 bytes written a byte stored, now 3.2 (a model: 30 kB rows, WAL).
 
+- **A look into the past writes nothing to the card** (`stream_in_memory`, 2026-12-26, found on a Pi 4). Every heat map of the
+  past asks `GET /bearing_history/export`, whose answer was a temporary SQLite file in `doa_recordings/`: about twice its size
+  written (its WAL, then the file) and a sync, each time - browsing took a card from 174 MB an hour to ~1 GB. It is made in
+  `/dev/shm/kraken_doa_bhx_<pid>_*` (0700) now when it is under 64 MB (`SHM_MAX`) and both the memory and `/dev/shm` hold twice
+  that (+ 128 MB of memory for everything else); if not, on Windows and on macOS as before. It needs no 512 MB of free disk
+  either. Ten looks at 3 hours: 36.5 MB written -> 0, 88 -> 46 ms each, the same rows. A crash's folder goes at the next start.
+
 **What a receiver writes** (`/proc/<pid>/io`, dev PC, 3 WBFM VFOs, 7 min each, +-20 %): bearings 65 MB an hour, + audio 97,
 + spectrum at 1 line/s 135 (126 over 10 min in the review), at 20 lines/s 283 - about 1.6 / 2.3 / 3.2 / 6.8 GB a day. No fsync a
 commit, only at the WAL's checkpoints (every 4 MB).
@@ -12781,4 +12788,13 @@ in Docker it runs as root, so ext4's root reserve does not hold it back - the 51
 
 Tests: scratch `w27` (kit `disk/`): a disk filled by another program to 90 MB, 1.5 MB, 0; kill -9 and a start on it; room
 again (By size, By time); the limit lowered; a 45 MB zip written on; a recording with 200 MB of audio deleted at 136 MB free;
-a damaged spectrum store. Not tested: a real card, a power cut.
+a damaged spectrum store. Not tested: a power cut.
+
+**On a Pi 4** (1 GB, its own SD card, a KrakenSDR, 3 WBFM VFOs, bearings + audio + spectrum at 1 line/s, 2026-12-26):
+- The card (`/sys/block/mmcblk0/stat`): 174 MB an hour, no page; a page with a look into the past every 10 s: 1192 -> 192.
+- kraken_doa ~1.8 cores (1.55 with audio and spectrum off), heimdall 1; memory 100 - 118 MB, 400 MB left; 79 C without a fan.
+- No live audio dropped with a page open. A probe that opens a TLS connection every second makes it drop: measure without.
+- The card filled to 420 MB free by `fallocate`: all three pause with their message, a look into the past still answers, kill -9 and
+  a start on it, room again: recording within 20 s, `integrity_check` ok. Audio's limit 68 -> 20 MB: ~0.5 MB a second given back,
+  the WAL at most 3.7 MB, no audio dropped.
+- A look into the past takes 2.5 - 3.4 s there, 0.5 s of it on the Pi, the rest the 2 MB over a ~1 - 2 MB/s network.
