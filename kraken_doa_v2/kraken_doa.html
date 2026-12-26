@@ -14209,7 +14209,7 @@ function rtcRender() {
   else if (rtc.want) t = 'Waiting for the receiver';
   if (el.textContent !== t) el.textContent = t;
   const sum = rtc.got + rtc.lost, tot = $id('set-rtc-total');
-  const u = sum ? 'In total ' + rtc.lost.toLocaleString('en') + ' of ' + sum.toLocaleString('en') + ' packets lost (' + (100 * rtc.lost / sum).toFixed(2) + ' %)' : '';
+  const u = sum ? 'Lost: ' + rtc.lost.toLocaleString('en') + ' (' + (100 * rtc.lost / sum).toFixed(2) + ' %) of ' + sum.toLocaleString('en') + ' packets' : '';
   if (tot && tot.textContent !== u) tot.textContent = u;
 }
 

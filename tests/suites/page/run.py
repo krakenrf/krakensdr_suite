@@ -486,7 +486,7 @@ def udp(port):
     p.ev('window.l0 = rtc.lost; rtc.last.live = (rtc.last.live - 5) & 0xffff; 1')   # (as if 5 had not come)
     tot = "document.getElementById('set-rtc-total').textContent"
     check('lost packets: the total and its share',
-          p.wait("rtc.lost - l0 >= 5 && /^In total [1-9][0-9,]* of [0-9,]+ packets lost .[0-9]+[.][0-9][0-9] %.$/.test(" + tot + ")", 5), p.ev(tot))
+          p.wait("rtc.lost - l0 >= 5 && /^Lost: [1-9][0-9,]* .[0-9]+[.][0-9][0-9] %. of [0-9,]+ packets$/.test(" + tot + ")", 5), p.ev(tot))
     p.ev('rtc.pc.close(); rtc.retryMs = 3000; 1')   # (as if UDP broke: nothing tells this side)
     c.wait("rtc.state === 'failed'", 'the page to notice', 10)
     w = ways()
