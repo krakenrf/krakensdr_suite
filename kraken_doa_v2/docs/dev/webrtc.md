@@ -92,7 +92,8 @@ has queued) and the page stayed on TCP: about 250 kbit/s is the least. Frames/s 
 sent; the audio is not thinned (0-25 of 500 packets concealed).
 
 CPU, Pi 5, kraken_doa beside a live receiver, TCP and WebRTC in turn: +2.6 %
-cycles, 1-2 points of a core for a page. 5 more threads.
+cycles, 1-2 points of a core for a page. 5 more threads. Not measured on a Pi 4
+(it was in use).
 
 Tests: `tests/run.py -k page` (groups `udp` and `modes`). By hand 2026-12-26:
 Chromium and Firefox 161; every page journey with WebRTC as the default; a wide
