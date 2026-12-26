@@ -126,6 +126,21 @@ def commands():
     known = set(re.findall(r'"((?:UI:)?[A-Z][A-Z0-9_]*):?"', src)) | {'UI'}    # ('UI:' + a variable)
     check('the page\'s commands found', len(sent) > 150, len(sent))
     check('the receiver has every command the page sends', not sent - known, sorted(sent - known))
+    # the harness: a server whose new child still shares its port is not "another process" on it
+    import socket, subprocess, stack
+    with socket.socket() as srv:
+        srv.bind(('127.0.0.1', PORT + 98))
+        srv.listen()
+        kid = subprocess.Popen(['sleep', '20'], pass_fds=[srv.fileno()])
+        me = type('Me', (), {'pid': os.getpid(), 'poll': staticmethod(lambda: None)})
+        try:
+            stack.Stack._wait_listen(me, [PORT + 98], 3, 'server', os.devnull)
+            err = ''
+        except RuntimeError as e:
+            err = str(e)
+        kid.kill()
+        kid.wait()
+    check('a server is seen listening while a child shares its port', not err, err)
 
 
 # --- loads and reloads -------------------------------------------------------------------------------
@@ -214,7 +229,7 @@ def phone(port):
 # --- the operating modes, on the real heimdall -------------------------------------------------------
 
 def modes(port):
-    h = rig.Heimdall(rig.build(OUT), os.path.join(OUT, 'modes', 'heimdall'), port + 10).start()
+    h = rig.Heimdall(rig.build(OUT), os.path.join(OUT, 'modes', 'heimdall'), port + 8).start()
     h.do('set_stability_delay', delay_ms=200)
     r = start('modes', port, heimdall=h)
     c = Chrome(r.run, 'modes')
@@ -567,7 +582,9 @@ def decoder(port):
 
 
 OUT, PORT, check = rig.suite()
-GROUPS = {'loads': (loads, 0), 'phone': (phone, 10), 'modes': (modes, 20), 'journeys': (journeys, 40), 'decoder': (decoder, 50), 'early': (early, 60), 'saving': (saving, 70), 'colours': (colours, 80), 'beam': (beam, 90), 'udp': (udp, 130)}
+# (8 ports a group, 'modes' 16: the suite has 100 of its own, the last one taken by tests/run.py)
+GROUPS = {'loads': (loads, 0), 'phone': (phone, 8), 'modes': (modes, 16), 'journeys': (journeys, 32), 'decoder': (decoder, 40),
+          'early': (early, 48), 'saving': (saving, 56), 'colours': (colours, 64), 'beam': (beam, 72), 'udp': (udp, 80)}
 want = sys.argv[1:] or ['commands'] + list(GROUPS)
 if 'commands' in want:
     check.group('commands', commands)

@@ -59,16 +59,14 @@ def cmdline(pid):
         return ''
 
 
-def listener_pid(port):
-    """the pid listening on a TCP port (ss), or None"""
+def listener_pids(port):
+    """the pids holding a listening TCP port (ss): more than one while a child the server has just started
+    still shares its sockets (until its exec), and the child can come first"""
     try:
         out = subprocess.run(['ss', '-tnlpH', 'sport = :%d' % port], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.TimeoutExpired):
-        return None
-    i = out.find('pid=')
-    if i < 0:
-        return None
-    return int(out[i + 4:].split(',')[0])
+        return []
+    return [int(x.split(',')[0]) for x in out.split('pid=')[1:]]
 
 
 def reserve_block(scratch, base=None):
@@ -255,10 +253,10 @@ class Stack:
         while time.time() < end:
             if proc.poll() is not None:
                 raise RuntimeError('%s exited at once (%s): %s' % (what, proc.returncode, open(log, errors='replace').read()[-600:]))
-            got = [listener_pid(p) for p in ports]
-            if all(g == proc.pid for g in got):
+            got = [listener_pids(p) for p in ports]
+            if all(proc.pid in g for g in got):
                 return
-            if any(g and g != proc.pid for g in got):
+            if any(g and proc.pid not in g for g in got):
                 raise RuntimeError('%s: a port of %s is held by another process (%s)' % (what, ports, got))
             time.sleep(0.1)
         raise RuntimeError('%s not listening on %s after %d s' % (what, ports, sec))
