@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <iostream>
 #include <mutex>
 #include <vector>
@@ -42,6 +43,11 @@ void init_once() {
         rtc::InitLogger(rtc::LogLevel::Error, [](rtc::LogLevel, std::string m) { log_line(m); });
         rtc::SctpSettings s;
         s.sendBufferSize = SEND_BUFFER;
+        // A short outage must not end the link (the defaults: 5 tries, each wait twice the
+        // last, up to 10 s): the page decides when to go back to TCP
+        s.maxRetransmitAttempts = 30;
+        s.maxRetransmitTimeout = std::chrono::milliseconds(500);
+        s.initialRetransmitTimeout = std::chrono::milliseconds(500);
         rtc::SetSctpSettings(s);
     });
 }
@@ -61,6 +67,50 @@ std::string without_candidates(const std::string& sdp) {
     return out;
 }
 
+using Clock = std::chrono::steady_clock;
+
+// What of a lane is still on its way. The page answers with the number of the
+// newest message it has (u16 LE); SCTP takes 256 KB before it says it is full,
+// seconds on a slow link, and the audio would wait behind that. So: behind = the
+// oldest unanswered message is QUEUE older than an answer takes on an idle link
+class Flight {
+public:
+    void sent(uint16_t seq) {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (out_.size() >= MAX_OUT) out_.pop_front();
+        out_.push_back({seq, Clock::now()});
+    }
+    void answered(uint16_t seq) {
+        const auto now = Clock::now();
+        std::lock_guard<std::mutex> lk(mu_);
+        while (!out_.empty() && static_cast<int16_t>(seq - out_.front().seq) >= 0) {
+            if (out_.front().seq == seq) {
+                const auto d = now - out_.front().at;
+                // the least of this and the last period: a route that got longer is learnt
+                if (now - since_ > PERIOD) { prev_ = least_; least_ = d; since_ = now; }
+                else least_ = std::min(least_, d);
+            }
+            out_.pop_front();
+        }
+    }
+    bool behind() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (out_.empty()) return false;
+        return Clock::now() - out_.front().at > std::min({least_, prev_, Clock::duration(FIRST)}) + QUEUE;
+    }
+
+private:
+    static constexpr size_t MAX_OUT = 256;
+    static constexpr auto QUEUE = std::chrono::milliseconds(150);
+    static constexpr auto FIRST = std::chrono::milliseconds(500);   // no answer yet; also the most
+    static constexpr auto PERIOD = std::chrono::seconds(15);
+    struct Msg { uint16_t seq; Clock::time_point at; };
+    mutable std::mutex mu_;
+    std::deque<Msg> out_;
+    Clock::duration least_ = FIRST, prev_ = FIRST;
+    Clock::time_point since_ = Clock::now();
+};
+
 }  // namespace
 
 struct Link::Impl {
@@ -70,6 +120,7 @@ struct Link::Impl {
     Events ev;
     std::atomic<int> open_lanes{0};
     std::atomic<bool> gone{false};
+    std::array<Flight, LANES> flight;                       // (its own lock)
     bool deflate = false;
     // the loop thread's
     std::array<uint16_t, LANES> seq{};
@@ -102,6 +153,7 @@ struct Link::Impl {
         const auto c = lane(l);
         if (!c || !c->isOpen()) return false;
         try {
+            if (l != AUDIO) flight[l].sent(static_cast<uint16_t>(seq[l] - 1));
             c->send(reinterpret_cast<const rtc::byte*>(buf.data()), buf.size());
             return true;
         } catch (const std::exception& e) {
@@ -158,9 +210,20 @@ std::shared_ptr<Link> Link::open(const std::string& offer, int udp_port, bool de
                 else i->chan[static_cast<size_t>(l)] = c;
             }
             if (l == LANES) { c->close(); return; }
-            c->onMessage([](rtc::message_variant) {});   // (the page sends nothing here; unread it would pile up)
+            c->onMessage([w, l](rtc::message_variant m) {   // (always set: unread messages would pile up)
+                const auto* b = std::get_if<rtc::binary>(&m);
+                if (!b || b->size() != 2) return;
+                if (auto k = w.lock())
+                    k->flight[static_cast<size_t>(l)].answered(static_cast<uint16_t>(std::to_integer<unsigned>((*b)[0]) | std::to_integer<unsigned>((*b)[1]) << 8));
+            });
             c->onClosed([w] { if (auto k = w.lock()) k->end("connection closed"); });
-            i->open_lanes.fetch_add(1, std::memory_order_release);
+            if (i->open_lanes.fetch_add(1, std::memory_order_release) + 1 < LANES) return;
+            std::function<void()> f;
+            {
+                std::lock_guard<std::mutex> lk(i->mu);
+                f = i->ev.ready;
+            }
+            if (f) f();
         });
         im->pc->setRemoteDescription(rtc::Description(without_candidates(offer), rtc::Description::Type::Offer));
         im->pc->setLocalDescription(rtc::Description::Type::Answer);
@@ -187,7 +250,7 @@ bool Link::ready() const { return !p_->gone.load() && p_->open_lanes.load(std::m
 
 bool Link::behind(Lane l) const {
     const auto c = p_->lane(l);
-    return c && c->bufferedAmount() > 0;   // (counts only what SCTP's own queue had no room for)
+    return c && (c->bufferedAmount() > 0 || (l != AUDIO && p_->flight[l].behind()));
 }
 
 bool Link::send(Lane l, std::string_view msg, bool compress) {
@@ -226,8 +289,7 @@ void Link::send_audio(std::string_view msg) {
     i.last_audio.assign(msg);
 }
 
-void Link::beat() {
-    if (behind(LIVE)) return;
+void Link::beat() {   // (also when behind: its answer is what ends that, should all before it be lost)
     p_->head(LIVE, F_BEAT);
     p_->out(LIVE);
 }

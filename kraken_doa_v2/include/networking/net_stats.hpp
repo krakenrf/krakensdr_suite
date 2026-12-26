@@ -16,4 +16,7 @@ struct Counters {
 // false = no counter on this platform / socket (the page then counts by itself)
 bool read(int fd, Counters& out);
 
+// bytes the kernel still holds for the peer: not sent yet, or not acknowledged (0 where unknown)
+int unsent(int fd);
+
 }  // namespace net_stats

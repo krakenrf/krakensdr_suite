@@ -21,6 +21,7 @@ enum Lane { LIVE, AUDIO, VIDEO, LANES };   // "live", "audio", "video"
 // its caller's thread and the owner dropped the link - post them to the loop
 struct Events {
     std::function<void(std::string sdp)> answer;    // the SDP answer, with every local candidate
+    std::function<void()> ready;                    // every lane is open on this side
     std::function<void(std::string why)> closed;    // gone (or never came up)
 };
 
@@ -39,7 +40,7 @@ public:
     bool send(Lane lane, std::string_view msg, bool compress);
     void send_audio(std::string_view msg);   // with the packet before it (a single loss is not heard)
     void beat();                           // "still here", for the page's watchdog
-    bool behind(Lane lane) const;          // what was sent before is still waiting
+    bool behind(Lane lane) const;          // what was sent before is still on its way (Flight)
     uint64_t tx_bytes() const;             // payload bytes sent / received
     uint64_t rx_bytes() const;
     void close();                          // no event is called for it

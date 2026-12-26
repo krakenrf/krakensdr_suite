@@ -119,6 +119,7 @@ struct PerSocketData {
     std::shared_ptr<rtclink::Link> rtc;
     uint32_t rtc_id = 0;          // the page's number of the attempt
     bool rtc_on = false;
+    bool rtc_said = false;        // RTC_ON: came; the receiver's side may not have every channel yet
     uint64_t rtc_tx = 0, rtc_rx = 0;   // bytes of its earlier links (NET_STATS)
     uint64_t page_serial = 0;     // this socket's number (WebSocketServer::send_to_page): grows at every open, never reused
 };
@@ -356,7 +357,10 @@ void send_live(WS* ws, string_view msg, bool compress, rtclink::Lane lane = rtcl
 template<typename WS>
 bool live_behind(WS* ws) {
     PerSocketData* ud = ws->getUserData();
-    return ud->rtc_on ? ud->rtc->behind(rtclink::LIVE) : ws->getBufferedAmount() > SPEC_MAX_BUFFERED;
+    if (ud->rtc_on) return ud->rtc->behind(rtclink::LIVE);
+    if (!ud->rtc) return ws->getBufferedAmount() > SPEC_MAX_BUFFERED;
+    // (while the link is being set up a slow connection gets no more: the answer, and the link itself, wait behind it)
+    return ws->getBufferedAmount() > 0 || net_stats::unsent(static_cast<int>(us_poll_fd(reinterpret_cast<us_poll_t*>(ws)))) > 16 * 1024;
 }
 // back to this socket (the link closed, a new offer, RTC_OFF)
 template<typename WS>
@@ -369,6 +373,7 @@ void rtc_drop(WS* ws) {
         ud->rtc.reset();
     }
     g_rtc_sockets.erase(ws);
+    ud->rtc_said = false;
     if (ud->rtc_on) {
         ud->rtc_on = false;
         apply_subscriptions(ws, ud->sub_mask);
@@ -379,6 +384,16 @@ template<typename F>
 void rtc_page(uint64_t serial, uint32_t id, F&& f) {
     const auto it = g_page_by_serial.find(serial);
     if (it != g_page_by_serial.end() && it->second->getUserData()->rtc && it->second->getUserData()->rtc_id == id) f(it->second);
+}
+// the live streams go over the link once the page said its channels are open (RTC_ON:) and all are open here too:
+// the two come in either order (a channel's opening message can be lost and sent again)
+template<typename WS>
+void rtc_go(WS* ws) {
+    PerSocketData* ud = ws->getUserData();
+    if (!ud->rtc_said || ud->rtc_on || !ud->rtc || !ud->rtc->ready()) return;
+    ud->rtc_on = true;
+    g_rtc_sockets.insert(ws);
+    apply_subscriptions(ws, ud->sub_mask);
 }
 string rtc_json(uint32_t id, const char* key, const string& value) {
     return "{\"rtc\":{\"id\":" + std::to_string(id) + ",\"port\":" + std::to_string(net_ports::web()) + ",\"" + key + "\":\"" +
@@ -401,6 +416,9 @@ void handle_rtc_offer(WS* ws, string_view args) {
         if (!loop) return;
         loop->defer([serial, id, m = rtc_json(id, "answer", sdp)] { rtc_page(serial, id, [&](ClientWS* w) { w->send(m, uWS::TEXT); }); });
     };
+    ev.ready = [serial, id] {
+        if (loop) loop->defer([serial, id] { rtc_page(serial, id, [](ClientWS* w) { rtc_go(w); }); });
+    };
     ev.closed = [serial, id](string why) {
         if (!loop) return;
         loop->defer([serial, id, m = rtc_json(id, "closed", why)] {
@@ -411,14 +429,13 @@ void handle_rtc_offer(WS* ws, string_view args) {
     ud->rtc = rtclink::Link::open(string(args.substr(at + 3)), net_ports::web(), args[at + 1] == '1', std::move(ev), &err);
     if (!ud->rtc) ws->send(rtc_json(id, "error", err), uWS::TEXT);
 }
-// RTC_ON:<id> - the page's channels are open: the live streams go there
+// RTC_ON:<id> - the page's channels are open
 template<typename WS>
 void handle_rtc_on(WS* ws, string_view arg) {
     PerSocketData* ud = ws->getUserData();
-    if (!ud->rtc || !ud->rtc->ready() || arg != std::to_string(ud->rtc_id) || ud->rtc_on) return;
-    ud->rtc_on = true;
-    g_rtc_sockets.insert(ws);
-    apply_subscriptions(ws, ud->sub_mask);
+    if (!ud->rtc || arg != std::to_string(ud->rtc_id)) return;
+    ud->rtc_said = true;
+    rtc_go(ws);
 }
 // a shared message (audio, bearings) to the pages that take it over WebRTC
 void rtc_each(uint32_t sub, const string& msg) {

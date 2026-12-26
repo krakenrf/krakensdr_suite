@@ -8,6 +8,8 @@
 #include <cstring>
 #include <linux/tcp.h>
 #include <netinet/in.h>   // IPPROTO_TCP (not <netinet/tcp.h>: it clashes with <linux/tcp.h>)
+#include <linux/sockios.h>   // SIOCOUTQ
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #endif
 
@@ -30,8 +32,13 @@ bool read(int fd, Counters& out) {
     out.tx_sent = out.has_sent ? ti.tcpi_bytes_sent : 0;
     return true;
 }
+int unsent(int fd) {
+    int n = 0;
+    return fd >= 0 && ioctl(fd, SIOCOUTQ, &n) == 0 ? n : 0;
+}
 #else
 bool read(int, Counters&) { return false; }
+int unsent(int) { return 0; }
 #endif
 
 }  // namespace net_stats

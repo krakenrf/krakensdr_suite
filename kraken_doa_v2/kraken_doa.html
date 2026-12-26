@@ -14026,11 +14026,12 @@ function askForToken() {
 // spectrum, bearing colours, beams, live sweep, bearings, audio and decoder pictures there. Nothing for
 // RTC_QUIET_MS (the receiver says "still here" twice a second): RTC_OFF, TCP again, and another try later.
 // Each message: u8 flags, u8 0, u16 sequence number, then a message as on the WebSocket - 1: deflated;
-// 2: audio, u16 length + this packet + the one before it; 4: nothing, "still here".
+// 2: audio, u16 length + this packet + the one before it; 4: nothing, "still here". Back on its channel: the
+// number of the newest message here (rtcAck) - the receiver skips frames when that takes longer than it should.
 const RTC_LANES = {live: 200, audio: 120, video: 500};
-const RTC_QUIET_MS = 3000, RTC_SETUP_MS = 10000, RTC_RETRY_MS = 15000, RTC_RETRY_MAX_MS = 300000;
+const RTC_QUIET_MS = 3000, RTC_ANSWER_MS = 45000, RTC_SETUP_MS = 10000, RTC_RETRY_MS = 15000, RTC_RETRY_MAX_MS = 300000;
 const rtc = {want: (() => { try { return localStorage.getItem('kraken_stream') === 'webrtc'; } catch (e) { return false; } })(),
-             state: 'off', why: '', pc: null, id: 0, at: 0, port: 0, answered: false, timer: 0, retryAt: 0, retryMs: RTC_RETRY_MS,
+             state: 'off', why: '', pc: null, id: 0, at: 0, port: 0, answered: false, timer: 0, chan: {}, ack: {}, retryAt: 0, retryMs: RTC_RETRY_MS,
              last: {}, got: 0, lost: 0, hist: [], rxAt: 0, chain: Promise.resolve(), deliver: null};
 function rtcChoose(v) {
   rtc.want = v === 'webrtc';
@@ -14067,10 +14068,11 @@ async function rtcStart() {
   try {
     const pc = rtc.pc = new RTCPeerConnection();   // (no STUN / TURN server: only the receiver itself)
     let open = 0;
-    rtc.last = {}; rtc.got = rtc.lost = 0; rtc.hist = []; rtc.answered = false; rtc.at = Date.now();
+    rtc.last = {}; rtc.chan = {}; rtc.got = rtc.lost = 0; rtc.hist = []; rtc.answered = false; rtc.at = Date.now();
     for (const [name, ms] of Object.entries(RTC_LANES)) {
       const c = pc.createDataChannel(name, {ordered: false, maxPacketLifeTime: ms});
       c.binaryType = 'arraybuffer';
+      rtc.chan[name] = c;
       c.onmessage = e => { if (rtc.id === id) rtcOnData(name, e.data); };
       c.onopen = () => {
         if (rtc.id !== id || ++open < Object.keys(RTC_LANES).length) return;
@@ -14092,7 +14094,7 @@ async function rtcOnMsg(m) {
   if (m.error !== undefined) { rtcFail('Refused: ' + m.error); return; }
   if (m.closed !== undefined) { rtcFail('The UDP connection was lost'); return; }
   if (typeof m.answer !== 'string') return;
-  rtc.answered = true;
+  rtc.answered = true; rtc.at = Date.now();
   const pc = rtc.pc, id = rtc.id;
   try {
     await pc.setRemoteDescription({type: 'answer', sdp: m.answer});
@@ -14107,7 +14109,7 @@ async function rtcOnMsg(m) {
 // every second: a link that never came up, one that went quiet; the share lost over the last 10 s
 function rtcTick() {
   const now = Date.now();
-  if (rtc.state === 'connecting' && now - rtc.at > RTC_SETUP_MS)
+  if (rtc.state === 'connecting' && now - rtc.at > (rtc.answered ? RTC_SETUP_MS : RTC_ANSWER_MS))
     rtcFail(rtc.answered ? 'UDP port ' + rtc.port + ' can\'t be reached' : 'The receiver doesn\'t answer (an older version?)');
   else if (rtc.state === 'on' && now - rtc.rxAt > RTC_QUIET_MS) rtcFail('UDP stopped getting through');
   else if (rtc.state === 'on') {
@@ -14129,10 +14131,28 @@ function rtcSeq(lane, seq) {
   rtc.lost += d - 1;
   return d - 1;
 }
+// the newest message we have of a lane, told to the receiver: what tells it when it sends too much
+function rtcAck(lane) {
+  if (rtc.ack[lane]) return;
+  const id = rtc.id;
+  rtc.ack[lane] = setTimeout(() => {
+    rtc.ack[lane] = 0;
+    const c = rtc.chan[lane];
+    if (rtc.id !== id || !c || c.readyState !== 'open') return;
+    const b = new DataView(new ArrayBuffer(2));
+    b.setUint16(0, rtc.last[lane], true);
+    try { c.send(b.buffer); } catch (e) {}
+  }, 10);
+}
+// live data still queued in the WebSocket when UDP took over: older than what we have
+function rtcStale(d) {
+  return rtc.state === 'on' && typeof d !== 'string' && d.byteLength >= 4 && [1, 3, 4, 7, 9].includes(new DataView(d).getUint32(0, true));
+}
 function rtcOnData(lane, buf) {
   if (!(buf instanceof ArrayBuffer) || buf.byteLength < 4 || !rtc.deliver) return;
   const v = new DataView(buf), flags = v.getUint8(0), miss = rtcSeq(lane, v.getUint16(2, true));
   rtc.rxAt = Date.now();
+  if (lane !== 'audio') rtcAck(lane);
   if (miss < 0 || flags & 4) return;
   if (flags & 2) {
     if (buf.byteLength < 6) return;
@@ -14422,7 +14442,8 @@ function connect() {
     setTimeout(connect,2000);
   };
   
-  ws.onmessage=rtc.deliver=(e)=>{   // (rtc.deliver: a message that came over WebRTC, WEBRTC section)
+  ws.onmessage=(e)=>{ if(!rtcStale(e.data))rtc.deliver(e); };
+  rtc.deliver=(e)=>{   // a message, from the WebSocket or over WebRTC (WEBRTC section)
     // the Display box's "Data rate" - the one place every message passes: a binary one's bytes, a text
     // one's characters (JSON, nearly all ASCII: = its UTF-8 bytes)
     const d0 = e.data;
