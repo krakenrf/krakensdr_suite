@@ -74,3 +74,22 @@ older than what the page has and are ignored (`rtcStale`). The audio keeps 80 ms
 in hand instead of 150 (`setBase`), and more when the link needs it, as before.
 
 ## Measured
+
+2026-12-26, one page, spectrum + colours + bearings + audio, 20 s each, a
+simulated link between browser and receiver (`tc netem` in a network namespace).
+"Late" = an audio packet against the earliest one's pace, median / 95 % / worst:
+
+| Link | TCP | WebRTC |
+|---|---|---|
+| 1 ms, no loss | 20 / 26 / 29 ms | 20 / 21 / 22 ms |
+| 15 ms, 2 % lost | 24 / 57 / 111 | 23 / 29 / 69 |
+| 50 ms, 5 % lost (3 runs) | 47-66 / 189-246 / 336-389 | 12-31 / 53-84 / 87-421 |
+| 60 ms, 10 % lost | 2692 / 5787 / 6515, 8 frames/s | 27 / 232 / 368, 16 frames/s |
+| 300 kbit/s | 1640 / 3369 / 3922, 24 frames/s | 148 / 310 / 436, 10 frames/s |
+
+At 200 kbit/s the link needs longer than 45 s to come up: the answer waits
+behind what TCP has queued. Frames/s fall over WebRTC because late ones are not
+sent; the audio is not thinned (0-25 of 500 packets concealed).
+
+CPU, Pi 5, kraken_doa beside a live receiver, TCP and WebRTC in turn: +2.6 %
+cycles, 1-2 points of a core for a page. 5 more threads.

@@ -41,6 +41,7 @@ void init_once() {
     static std::once_flag once;
     std::call_once(once, [] {
         rtc::InitLogger(rtc::LogLevel::Error, [](rtc::LogLevel, std::string m) { log_line(m); });
+        rtc::SetThreadPoolSize(2);   // (else one a core; a page needs a fraction of one)
         rtc::SctpSettings s;
         s.sendBufferSize = SEND_BUFFER;
         // A short outage must not end the link (the defaults: 5 tries, each wait twice the
