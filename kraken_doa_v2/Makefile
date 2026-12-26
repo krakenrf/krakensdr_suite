@@ -188,6 +188,7 @@ NETWORKING_SRCS = \
 	$(SRCDIR)/networking/net_stats.cpp \
 	$(SRCDIR)/networking/web_mapper.cpp \
 	$(SRCDIR)/networking/gz_cache.cpp \
+	$(SRCDIR)/networking/rtc_link.cpp \
 	$(SRCDIR)/networking/websocket_server.cpp
 
 # the decoders themselves are plugins (plugins/, built by the plugins target)
@@ -315,6 +316,8 @@ all: check-uws $(OBJDIRS) $(DEPDIRS) $(TARGET) plugins whisper-update
 
 # liquid-dsp: LIQUID_A / LIQUID_INC and the `liquid` target (static, pinned)
 include liquid.mk
+# libdatachannel (WebRTC): RTC_A / RTC_LIBS / RTC_FLAGS and the `rtc` target (static, pinned)
+include rtc.mk
 
 # 🗣 Voice to Text: the local speech-to-text helper (transcribe/, whisper.cpp)
 # is opt-in: `make whisper` = transcribe/setup.sh (clone the pinned whisper.cpp,
@@ -371,9 +374,9 @@ $(OBJDIRS) $(DEPDIRS):
 # Link target (order-only check-uws: under -j the link otherwise races the
 # uWebSockets clone/build and fails on the missing uSockets/*.o). $^ ends
 # with the liquid archive, after the objects that use it
-$(TARGET): $(OBJS) $(LIQUID_A) | check-uws
+$(TARGET): $(OBJS) $(LIQUID_A) $(RTC_A) | check-uws
 	@echo "Linking $(TARGET)..."
-	$(CXX) $(CXXFLAGS) -o $@$(LINK_TMP) $^ uWebSockets/uSockets/*.o $(LDFLAGS) $(LIBS)
+	$(CXX) $(CXXFLAGS) -o $@$(LINK_TMP) $^ $(filter-out $(RTC_A),$(RTC_LIBS)) uWebSockets/uSockets/*.o $(LDFLAGS) $(LIBS)
 ifeq ($(WINDOWS),1)
 	@mv -f $@$(LINK_TMP) $@
 endif
@@ -407,6 +410,11 @@ FORCE:
 $(OBJDIR)/utils/version_info.o: $(SRCDIR)/utils/version_info.cpp $(VERSION_H) $(LIQUID_H) $(FLAGS_STAMP) | $(OBJDIRS) $(DEPDIRS) check-uws
 	@echo "Compiling $<..."
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -I$(OBJDIR) -MMD -MP -MF $(DEPDIR)/utils/version_info.d -c $< -o $@
+
+# the only file that sees libdatachannel's headers (made by the archive's recipe)
+$(OBJDIR)/networking/rtc_link.o: $(SRCDIR)/networking/rtc_link.cpp $(RTC_A) $(FLAGS_STAMP) | $(OBJDIRS) $(DEPDIRS) check-uws
+	@echo "Compiling $<..."
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(RTC_FLAGS) -MMD -MP -MF $(DEPDIR)/networking/rtc_link.d -c $< -o $@
 
 # the signal classifier core needs neither liquid-dsp nor uWebSockets (its
 # own rule: the more specific pattern wins), so `make sigclass-tool` builds
@@ -481,8 +489,8 @@ clean:
 
 # Complete clean including uWebSockets and liquid-dsp
 distclean: clean
-	rm -rf uWebSockets liquid-dsp
-	@echo "All artifacts including uWebSockets and liquid-dsp removed"
+	rm -rf uWebSockets liquid-dsp libdatachannel
+	@echo "All artifacts including uWebSockets, liquid-dsp and libdatachannel removed"
 
 # Install system dependencies only (Ubuntu/Debian)
 deps:
@@ -544,6 +552,9 @@ endif
 	else \
 	    echo "✗ Not built yet (built on 'make', or 'make liquid')"; \
 	fi
+	@echo -n "libdatachannel: "
+	@if [ -f "$(RTC_A)" ]; then echo "✓ Built locally ($(RTC_A), static)"; \
+	else echo "✗ Not built yet (built on 'make', or 'make rtc')"; fi
 	@echo -n "Eigen3: "
 	@if pkg-config --exists eigen3 2>/dev/null || [ -d "/usr/include/eigen3" ]; then \
 	    echo "✓ Found"; \
@@ -674,6 +685,7 @@ help:
 	@echo "  deps              - Install system packages (Ubuntu/Debian)"
 	@echo "  check-uws         - Install uWebSockets locally"
 	@echo "  liquid            - Build liquid-dsp locally (static, without FFTW / libfec)"
+	@echo "  rtc               - Build libdatachannel locally (WebRTC, static)"
 	@echo "  reinstall-uws     - Force reinstall uWebSockets"
 	@echo ""
 	@echo "Information:"

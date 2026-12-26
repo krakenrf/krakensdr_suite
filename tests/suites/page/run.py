@@ -429,6 +429,53 @@ def colours(port):
     nothing_refused('colours', r)
 
 
+def udp(port):
+    """the live data over WebRTC: chosen in Setup Settings, what goes over which way, back to TCP when UDP
+    stops or it is switched off, and on again by itself"""
+    r = start('udp', port, settings=dict(SETTINGS, bin_doa=True, beamforming=True, squelch=False))
+    c = Chrome(r.run, 'udp')
+    c.open(r)
+    p = c.p
+    # every binary message by its type and its way
+    p.ev("""{ window.way = {}; const d = rtc.deliver, note = (w, b) => { if (typeof b !== 'string') { const k = w + new DataView(b).getUint32(0, true); way[k] = (way[k] || 0) + 1; } };
+              ws.onmessage = e => { note('tcp', e.data); d(e); }; rtc.deliver = e => { note('udp', e.data); d(e); }; } 1""")
+
+    def ways(sec=3):
+        p.ev('window.way = {}; 1')
+        time.sleep(sec)
+        return p.ev('way')
+    live = ('7', '1', '3', '9')   # spectrum, audio, bearings, their colours
+    w = ways()
+    check('TCP at first: all of it over the WebSocket', all(w.get('tcp' + t, 0) > 5 for t in live) and not any(k.startswith('udp') for k in w), w)
+    p.click('#settings-btn')
+    p.click('.set-tabs [data-t="net"]')
+    c.choose('#set-rtc', 'webrtc')
+    c.wait("rtc.state === 'on'", 'the UDP connection (%s)' % p.ev("document.getElementById('set-rtc-msg').textContent"), 20)
+    w = ways()
+    check('WebRTC chosen: spectrum, audio, bearings and colours over UDP, none over TCP',
+          all(w.get('udp' + t, 0) > 5 for t in live) and not any('tcp' + t in w for t in live), w)
+    check('spectrum and audio come at their rates', w.get('udp7', 0) >= 45 and w.get('udp1', 0) >= 65, w)
+    check('it says so', 'Streaming over UDP' in p.ev("document.getElementById('set-rtc-msg').textContent"), p.ev("document.getElementById('set-rtc-msg').textContent"))
+    print('packets', p.ev('[rtc.got, rtc.lost]'), 'inflated in order; audio floor', p.ev('audioEngine.base'))
+    p.ev('rtc.pc.close(); rtc.retryMs = 3000; 1')   # (as if UDP broke: nothing tells this side)
+    c.wait("rtc.state === 'failed'", 'the page to notice', 10)
+    w = ways()
+    check('UDP gone: everything over TCP again', all(w.get('tcp' + t, 0) > 5 for t in live) and not any('udp' + t in w for t in live), w)
+    c.wait("rtc.state === 'on'", 'the next try to connect', 30)
+    c.choose('#set-rtc', 'tcp')
+    w = ways()
+    check('TCP chosen: everything over TCP', all(w.get('tcp' + t, 0) > 5 for t in live) and not any(k.startswith('udp') for k in w), w)
+    c.choose('#set-rtc', 'webrtc')
+    c.reload()
+    c.wait("rtc.state === 'on'", 'UDP again after a reload', 20)
+    r.restart()
+    c.wait("ws && ws.readyState === 1 && rtc.state === 'on'", 'UDP again after the receiver restarted', 60)
+    e = c.new_errors()
+    check('WebRTC: no error', not [x for x in e if 'WebSocket' not in str(x)], e)
+    c.stop()
+    nothing_refused('udp', r)
+
+
 def beam(port):
     """the beam's angle in the sidebar and the one typed there are bearings as the DoA plots show them"""
     r = start('beam', port, settings=dict(SETTINGS, beamforming=True, doa_enabled=True))
@@ -481,7 +528,7 @@ def decoder(port):
 
 
 OUT, PORT, check = rig.suite()
-GROUPS = {'loads': (loads, 0), 'phone': (phone, 10), 'modes': (modes, 20), 'journeys': (journeys, 40), 'decoder': (decoder, 50), 'early': (early, 60), 'saving': (saving, 70), 'colours': (colours, 80), 'beam': (beam, 90)}
+GROUPS = {'loads': (loads, 0), 'phone': (phone, 10), 'modes': (modes, 20), 'journeys': (journeys, 40), 'decoder': (decoder, 50), 'early': (early, 60), 'saving': (saving, 70), 'colours': (colours, 80), 'beam': (beam, 90), 'udp': (udp, 100)}
 want = sys.argv[1:] or ['commands'] + list(GROUPS)
 if 'commands' in want:
     check.group('commands', commands)

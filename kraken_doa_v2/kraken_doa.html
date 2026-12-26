@@ -5497,6 +5497,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <button type="button" role="tab" data-t="declog" onclick="setDlgTab('declog')"><svg class="ic" aria-hidden="true"><use href="#i-log"/></svg><span>Decoder Logging</span><span class="n" id="set-tab-declog-n"></span></button>
       <button type="button" role="tab" data-t="v2t" onclick="setDlgTab('v2t')"><svg class="ic" aria-hidden="true"><use href="#i-speech"/></svg><span>Voice to Text</span><span class="n" id="set-tab-v2t-n"></span></button>
       <button type="button" role="tab" data-t="ai" onclick="setDlgTab('ai')"><svg class="ic" aria-hidden="true"><use href="#i-bot"/></svg><span>Assistant</span></button>
+      <button type="button" role="tab" data-t="net" onclick="setDlgTab('net')"><svg class="ic" aria-hidden="true"><use href="#i-signal"/></svg><span>Connection</span></button>
       <button type="button" role="tab" data-t="cert" onclick="setDlgTab('cert')"><svg class="ic" aria-hidden="true"><use href="#i-lock"/></svg><span>Certificate</span><span class="n" id="set-tab-cert-n"></span></button>
       <button type="button" role="tab" data-t="sys" onclick="setDlgTab('sys')"><svg class="ic" aria-hidden="true"><use href="#i-power"/></svg><span>System</span></button>
       <button type="button" role="tab" data-t="upd" onclick="setDlgTab('upd')"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Update</span><span class="n" id="set-tab-upd-n"></span></button>
@@ -5677,6 +5678,15 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     </div>
     <!-- Certificate: the web UI's HTTPS certificate - its authority to install on every
          device, the scope, a new authority (certBodyHtml, the HTTPS CERTIFICATE section) -->
+    <!-- Connection: how this browser gets the live data (rtcChoose / rtcRender, the WEBRTC section) -->
+    <div class="set-pane" data-t="net" role="tabpanel">
+      <div class="lbl">Live data<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">How the spectrum, audio, bearings and decoder pictures reach this browser. WebRTC drops late data instead of waiting for it: less delay on a weak link. Saved in this browser only.</span></span></div>
+      <select id="set-rtc" onchange="rtcChoose(this.value)">
+        <option value="tcp">TCP (WebSocket)</option>
+        <option value="webrtc">WebRTC (UDP)</option>
+      </select>
+      <div class="info" id="set-rtc-msg" role="status"></div>
+    </div>
     <div class="set-pane" data-t="cert" role="tabpanel">
       <div class="sec">HTTPS certificate</div>
       <div id="cert-body"></div>
@@ -9392,7 +9402,7 @@ class AudioEngine {
     // receiver catching up after its CPU was busy) stayed queued for good,
     // up to 10 s, and the audio lagged the spectrum until a reload. Now the
     // least it held over each 3 s window (LAT_WIN) is time it never needed:
-    // above floor + LAT_SLACK it is dropped down to the floor, crossfaded
+    // above floor + 100 ms it is dropped down to the floor, crossfaded
     // over one 128-sample quantum; more than 2 s ahead is dropped at once.
     // The floor adapts to the feed: an underrun caused by a STALL in the
     // packets' arrival (a gap > 120 ms - not a sound card a little faster
@@ -9402,8 +9412,8 @@ class AudioEngine {
     // not an Array: splice(0,128) moved the whole queue every quantum.
     const code=`
       const S=x=>Math.round(sampleRate*x);
-      const BASE=S(0.15),FLOOR_MAX=S(1),FLOOR_UP=S(0.05),FLOOR_DOWN=S(0.025);
-      const START_EXTRA=S(0.05),LAT_SLACK=S(0.1),FAR=S(2),LAT_WIN=3;
+      const BASE0=S(0.15),FLOOR_MAX=S(1),FLOOR_UP=S(0.05),FLOOR_DOWN=S(0.025);
+      const START_EXTRA=S(0.05),FAR=S(2),LAT_WIN=3;
       const STALL=0.12,STOPPED=5,AGAIN=60;
       class AudioProcessor extends AudioWorkletProcessor {
         constructor(){
@@ -9412,7 +9422,7 @@ class AudioEngine {
           this.buf=new Float32Array(this.cap);
           this.rp=0;this.wp=0;this.n=0;
           this.xa=null;
-          this.floor=BASE;
+          this.base=this.floor=BASE0;           // 'base': 80 ms over WebRTC (rtcAudio)
           this.buffering=true;
           this.fadeIn=false;
           this.dryAt=-1;                        // currentTime it ran dry
@@ -9463,6 +9473,11 @@ class AudioEngine {
             }
             if(!this.buffering && this.n>this.floor+FAR)this.trimNow=true;
           }
+          else if(type==='base'){
+            // the transport changed: what it needs in hand at least, from now
+            this.base=this.floor=S(data.s);this.calmSince=currentTime;this.winReset();
+            if(!this.buffering && this.n>this.floor+START_EXTRA)this.trimNow=true;
+          }
           else if(type==='reset'){
             this.rp=this.wp;this.n=0;
             this.buffering=true;this.dryAt=-1;this.gapMax=0;this.trimNow=false;
@@ -9489,10 +9504,10 @@ class AudioEngine {
           if(this.trimNow){
             cut=this.n-this.floor;this.trimNow=false;this.winReset();
           } else if(++this.winN*q>=LAT_WIN*sampleRate){
-            if(this.winMin>this.floor+LAT_SLACK)cut=this.winMin-this.floor;
+            if(this.winMin>this.floor+this.base*2/3)cut=this.winMin-this.floor;
             this.winReset();
-            if(this.floor>BASE && currentTime-this.calmSince>60){
-              this.floor=Math.max(BASE,this.floor-FLOOR_DOWN);this.calmSince=currentTime;
+            if(this.floor>this.base && currentTime-this.calmSince>60){
+              this.floor=Math.max(this.base,this.floor-FLOOR_DOWN);this.calmSince=currentTime;
             }
           }
           if(cut>=q){
@@ -9518,8 +9533,11 @@ class AudioEngine {
     await this.ctx.audioWorklet.addModule(url);
     this.node=new AudioWorkletNode(this.ctx,'audio-processor');
     this.node.connect(this.gain);
+    if(this.base)this.setBase(this.base);
     URL.revokeObjectURL(url);
   }
+  // the least the buffer holds, seconds (rtcAudio); before the worklet is up it is remembered
+  setBase(s){this.base=s;if(this.node)this.node.port.postMessage({type:'base',data:{s}});}
   async addAudioData(samples) {
     if(!this.init)return;
 
@@ -9586,6 +9604,16 @@ async function initOpusDecoder() {
 }
 
 // Helper function to reset audio worklet
+// n packets that never came: the decoder's own concealment (an empty packet), so the sound doesn't jump
+function audioConceal(n) {
+  if (!opusDecoderReady || !audioEngine) return;
+  const len = 1920;   // 40 ms at 48 kHz (AUDIO_SAMPLES_PER_PACKET)
+  for (let i = 0; i < n; i++) {
+    let s = null;
+    try { const d = opusDecoder.decodeFrame(new Uint8Array(0)); s = d && d.channelData && d.channelData[0]; } catch (e) {}
+    audioEngine.addAudioData(s && s.length >= len ? s.slice(0, len) : new Float32Array(len));
+  }
+}
 function resetAudioWorklet() {
   if(audioEngine && audioEngine.init) {
     audioEngine.reset();
@@ -13986,8 +14014,158 @@ function askForToken() {
     if (!t) { authDeclined = true; showLocked('Locked - reload to enter the access token'); return; }
     storeToken(t);
     try { if (ws && ws.readyState === 1) ws.send('AUTH:' + t); } catch (e) {}
+    setTimeout(rtcStart, 300);
     if (typeof offOnToken === 'function') offOnToken();   // 🗺 a save paused for the token goes on (OFFLINE MAPS)
   });
+}
+
+// ---- WEBRTC: the live data over UDP instead of the WebSocket (docs/dev/webrtc.md) ----
+// Setup Settings -> Connection, per browser (localStorage kraken_stream). The WebSocket stays: it carries the
+// commands, everything that has to arrive, and this link's offer / answer. The page opens three unordered
+// channels whose messages expire (RTC_LANES: ms); once all are open it says RTC_ON and the receiver sends the
+// spectrum, bearing colours, beams, live sweep, bearings, audio and decoder pictures there. Nothing for
+// RTC_QUIET_MS (the receiver says "still here" twice a second): RTC_OFF, TCP again, and another try later.
+// Each message: u8 flags, u8 0, u16 sequence number, then a message as on the WebSocket - 1: deflated;
+// 2: audio, u16 length + this packet + the one before it; 4: nothing, "still here".
+const RTC_LANES = {live: 200, audio: 120, video: 500};
+const RTC_QUIET_MS = 3000, RTC_SETUP_MS = 10000, RTC_RETRY_MS = 15000, RTC_RETRY_MAX_MS = 300000;
+const rtc = {want: (() => { try { return localStorage.getItem('kraken_stream') === 'webrtc'; } catch (e) { return false; } })(),
+             state: 'off', why: '', pc: null, id: 0, at: 0, port: 0, answered: false, timer: 0, retryAt: 0, retryMs: RTC_RETRY_MS,
+             last: {}, got: 0, lost: 0, hist: [], rxAt: 0, chain: Promise.resolve(), deliver: null};
+function rtcChoose(v) {
+  rtc.want = v === 'webrtc';
+  try { localStorage.setItem('kraken_stream', rtc.want ? 'webrtc' : 'tcp'); } catch (e) {}
+  rtc.retryMs = RTC_RETRY_MS;
+  if (rtc.want) rtcStart();
+  else { rtcSend('RTC_OFF'); rtcStop('off'); }
+}
+function rtcSend(m) { try { if (ws && ws.readyState === 1) ws.send(m); } catch (e) {} }
+// closed on this side; the receiver goes on over the WebSocket by itself (or was told RTC_OFF)
+function rtcStop(state, why) {
+  clearTimeout(rtc.timer);
+  const pc = rtc.pc;
+  rtc.pc = null;
+  if (pc) { try { pc.close(); } catch (e) {} }
+  rtc.id++;
+  rtc.state = state; rtc.why = why || ''; rtc.retryAt = 0;
+  rtcAudio();
+  rtcRender();
+}
+function rtcFail(why) {
+  rtcSend('RTC_OFF');
+  rtcStop('failed', why);
+  if (!rtc.want) return;
+  rtc.retryAt = Date.now() + rtc.retryMs;
+  rtc.timer = setTimeout(rtcStart, rtc.retryMs);
+  rtc.retryMs = Math.min(RTC_RETRY_MAX_MS, rtc.retryMs * 2);
+}
+async function rtcStart() {
+  if (!rtc.want || rtc.state === 'connecting' || rtc.state === 'on' || !ws || ws.readyState !== 1) return;
+  if (typeof RTCPeerConnection !== 'function') { rtcStop('failed', 'This browser has no WebRTC'); return; }
+  rtcStop('connecting');
+  const id = rtc.id;
+  try {
+    const pc = rtc.pc = new RTCPeerConnection();   // (no STUN / TURN server: only the receiver itself)
+    let open = 0;
+    rtc.last = {}; rtc.got = rtc.lost = 0; rtc.hist = []; rtc.answered = false; rtc.at = Date.now();
+    for (const [name, ms] of Object.entries(RTC_LANES)) {
+      const c = pc.createDataChannel(name, {ordered: false, maxPacketLifeTime: ms});
+      c.binaryType = 'arraybuffer';
+      c.onmessage = e => { if (rtc.id === id) rtcOnData(name, e.data); };
+      c.onopen = () => {
+        if (rtc.id !== id || ++open < Object.keys(RTC_LANES).length) return;
+        rtcSend('RTC_ON:' + id);
+        rtc.state = 'on'; rtc.at = rtc.rxAt = Date.now();
+        rtcAudio(); rtcRender();
+      };
+      c.onclose = () => { if (rtc.id === id) rtcFail('The UDP connection closed'); };
+    }
+    await pc.setLocalDescription(await pc.createOffer());
+    if (rtc.id === id) rtcSend('RTC_OFFER:' + id + ':' + (SWP_Z_OK ? 1 : 0) + ':' + pc.localDescription.sdp);
+  } catch (e) {
+    if (rtc.id === id) rtcFail('WebRTC could not start in this browser');
+  }
+}
+async function rtcOnMsg(m) {
+  if (m.id !== rtc.id || !rtc.pc) return;
+  rtc.port = m.port | 0;
+  if (m.error !== undefined) { rtcFail('Refused: ' + m.error); return; }
+  if (m.closed !== undefined) { rtcFail('The UDP connection was lost'); return; }
+  if (typeof m.answer !== 'string') return;
+  rtc.answered = true;
+  const pc = rtc.pc, id = rtc.id;
+  try {
+    await pc.setRemoteDescription({type: 'answer', sdp: m.answer});
+    // the address this page came from: behind Docker or a port forward the receiver doesn't know it
+    const h = location.hostname.replace(/^\[|\]$/g, ''), ip = h === 'localhost' ? '127.0.0.1' : h;
+    if (/^[\d.]+$|:/.test(ip) && !m.answer.includes(' ' + ip + ' '))
+      await pc.addIceCandidate({candidate: 'candidate:99 1 UDP 2122317823 ' + ip + ' ' + rtc.port + ' typ host', sdpMLineIndex: 0});
+  } catch (e) {
+    if (rtc.id === id) rtcFail('The receiver\'s answer could not be used');
+  }
+}
+// every second: a link that never came up, one that went quiet; the share lost over the last 10 s
+function rtcTick() {
+  const now = Date.now();
+  if (rtc.state === 'connecting' && now - rtc.at > RTC_SETUP_MS)
+    rtcFail(rtc.answered ? 'UDP port ' + rtc.port + ' can\'t be reached' : 'The receiver doesn\'t answer (an older version?)');
+  else if (rtc.state === 'on' && now - rtc.rxAt > RTC_QUIET_MS) rtcFail('UDP stopped getting through');
+  else if (rtc.state === 'on') {
+    if (now - rtc.at > 60000) rtc.retryMs = RTC_RETRY_MS;
+    rtc.hist.push([rtc.got, rtc.lost]);
+    if (rtc.hist.length > 11) rtc.hist.shift();
+  }
+  if (setDlgIsNet()) rtcRender();
+}
+setInterval(rtcTick, 1000);
+// packets in this lane's order: how many went missing before this one (0 = none), -1 = late, not used
+function rtcSeq(lane, seq) {
+  const last = rtc.last[lane];
+  rtc.got++;
+  if (last === undefined) { rtc.last[lane] = seq; return 0; }
+  const d = (seq - last) & 0xffff;
+  if (d === 0 || d > 0x8000) { rtc.lost = Math.max(0, rtc.lost - 1); return -1; }   // (counted as lost when it was skipped)
+  rtc.last[lane] = seq;
+  rtc.lost += d - 1;
+  return d - 1;
+}
+function rtcOnData(lane, buf) {
+  if (!(buf instanceof ArrayBuffer) || buf.byteLength < 4 || !rtc.deliver) return;
+  const v = new DataView(buf), flags = v.getUint8(0), miss = rtcSeq(lane, v.getUint16(2, true));
+  rtc.rxAt = Date.now();
+  if (miss < 0 || flags & 4) return;
+  if (flags & 2) {
+    if (buf.byteLength < 6) return;
+    const n = v.getUint16(4, true), cur = buf.slice(6, 6 + n), prev = buf.slice(6 + n);
+    if (cur.byteLength < n) return;
+    if (miss > 0) {
+      if (miss > 1) audioConceal(Math.min(miss - 1, 5));   // (more than the packet before is gone)
+      if (prev.byteLength) rtc.deliver({data: prev});
+    }
+    rtc.deliver({data: cur});
+    return;
+  }
+  // inflated side by side, handed on in order (a frame's colours come right before it)
+  const id = rtc.id, body = flags & 1 ? swpInflate(new Uint8Array(buf, 4)) : buf.slice(4);
+  if (flags & 1) body.catch(() => {});
+  rtc.chain = rtc.chain.then(() => body).then(b => { if (rtc.id === id) rtc.deliver({data: b}); }).catch(() => {});
+}
+// what the audio keeps in hand: a packet that is late is lost here, not waited for
+function rtcAudio() { if (typeof audioEngine === 'object' && audioEngine) audioEngine.setBase(rtc.state === 'on' ? 0.08 : 0.15); }
+function setDlgIsNet() { const p = document.querySelector('.set-pane[data-t="net"]'); return !!p && p.offsetParent !== null; }
+function rtcRender() {
+  const sel = $id('set-rtc'), el = $id('set-rtc-msg');
+  if (!sel || !el) return;
+  sel.value = rtc.want ? 'webrtc' : 'tcp';
+  let t = '';
+  if (rtc.state === 'on') {
+    const a = rtc.hist[0] || [0, 0], got = rtc.got - a[0], lost = rtc.lost - a[1], all = got + lost;
+    t = 'Streaming over UDP' + (all > 20 ? ', ' + (100 * lost / all).toFixed(1) + ' % lost' : '');
+  } else if (rtc.state === 'connecting') t = 'Connecting…';
+  else if (rtc.state === 'failed')
+    t = rtc.why + ' - using TCP' + (rtc.retryAt ? ', next try in ' + Math.max(0, Math.ceil((rtc.retryAt - Date.now()) / 1000)) + ' s' : '');
+  else if (rtc.want) t = 'Waiting for the receiver';
+  if (el.textContent !== t) el.textContent = t;
 }
 
 // ---- NETWORK RATE: the Display box's "Data rate", every mode ----
@@ -14169,6 +14347,7 @@ function connect() {
     const token = storedToken();
     if (token) { try { ws.send("AUTH:" + token); } catch (e) {} }
     netAsk();   // the Display box's "Data rate": this connection's counters from the receiver (after AUTH)
+    setTimeout(rtcStart, 300);   // the live data over UDP, when chosen (WEBRTC)
 
     const connEl = $id('status-connection');
     if (connEl) {
@@ -14228,6 +14407,7 @@ function connect() {
   
   ws.onclose=()=>{
     netOnClose();   // (no rate without a connection)
+    rtcStop('off');
     swpGainRender(); swpDrawSoon();   // ("not connected": the receiver's word isn't current)
     pwOnClose();
     sigSocketDown();   // (Signal ID: no "not on this receiver" while the socket is down)
@@ -14242,7 +14422,7 @@ function connect() {
     setTimeout(connect,2000);
   };
   
-  ws.onmessage=(e)=>{
+  ws.onmessage=rtc.deliver=(e)=>{   // (rtc.deliver: a message that came over WebRTC, WEBRTC section)
     // the Display box's "Data rate" - the one place every message passes: a binary one's bytes, a text
     // one's characters (JSON, nearly all ASCII: = its UTF-8 bytes)
     const d0 = e.data;
@@ -14252,6 +14432,7 @@ function connect() {
       if(typeof e.data === 'string') {
         try {
           const msg = JSON.parse(e.data);
+          if (msg.rtc && typeof msg.rtc === 'object') { rtcOnMsg(msg.rtc); return; }   // (WEBRTC)
           if (msg.net && typeof msg.net === 'object') { netOnStats(msg.net); return; }   // (NET_STATS: the Display box's "Data rate")
 
           // API auth (see askForToken)
@@ -27258,7 +27439,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // and its API key (below), the decoders' voice codecs and plugins
   // (digOnCodecs, aiRenderPlugins), Decoder Logging (dlOnStatus), Voice to
   // Text (v2tRenderBox, in the "🗣 VOICE TO TEXT" section), the assistant's
-  // setup state (setDlgAi), the web UI's HTTPS certificate (certSectionUpdate,
+  // setup state (setDlgAi), Connection: TCP or WebRTC (rtcRender, WEBRTC), the web UI's HTTPS certificate (certSectionUpdate,
   // the HTTPS CERTIFICATE section),
   // System: restart / shut down from the page (setDlgSys, ⏻ POWER), a Raspberry
   // Pi's WiFi country (setDlgWifi) and
@@ -27280,6 +27461,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     if (t === 'ai') setDlgAi();
     if (t === 'cert') certSectionUpdate();
+    if (t === 'net') rtcRender();
     if (t === 'sys') { setDlgSys(); setDlgWifi(); }
     if (t === 'upd') updRender();
   }

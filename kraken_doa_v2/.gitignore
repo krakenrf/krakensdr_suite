@@ -12,6 +12,8 @@ tools/**/__pycache__/
 uWebSockets/
 # liquid-dsp checkout + its static build (liquid.mk, fetched by make)
 liquid-dsp/
+# libdatachannel checkout + its static build (rtc.mk, fetched by make)
+libdatachannel/
 
 # Runtime files
 fingerprints.db
