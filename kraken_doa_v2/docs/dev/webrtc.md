@@ -15,7 +15,7 @@ network there is nothing to notice.
 | Over WebRTC | Always over the WebSocket |
 |---|---|
 | spectrum (type 7), its bearing colours (9), beams (4), live sweep (10), bearings (3): lane `live` | every command, all JSON, decoder results |
-| audio (1): lane `audio` | a completed sweep's frame and its full set (10, 11), bearing-history rows (12): they have to arrive |
+| audio (1): lane `audio` | a completed sweep's frame when sweeps take > 300 ms, its full set (10, 11), bearing-history rows (12): they have to arrive |
 | decoder pictures (8): lane `video` | a message above the browser's limit (256 KB) |
 
 ## Protocol
@@ -87,9 +87,17 @@ simulated link between browser and receiver (`tc netem` in a network namespace).
 | 60 ms, 10 % lost | 2692 / 5787 / 6515, 8 frames/s | 27 / 232 / 368, 16 frames/s |
 | 300 kbit/s | 1640 / 3369 / 3922, 24 frames/s | 148 / 310 / 436, 10 frames/s |
 
-At 200 kbit/s the link needs longer than 45 s to come up: the answer waits
-behind what TCP has queued. Frames/s fall over WebRTC because late ones are not
+At 200 kbit/s it did not come up in 110 s (the handshake waits behind what TCP
+has queued) and the page stayed on TCP: about 250 kbit/s is the least. Frames/s fall over WebRTC because late ones are not
 sent; the audio is not thinned (0-25 of 500 packets concealed).
 
 CPU, Pi 5, kraken_doa beside a live receiver, TCP and WebRTC in turn: +2.6 %
 cycles, 1-2 points of a core for a page. 5 more threads.
+
+Tests: `tests/run.py -k page` (groups `udp` and `modes`). By hand 2026-12-26:
+Chromium and Firefox 161; every page journey with WebRTC as the default; a wide
+sweep (394 frames over UDP, the 8 completed ones over TCP); analog TV pictures
+(52 KB, 15 a second); the port taken by another program; the receiver stopped
+with a page connected; 4 pages switching, reloading and sending junk offers for
+a minute under ASan / UBSan (clean) and TSan (reports only inside usrsctp's
+counters and libdatachannel's teardown).

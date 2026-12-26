@@ -99,6 +99,7 @@ struct PerSocketData {
     bool sweep_dirty = false;
     uint64_t sweep_version = 0;
     uint32_t sweep_completions = 0;
+    int64_t sweep_line_ms = 0;    // when the last completed sweep's frame went out
     uint32_t sweep_overview = 0;   // SWEEP_OVERVIEW:<points> (0 = off): the whole range with each completed sweep
     // SWEEP_FULL:1 - the whole range at the sweep's own bins (type 11) with each
     // completed sweep, in parts paced by this socket's buffer, one set at a time
@@ -723,15 +724,19 @@ void send_sweep_views() {
         }
         if (!(ud->sub_mask & SUB_FFT)) continue;
         const bool completes = ud->sweep_completions != done;
-        // (a completed sweep's frames - a waterfall line, seconds apart - always go here: they have to arrive)
-        if (completes ? ws->getBufferedAmount() > SPEC_MAX_BUFFERED : live_behind(ws)) continue;
+        // a completed sweep's frame is a waterfall line: when they are far apart it goes here, it has to arrive;
+        // a narrow range completes a sweep with every frame, and one line lost is not seen
+        const int64_t now = steady_ms();
+        const bool sure = completes && now - ud->sweep_line_ms > 300;
+        if (sure ? ws->getBufferedAmount() > SPEC_MAX_BUFFERED : live_behind(ws)) continue;
         if (!ud->sweep_dirty && !completes && ud->sweep_version == ver) continue;
         string ov;
         const string m = sweep::build_frame(ud->sweep, completes, ud->sweep_overview, &ov);
         if (m.empty()) continue;
         if (!ov.empty()) ws->send(ov, uWS::BINARY, true);   // (the overview first: the page pairs them by sweeps)
-        if (completes) ws->send(m, uWS::BINARY, true);
+        if (sure || !ov.empty()) ws->send(m, uWS::BINARY, true);
         else send_live(ws, m, true);
+        if (completes) ud->sweep_line_ms = now;
         if (completes && ud->sweep_full) ud->full_due = true;   // (its full set follows, paced)
         ud->sweep_dirty = false;
         ud->sweep_version = ver;

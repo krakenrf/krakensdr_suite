@@ -14031,7 +14031,7 @@ function askForToken() {
 const RTC_LANES = {live: 200, audio: 120, video: 500};
 const RTC_QUIET_MS = 3000, RTC_ANSWER_MS = 45000, RTC_SETUP_MS = 10000, RTC_RETRY_MS = 15000, RTC_RETRY_MAX_MS = 300000;
 const rtc = {want: (() => { try { return localStorage.getItem('kraken_stream') === 'webrtc'; } catch (e) { return false; } })(),
-             state: 'off', why: '', pc: null, id: 0, at: 0, port: 0, answered: false, timer: 0, chan: {}, ack: {}, retryAt: 0, retryMs: RTC_RETRY_MS,
+             state: 'off', why: '', pc: null, id: 0, at: 0, port: 0, answered: false, setupMs: 0, timer: 0, chan: {}, ack: {}, retryAt: 0, retryMs: RTC_RETRY_MS,
              last: {}, got: 0, lost: 0, hist: [], rxAt: 0, chain: Promise.resolve(), deliver: null};
 function rtcChoose(v) {
   rtc.want = v === 'webrtc';
@@ -14095,7 +14095,8 @@ async function rtcOnMsg(m) {
   if (m.error !== undefined) { rtcFail('Refused: ' + m.error); return; }
   if (m.closed !== undefined) { rtcFail('The UDP connection was lost'); return; }
   if (typeof m.answer !== 'string') return;
-  rtc.answered = true; rtc.at = Date.now();
+  // (a slow link's queue: the connection takes several times as long as the answer did)
+  rtc.answered = true; rtc.setupMs = Math.max(RTC_SETUP_MS, 3 * (Date.now() - rtc.at)); rtc.at = Date.now();
   const pc = rtc.pc, id = rtc.id;
   try {
     await pc.setRemoteDescription({type: 'answer', sdp: m.answer});
@@ -14110,7 +14111,7 @@ async function rtcOnMsg(m) {
 // every second: a link that never came up, one that went quiet; the share lost over the last 10 s
 function rtcTick() {
   const now = Date.now();
-  if (rtc.state === 'connecting' && now - rtc.at > (rtc.answered ? RTC_SETUP_MS : RTC_ANSWER_MS))
+  if (rtc.state === 'connecting' && now - rtc.at > (rtc.answered ? rtc.setupMs : RTC_ANSWER_MS))
     rtcFail(rtc.answered ? 'UDP port ' + rtc.port + ' can\'t be reached' : 'The receiver doesn\'t answer (an older version?)');
   else if (rtc.state === 'on' && now - rtc.rxAt > RTC_QUIET_MS) rtcFail('UDP stopped getting through');
   else if (rtc.state === 'on') {
@@ -17500,7 +17501,14 @@ function swpOnFrame(v, buf) {
   }
   const u8 = new Uint8Array(buf, 64, n), mags = new Float32Array(n);
   for (let i = 0; i < n; i++) mags[i] = u8[i] * (120 / 255);
+  const was = swp.fr;
   swp.fr = {flags, tun, seq, sweeps, start, stop, p0, step, prog: Math.max(0, Math.min(1, prog || 0)), dur: dur > 0 ? dur : 0, grid, mags, t: Date.now()};
+  // over WebRTC the frame of a completed sweep comes by the WebSocket, maybe after newer ones: its waterfall line only
+  if (rtc.state === 'on' && was && was.grid === grid && sweeps < was.sweeps && Date.now() - was.t < 2000) {
+    if (flags & 2) { netSweepMark(); swpWfLine(); }
+    swp.fr = was;
+    return;
+  }
   if (flags & 2) swp.done = {g: grid, s: sweeps};   // (the newest sweep completed here: the trace's full set must be of it)
   // the Display box's "Data rate" over whole sweeps: a mark at each sweep completed; a pause starts anew
   if (flags & 4) netMarksReset(); else if (flags & 2) netSweepMark();
