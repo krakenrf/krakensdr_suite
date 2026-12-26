@@ -261,6 +261,9 @@ The user: "show the network bandwidth used ... where it shows Points sent.
 Show it for all modes." The page can count only what it gets after TLS and
 permessage-deflate; the true number for its connection is the kernel's.
 
+Since 2026-12-26 also in the computer's line at the top right ("Net 61 kB/s", the
+user's request; `netKb`), always in kB/s, WebRTC included (*webrtc.md*).
+
 **Contract.**
 - `NET_STATS:<1|0>` (also true / false; junk ignored) - transport level, per
   connection, every mode, behind the AUTH gate like `FFT_VIEW`; off by

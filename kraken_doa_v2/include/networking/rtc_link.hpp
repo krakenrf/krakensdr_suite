@@ -41,7 +41,7 @@ public:
     void send_audio(std::string_view msg);   // with the packet before it (a single loss is not heard)
     void beat();                           // "still here", for the page's watchdog
     bool behind(Lane lane) const;          // what was sent before is still on its way (Flight)
-    uint64_t tx_bytes() const;             // payload bytes sent / received
+    uint64_t tx_bytes() const;             // sent with the DTLS and SCTP framing / received, payload
     uint64_t rx_bytes() const;
     void close();                          // no event is called for it
 

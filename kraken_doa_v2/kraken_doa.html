@@ -1058,6 +1058,8 @@ body.help-mode .help-banner{display:flex}
 .top-bar .tele-chip .tele-lbl {font-family:Arial,sans-serif;font-size:10px;font-weight:bold;letter-spacing:.6px;text-transform:uppercase;
   color:var(--t0);background:var(--l2);padding:4px 7px;margin:-3px 0;border-radius:5px 0 0 5px}
 .top-bar #hw-stats {min-width:33ch;text-align:left}
+.top-bar .hw-net {display:inline-block;min-width:8ch;text-align:right}
+@media (max-width:1240px) {.top-bar #hw-chip {font-size:10px;letter-spacing:-.4px;gap:5px;padding-right:6px}}   /* (one line with the badges) */
 .top-bar #wb-chip-val {min-width:18ch;text-align:left}
 .top-bar .status-badges {display:flex;gap:6px}
 .top-bar .status-badge {font-size:14px;padding:5px 12px;border-radius:4px;background:var(--l3);color:#fff;font-weight:500;text-align:center;white-space:nowrap}
@@ -4872,7 +4874,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       </div>
       <!-- Hardware Stats -->
       <span class="tele-group">
-        <span class="hw-stats tele-chip" id="hw-chip" style="display:none;cursor:pointer" onclick="wbSheetOpen('host')" title="The computer running this software: CPU temperature, CPU load, memory, free storage (click for the history charts, the log settings and the CSV download)">
+        <span class="hw-stats tele-chip" id="hw-chip" style="display:none;cursor:pointer" onclick="wbSheetOpen('host')" title="The computer running this software: CPU temperature, CPU load, memory, free storage, network data to this browser (click for the history charts, the log settings and the CSV download)">
           <span class="tele-lbl" id="hw-lbl">Host</span><span id="hw-stats"></span></span>
         <!-- Wideband board telemetry (heimdall --wideband only) -->
         <span class="hw-stats tele-chip" id="wb-chip" style="display:none;cursor:pointer" title="Wideband board: supply voltage, supply current, board temperature (click for the history charts, the log settings and the CSV download)" onclick="wbSheetOpen('wb')">
@@ -5686,6 +5688,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
         <option value="webrtc">WebRTC (UDP)</option>
       </select>
       <div class="info" id="set-rtc-msg" role="status"></div>
+      <div class="info" id="set-rtc-total" title="Since this page was opened: lost on the way, or too late to be of use"></div>
     </div>
     <div class="set-pane" data-t="cert" role="tabpanel">
       <div class="sec">HTTPS certificate</div>
@@ -14014,7 +14017,8 @@ function askForToken() {
     if (!t) { authDeclined = true; showLocked('Locked - reload to enter the access token'); return; }
     storeToken(t);
     try { if (ws && ws.readyState === 1) ws.send('AUTH:' + t); } catch (e) {}
-    setTimeout(rtcStart, 300);
+    if (rtc.state === 'connecting') rtcStop('off');   // (the receiver ignored an offer from before the token)
+    rtcStart();
     if (typeof offOnToken === 'function') offOnToken();   // 🗺 a save paused for the token goes on (OFFLINE MAPS)
   });
 }
@@ -14029,14 +14033,15 @@ function askForToken() {
 // 2: audio, u16 length + this packet + the one before it; 4: nothing, "still here". Back on its channel: the
 // number of the newest message here (rtcAck) - the receiver skips frames when that takes longer than it should.
 const RTC_LANES = {live: 200, audio: 120, video: 500};
-const RTC_QUIET_MS = 3000, RTC_ANSWER_MS = 45000, RTC_SETUP_MS = 10000, RTC_RETRY_MS = 15000, RTC_RETRY_MAX_MS = 300000;
+const RTC_QUIET_MS = 3000, RTC_CLOGGED_MS = 4000, RTC_ANSWER_MS = 45000, RTC_SETUP_MS = 10000, RTC_RETRY_MS = 15000, RTC_RETRY_MAX_MS = 300000;
 const rtc = {want: (() => { try { return localStorage.getItem('kraken_stream') === 'webrtc'; } catch (e) { return false; } })(),
-             state: 'off', why: '', pc: null, id: 0, at: 0, port: 0, answered: false, setupMs: 0, timer: 0, chan: {}, ack: {}, retryAt: 0, retryMs: RTC_RETRY_MS,
-             last: {}, got: 0, lost: 0, hist: [], rxAt: 0, chain: Promise.resolve(), deliver: null};
+             state: 'off', why: '', pc: null, id: 0, at: 0, port: 0, answered: false, fresh: false, setupMs: 0, timer: 0, chan: {}, ack: {}, retryAt: 0, retryMs: RTC_RETRY_MS,
+             last: {}, got: 0, lost: 0,   // (got, lost: since the page opened, every link)
+             hist: [], rxAt: 0, chain: Promise.resolve(), deliver: null};
 function rtcChoose(v) {
   rtc.want = v === 'webrtc';
   try { localStorage.setItem('kraken_stream', rtc.want ? 'webrtc' : 'tcp'); } catch (e) {}
-  rtc.retryMs = RTC_RETRY_MS;
+  rtc.retryMs = RTC_RETRY_MS; rtc.fresh = false;
   if (rtc.want) rtcStart();
   else { rtcSend('RTC_OFF'); rtcStop('off'); }
 }
@@ -14069,7 +14074,7 @@ async function rtcStart() {
   try {
     const pc = rtc.pc = new RTCPeerConnection();   // (no STUN / TURN server: only the receiver itself)
     let open = 0;
-    rtc.last = {}; rtc.chan = {}; rtc.got = rtc.lost = 0; rtc.hist = []; rtc.answered = false; rtc.at = Date.now();
+    rtc.last = {}; rtc.chan = {}; rtc.hist = []; rtc.answered = false; rtc.at = Date.now();
     for (const [name, ms] of Object.entries(RTC_LANES)) {
       const c = pc.createDataChannel(name, {ordered: false, maxPacketLifeTime: ms});
       c.binaryType = 'arraybuffer';
@@ -14088,6 +14093,16 @@ async function rtcStart() {
   } catch (e) {
     if (rtc.id === id) rtcFail('WebRTC could not start in this browser');
   }
+}
+// No answer yet: it waits behind what the WebSocket has queued on a slow link (430 KB = 17 s at 200 kbit/s), and
+// so would the UDP connection itself. Once per try: a new WebSocket, the queue goes with the old one
+function rtcUnclog() {
+  rtc.fresh = true;
+  const s = ws, closed = s && s.onclose;
+  if (!s || !closed) return;
+  s.onmessage = s.onclose = s.onerror = null;
+  try { s.close(); } catch (e) {}
+  closed();   // (connects again in 2 s)
 }
 async function rtcOnMsg(m) {
   if (m.id !== rtc.id || !rtc.pc) return;
@@ -14108,13 +14123,17 @@ async function rtcOnMsg(m) {
     if (rtc.id === id) rtcFail('The receiver\'s answer could not be used');
   }
 }
+// UDP gets through (ICE is done): what is left of the handshake only needs time
+function rtcReached() { return !!rtc.pc && /^(connected|completed)$/.test(rtc.pc.iceConnectionState); }
 // every second: a link that never came up, one that went quiet; the share lost over the last 10 s
 function rtcTick() {
   const now = Date.now();
-  if (rtc.state === 'connecting' && now - rtc.at > (rtc.answered ? rtc.setupMs : RTC_ANSWER_MS))
-    rtcFail(rtc.answered ? 'UDP port ' + rtc.port + ' can\'t be reached' : 'The receiver doesn\'t answer (an older version?)');
+  if (rtc.state === 'connecting' && !rtc.answered && !rtc.fresh && now - rtc.at > RTC_CLOGGED_MS) rtcUnclog();
+  else if (rtc.state === 'connecting' && now - rtc.at > (rtc.answered && !rtcReached() ? rtc.setupMs : RTC_ANSWER_MS))
+    rtcFail(rtcReached() ? 'The connection is too slow for UDP' : rtc.answered ? 'UDP port ' + rtc.port + ' can\'t be reached' : 'The receiver doesn\'t answer (an older version?)');
   else if (rtc.state === 'on' && now - rtc.rxAt > RTC_QUIET_MS) rtcFail('UDP stopped getting through');
   else if (rtc.state === 'on') {
+    rtc.fresh = false;
     if (now - rtc.at > 60000) rtc.retryMs = RTC_RETRY_MS;
     rtc.hist.push([rtc.got, rtc.lost]);
     if (rtc.hist.length > 11) rtc.hist.shift();
@@ -14154,6 +14173,7 @@ function rtcOnData(lane, buf) {
   if (!(buf instanceof ArrayBuffer) || buf.byteLength < 4 || !rtc.deliver) return;
   const v = new DataView(buf), flags = v.getUint8(0), miss = rtcSeq(lane, v.getUint16(2, true));
   rtc.rxAt = Date.now();
+  net.rx += buf.byteLength;
   if (lane !== 'audio') rtcAck(lane);
   if (miss < 0 || flags & 4) return;
   if (flags & 2) {
@@ -14182,12 +14202,15 @@ function rtcRender() {
   let t = '';
   if (rtc.state === 'on') {
     const a = rtc.hist[0] || [0, 0], got = rtc.got - a[0], lost = rtc.lost - a[1], all = got + lost;
-    t = 'Streaming over UDP' + (all > 20 ? ', ' + (100 * lost / all).toFixed(1) + ' % lost' : '');
+    t = 'Streaming over UDP' + (all > 20 ? ', ' + (100 * lost / all).toFixed(1) + ' % lost now' : '');
   } else if (rtc.state === 'connecting') t = 'Connecting…';
   else if (rtc.state === 'failed')
     t = rtc.why + ' - using TCP' + (rtc.retryAt ? ', next try in ' + Math.max(0, Math.ceil((rtc.retryAt - Date.now()) / 1000)) + ' s' : '');
   else if (rtc.want) t = 'Waiting for the receiver';
   if (el.textContent !== t) el.textContent = t;
+  const sum = rtc.got + rtc.lost, tot = $id('set-rtc-total');
+  const u = sum ? 'In total ' + rtc.lost.toLocaleString('en') + ' of ' + sum.toLocaleString('en') + ' packets lost (' + (100 * rtc.lost / sum).toFixed(2) + ' %)' : '';
+  if (tot && tot.textContent !== u) tot.textContent = u;
 }
 
 // ---- NETWORK RATE: the Display box's "Data rate", every mode ----
@@ -14244,6 +14267,11 @@ function netFmt(bps) {
   if (bps < 999500) { const k = bps / 1000; return (k >= 9.95 ? String(Math.round(k)) : String(+k.toFixed(1))) + ' KB/s'; }
   const m = bps / 1e6;
   return String(m >= 10 ? +m.toFixed(1) : +m.toFixed(2)) + ' MB/s';
+}
+// the computer's line at the top right: always kB/s; "≤" = counted by this page after decompression
+function netKb() {
+  const r = netRates(), k = r ? r.down / 1000 : NaN;
+  return !(k >= 0) ? '-' : (r.src === 'page' ? '≤ ' : '') + (k >= 9.95 ? Math.round(k) : k.toFixed(1)) + ' kB/s';
 }
 // Sweep mode with sets (round 7, the orchestrator's run on the Pi: the whole range at 146 Hz, a 4 s sweep,
 // Full shown 2.41 MB/s three seconds of four and 4.79 the fourth, the wire's mean 3.00): a set is one burst
@@ -14369,7 +14397,7 @@ function connect() {
     const token = storedToken();
     if (token) { try { ws.send("AUTH:" + token); } catch (e) {} }
     netAsk();   // the Display box's "Data rate": this connection's counters from the receiver (after AUTH)
-    setTimeout(rtcStart, 300);   // the live data over UDP, when chosen (WEBRTC)
+    rtcStart();   // the live data over UDP, when chosen (WEBRTC): before the lists are asked for, its answer would wait behind them
 
     const connEl = $id('status-connection');
     if (connEl) {
@@ -14398,7 +14426,9 @@ function connect() {
 
     // 🗂 Decoder Logging settings + disk space (then every 2 s)
     setTimeout(() => send('GET_DECODER_LOG'), 850);
-    setTimeout(() => send('PLAYBACK_LIST'), 870);
+    // (the largest list, 180 KB: after a WebRTC link is up, which would wait behind it on a slow connection)
+    const s0 = ws, list = () => { if (ws === s0) { if (rtc.state === 'connecting') setTimeout(list, 500); else send('PLAYBACK_LIST'); } };
+    setTimeout(list, 870);
     setTimeout(() => send('GET_RECORDER'), 890);
     setTimeout(() => send('GET_VOICE2TEXT'), 860);
     // ✈ Array calibration (then every 2 s)
@@ -14444,12 +14474,13 @@ function connect() {
     setTimeout(connect,2000);
   };
   
-  ws.onmessage=(e)=>{ if(!rtcStale(e.data))rtc.deliver(e); };
+  ws.onmessage=(e)=>{
+    // (the network rate, without the receiver's counters: a binary message's bytes, a text one's characters;
+    // what comes over WebRTC is counted in rtcOnData)
+    net.rx+=typeof e.data==='string'?e.data.length:(e.data&&e.data.byteLength)||0;
+    if(!rtcStale(e.data))rtc.deliver(e);
+  };
   rtc.deliver=(e)=>{   // a message, from the WebSocket or over WebRTC (WEBRTC section)
-    // the Display box's "Data rate" - the one place every message passes: a binary one's bytes, a text
-    // one's characters (JSON, nearly all ASCII: = its UTF-8 bytes)
-    const d0 = e.data;
-    net.rx += typeof d0 === 'string' ? d0.length : (d0 && d0.byteLength) || 0;
     try {
       // Check if it's a text message (JSON control message)
       if(typeof e.data === 'string') {
@@ -49934,11 +49965,12 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
           (ld.why === 'memory' ? 'Little free memory' : ld.why === 'cpu' ? 'The CPU is busy' : 'The computer can\'t keep up') +
           ': the spectrum and other extras are slowed down">Saving load</span>');
         if (typeof h.disk_free_mb === 'number' && h.disk_free_mb >= 0) parts.push((/Raspberry/.test(h.model || '') ? 'SD ' : 'Disk ') + (h.disk_free_mb / 1024).toFixed(h.disk_free_mb < 10240 ? 1 : 0) + 'G');
+        parts.push('Net <span class="hw-net">' + netKb() + '</span>');
         el.innerHTML = parts.join(' \u2502 ');
         // name the computer: "RPi 5" on a Raspberry Pi, "Host" elsewhere
         const m = /Raspberry Pi (?:Compute Module )?(\d+)/.exec(h.model || '');
         $id('hw-lbl').textContent = m ? 'RPi ' + m[1] : 'Host';
-        $id('hw-chip').title = (h.model ? h.model + ' - ' : '') + 'CPU temperature, CPU load, memory, free storage (click for the history charts, the log settings and the CSV download)';
+        $id('hw-chip').title = (h.model ? h.model + ' - ' : '') + 'CPU temperature, CPU load, memory, free storage, network data to this browser (click for the history charts, the log settings and the CSV download)';
         // worst alarm (temperature / memory / storage / supply voltage) colours the field
         const hal = Object.values(h.alarms || {});
         const hworst = hal.includes('alarm') ? 'alarm' : hal.includes('warn') ? 'warn' : 'ok';

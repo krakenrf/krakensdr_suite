@@ -126,6 +126,7 @@ struct Link::Impl {
     // the loop thread's
     std::array<uint16_t, LANES> seq{};
     std::string last_audio, buf;
+    uint64_t tx = 0;
     std::chrono::steady_clock::time_point last_audio_at{};
 
     std::shared_ptr<rtc::DataChannel> lane(Lane l) const {
@@ -156,6 +157,8 @@ struct Link::Impl {
         try {
             if (l != AUDIO) flight[l].sent(static_cast<uint16_t>(seq[l] - 1));
             c->send(reinterpret_cast<const rtc::byte*>(buf.data()), buf.size());
+            // as TCP's count has TLS in it: 65 bytes of DTLS and SCTP around each piece of ~1150
+            tx += buf.size() + 65 * (buf.size() / 1150 + 1);
             return true;
         } catch (const std::exception& e) {
             end(e.what());
@@ -295,7 +298,7 @@ void Link::beat() {   // (also when behind: its answer is what ends that, should
     p_->out(LIVE);
 }
 
-uint64_t Link::tx_bytes() const { return p_->pc->bytesSent(); }
+uint64_t Link::tx_bytes() const { return p_->tx; }
 uint64_t Link::rx_bytes() const { return p_->pc->bytesReceived(); }
 
 }  // namespace rtclink

@@ -208,6 +208,9 @@ void refuse_request(Res* res, uWS::HttpRequest* req) {
     res->writeStatus("403 Forbidden")->end("request refused");
 }
 
+// a text message worth deflating (the test-signal catalogue is 180 KB, the plugin list 70: ~10 s of a 200 kbit/s link)
+bool big_text(string_view m) { return m.size() >= 2048; }
+
 constexpr int MAX_WS_CLIENTS = 32;
 
 // --- Unauthenticated-connection limits (only with an API token configured) ---
@@ -253,7 +256,7 @@ void bh_page_command(ClientWS* ws, string_view message) {
         loop->defer([ws, serial, msg = std::move(msg), binary]() {
             auto it = g_bh_pages.find(ws);
             if (it == g_bh_pages.end() || it->second.serial != serial) return;   // gone meanwhile
-            ws->send(msg, binary ? uWS::BINARY : uWS::TEXT, binary);
+            ws->send(msg, binary ? uWS::BINARY : uWS::TEXT, binary || big_text(msg));
         });
     }, serial);
 }
@@ -604,7 +607,7 @@ void send_net_stats(WS* ws, int64_t now) {
     // (a uWS WebSocket is its us_socket_t; an SSL socket's struct begins with it,
     // and that with the poll: the TCP descriptor under the TLS)
     if (!net_stats::read(static_cast<int>(us_poll_fd(reinterpret_cast<us_poll_t*>(ws))), c)) return;
-    // (what went over WebRTC, this link's and the earlier ones': payload, without UDP / DTLS / SCTP headers)
+    // (what went over WebRTC, this link's and the earlier ones': like TCP's count without the IP headers)
     const uint64_t rtc_tx = ud->rtc_tx + (ud->rtc ? ud->rtc->tx_bytes() : 0);
     c.tx_acked += rtc_tx;
     c.tx_sent += rtc_tx;
@@ -879,7 +882,7 @@ void subscribe_and_sync(WS* ws) {
 
     // Replay current settings so the new client's UI matches shared state.
     for (const auto& sync_msg : ControlHandler::get_connect_sync_messages()) {
-        ws->send(sync_msg, uWS::TEXT);
+        ws->send(sync_msg, uWS::TEXT, big_text(sync_msg));
     }
 }
 
@@ -1916,7 +1919,7 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
         }).ws<PerSocketData>("/*", {
         // permessage-deflate, used for the spectrum frames only (send(.., true)):
         // ~2x smaller there, ~0.1 ms each; audio (Opus) and the small JSON
-        // messages go uncompressed. Shared compressor = no context per socket
+        // messages go uncompressed (big_text). Shared compressor = no context per socket
         .compression = uWS::CompressOptions(uWS::SHARED_COMPRESSOR | uWS::SHARED_DECOMPRESSOR),
         // The largest real message is a scanner config (SCANNER_LOAD_CONFIG,
         // ~100 bytes per channel). uWS buffers a whole message before the
@@ -2345,17 +2348,17 @@ void WebSocketServer::web_server_main() {
                 us_timer_set(digital_timer, [](struct us_timer_t* /*timer*/) {
                     if (!global_ssl_app || !decimator_manager.anyDigitalActive()) return;
                     auto msg = MessageBuilders::build_digital_message();
-                    if (!msg.empty()) global_ssl_app->publish(TOPIC_CTL, msg, uWS::TEXT, false);
+                    if (!msg.empty()) global_ssl_app->publish(TOPIC_CTL, msg, uWS::TEXT, big_text(msg));
                 }, 250, 250);
 
                 // 🗺 Map: decoder map points + station location - 1 Hz
                 struct us_timer_t* map_timer = us_create_timer(native_loop, 0, 0);
                 us_timer_set(map_timer, [](struct us_timer_t* /*timer*/) {
                     if (!global_ssl_app) return;
-                    global_ssl_app->publish(TOPIC_CTL, MessageBuilders::build_map_message(), uWS::TEXT, false);
+                    { const string m = MessageBuilders::build_map_message(); global_ssl_app->publish(TOPIC_CTL, m, uWS::TEXT, big_text(m)); }
                     // incidents for the decoder tabs, when they changed
                     const std::string inc = MessageBuilders::build_incidents_message();
-                    if (!inc.empty()) global_ssl_app->publish(TOPIC_CTL, inc, uWS::TEXT, false);
+                    if (!inc.empty()) global_ssl_app->publish(TOPIC_CTL, inc, uWS::TEXT, big_text(inc));
                 }, 1000, 1000);
 
                 // 🗺 Map, mobile DF: live lobes 2 Hz + changed heat maps
@@ -2363,7 +2366,7 @@ void WebSocketServer::web_server_main() {
                 us_timer_set(rdf_timer, [](struct us_timer_t* /*timer*/) {
                     if (!global_ssl_app || global_ssl_app->numSubscribers(TOPIC_CTL) == 0) return;
                     global_ssl_app->publish(TOPIC_CTL, rdfmap::status_message(), uWS::TEXT, false);
-                    for (const auto& m : rdfmap::grid_messages()) global_ssl_app->publish(TOPIC_CTL, m, uWS::TEXT, false);
+                    for (const auto& m : rdfmap::grid_messages()) global_ssl_app->publish(TOPIC_CTL, m, uWS::TEXT, big_text(m));
                 }, 500, 500);
 
                 // Bearing history: the live waterfall's frames to the pages
@@ -2383,7 +2386,7 @@ void WebSocketServer::web_server_main() {
                     if (bhist::take_files_changed()) ControlHandler::handle_websocket_message("LOG_LIST");
                     // the archives' list changed (a rotation, a deletion): every page gets it again
                     if (bhist::take_arch_changed() && global_ssl_app->numSubscribers(TOPIC_CTL) > 0)
-                        global_ssl_app->publish(TOPIC_CTL, bhist::arch_list_message(), uWS::TEXT, false);
+                        { const string m = bhist::arch_list_message(); global_ssl_app->publish(TOPIC_CTL, m, uWS::TEXT, big_text(m)); }
                 }, 200, 200);
 
                 // ✈ Array calibration (packets collected, the latest fit) - every 2 s
@@ -2406,12 +2409,12 @@ void WebSocketServer::web_server_main() {
                     std::string fresh, live;
                     v2t::take_pushes(&fresh, &live);   // (one lock: a final with its row's removal)
                     if (global_ssl_app->numSubscribers(TOPIC_CTL) == 0) return;
-                    if (!fresh.empty()) global_ssl_app->publish(TOPIC_CTL, fresh, uWS::TEXT, false);
-                    if (!live.empty()) global_ssl_app->publish(TOPIC_CTL, live, uWS::TEXT, false);
+                    if (!fresh.empty()) global_ssl_app->publish(TOPIC_CTL, fresh, uWS::TEXT, big_text(fresh));
+                    if (!live.empty()) global_ssl_app->publish(TOPIC_CTL, live, uWS::TEXT, big_text(live));
                     if (tick++ % 4) return;
                     std::string st = v2t::status_message();
                     if (st != last_status) {
-                        global_ssl_app->publish(TOPIC_CTL, st, uWS::TEXT, false);
+                        global_ssl_app->publish(TOPIC_CTL, st, uWS::TEXT, big_text(st));
                         last_status = std::move(st);
                     }
                 }, 250, 250);
@@ -2422,7 +2425,7 @@ void WebSocketServer::web_server_main() {
                 us_timer_set(pb_timer, [](struct us_timer_t* /*timer*/) {
                     if (!global_ssl_app) return;
                     const std::string m = playback::tick_message();
-                    if (!m.empty()) global_ssl_app->publish(TOPIC_CTL, m, uWS::TEXT, false);
+                    if (!m.empty()) global_ssl_app->publish(TOPIC_CTL, m, uWS::TEXT, big_text(m));
                 }, 1000, 1000);
 
                 // 📼 Recorder: status when it changed / every second while
@@ -2430,9 +2433,9 @@ void WebSocketServer::web_server_main() {
                 struct us_timer_t* rec_timer = us_create_timer(native_loop, 0, 0);
                 us_timer_set(rec_timer, [](struct us_timer_t* /*timer*/) {
                     if (!global_ssl_app) return;
-                    for (const auto& m : rec::tick_messages()) global_ssl_app->publish(TOPIC_CTL, m, uWS::TEXT, false);
+                    for (const auto& m : rec::tick_messages()) global_ssl_app->publish(TOPIC_CTL, m, uWS::TEXT, big_text(m));
                     // Send IQ to KrakenRF: a finished recording on to its upload, the progress
-                    for (const auto& m : submit::tick_messages()) global_ssl_app->publish(TOPIC_CTL, m, uWS::TEXT, false);
+                    for (const auto& m : submit::tick_messages()) global_ssl_app->publish(TOPIC_CTL, m, uWS::TEXT, big_text(m));
                 }, 1000, 1000);
 
                 // Trunk following: the state machine (grants -> voice VFOs), its
@@ -2453,7 +2456,7 @@ void WebSocketServer::web_server_main() {
                     sweep_pending_auth();
                     if (global_ssl_app) {
                         auto status_message = MessageBuilders::build_system_status_message();
-                        global_ssl_app->publish(TOPIC_CTL, status_message, uWS::TEXT, false);
+                        global_ssl_app->publish(TOPIC_CTL, status_message, uWS::TEXT, big_text(status_message));
                     }
                 }, 500, 500);
 
@@ -2503,7 +2506,7 @@ void WebSocketServer::broadcast_json_message(const string& json) {
     string json_copy = json;
     loop->defer([json_copy = std::move(json_copy)]() {
         if (global_ssl_app) {
-            global_ssl_app->publish(TOPIC_CTL, json_copy, uWS::TEXT, false);
+            global_ssl_app->publish(TOPIC_CTL, json_copy, uWS::TEXT, big_text(json_copy));
         }
     });
 }
@@ -2516,7 +2519,7 @@ void WebSocketServer::send_to_page(uint64_t page, std::string json) {
     loop->defer([page, json = std::move(json)]() {
         auto it = g_page_by_serial.find(page);
         if (it == g_page_by_serial.end() || it->second->getUserData()->page_serial != page) return;
-        it->second->send(json, uWS::TEXT);
+        it->second->send(json, uWS::TEXT, big_text(json));
     });
 }
 

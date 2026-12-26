@@ -464,6 +464,14 @@ def udp(port):
     check('spectrum and audio come at their rates', w.get('udp7', 0) >= 45 and w.get('udp1', 0) >= 65, w)
     check('it says so', 'Streaming over UDP' in p.ev("document.getElementById('set-rtc-msg').textContent"), p.ev("document.getElementById('set-rtc-msg').textContent"))
     print('packets', p.ev('[rtc.got, rtc.lost]'), 'inflated in order; audio floor', p.ev('audioEngine.base'))
+    # the computer's line at the top right: the network rate, about the 20 - 80 kB/s these streams make
+    net = "parseFloat((document.getElementById('hw-stats').textContent.split('Net')[1] || '').replace('≤', ''))"
+    time.sleep(5)
+    check('the network rate counts what comes over UDP', 15 < (p.ev(net) or 0) < 150, p.ev("document.getElementById('hw-stats').textContent"))
+    p.ev('window.l0 = rtc.lost; rtc.last.live = (rtc.last.live - 5) & 0xffff; 1')   # (as if 5 had not come)
+    tot = "document.getElementById('set-rtc-total').textContent"
+    check('lost packets: the total and its share',
+          p.wait("rtc.lost - l0 >= 5 && /^In total [1-9][0-9,]* of [0-9,]+ packets lost .[0-9]+[.][0-9][0-9] %.$/.test(" + tot + ")", 5), p.ev(tot))
     p.ev('rtc.pc.close(); rtc.retryMs = 3000; 1')   # (as if UDP broke: nothing tells this side)
     c.wait("rtc.state === 'failed'", 'the page to notice', 10)
     w = ways()
@@ -486,6 +494,12 @@ def udp(port):
     p.ev('window.g0 = rtc.got; 1')
     time.sleep(2)
     check('RTC_ON before the channels are open here: it still switches', p.ev('rtc.got - g0') > 60, p.ev('rtc.got - g0'))
+    # an answer stuck behind a slow link's queue: a new connection, once, and it comes at once there
+    p.ev("{ const f = rtcOnMsg, s = ws; rtcOnMsg = m => { if (ws !== s) { rtcOnMsg = f; f(m); } }; window.ws0 = ws; } 1")
+    c.choose('#set-rtc', 'tcp')
+    c.choose('#set-rtc', 'webrtc')
+    c.wait("rtc.state === 'on'", 'UDP on a new connection', 20)
+    check('no answer for 4 s: connected again, and UDP came up', p.ev('ws !== ws0'))
     # UDP that can't get through: the answer names a port nobody listens on
     p.ev("""{ rtcSend = keepSend; const f = rtcOnMsg; rtcOnMsg = m => { if (m.answer) { m.answer = m.answer.replaceAll(' ' + m.port + ' typ', ' 9 typ'); m.port = 9; } return f(m); }; } 1""")
     c.choose('#set-rtc', 'tcp')
