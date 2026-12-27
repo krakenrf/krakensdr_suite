@@ -479,6 +479,12 @@ def udp(port):
     check('spectrum and audio come at their rates', w.get('udp7', 0) >= 45 and w.get('udp1', 0) >= 65, w)
     check('it says so', 'Streaming over UDP' in p.ev("document.getElementById('set-rtc-msg').textContent"), p.ev("document.getElementById('set-rtc-msg').textContent"))
     print('packets', p.ev('[rtc.got, rtc.lost]'), 'inflated in order; audio floor', p.ev('audioEngine.base'))
+    # the packets carry no priority mark: libjuice's own (AF11) is WiFi's "background", behind everything else
+    import subprocess
+    if sys.platform == 'linux':
+        o = subprocess.run(['ss', '-uanpe', '--tos', 'sport = :%d' % r.ports['web']], capture_output=True, text=True).stdout
+        if 'tos:' in o:
+            check('UDP goes out at normal priority', ' tos:0 ' in o and 'tclass:0 ' in o, o[-160:])
     # the computer's line at the top right: the network rate, about the 20 - 80 kB/s these streams make
     net = "parseFloat((document.getElementById('hw-stats').textContent.split('Net')[1] || '').replace('≤', ''))"
     time.sleep(5)

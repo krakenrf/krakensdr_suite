@@ -112,6 +112,12 @@ def pins():
         found[f] = m.group(1) if m else None
     result('uWebSockets commit the same everywhere', '' if len(set(found.values())) == 1 and None not in found.values() else str(found))
 
+    m = re.search(r'^RTC_BUILD := \$\(RTC_DIR\)/build-\$\(RTC_COMMIT\)(\S*)$', read(K, 'rtc.mk'), re.M)
+    tag = m.group(1) if m else '?'
+    have = {'scripts/autobuild.sh': ('/build-$want%s/libkrakenrtc.a' % tag, 'm.group(1) + "%s", "libkrakenrtc.a"' % tag),
+            K + '/CMakeLists.txt': ('libdatachannel/build-${RTC_COMMIT}%s)' % tag,)}
+    result("libdatachannel's build folder the same everywhere", ['%s: no %s' % (f, x) for f, xs in have.items() for x in xs if x not in read(f)])
+
     m = re.search(r'^ARG LIBRTLSDR_COMMIT=(\w+)$', read('Dockerfile'), re.M)
     marks = re.findall(r'^RTLSDR_(?:FIX|FEATURE)_MARK\s*=\s*(\S+)', read(H, 'Makefile'), re.M)
     lib = path('librtlsdr')

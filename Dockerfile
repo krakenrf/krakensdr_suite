@@ -72,6 +72,7 @@ COPY kraken_doa_v2/liquid.mk kraken_doa_v2/liquid.mk
 RUN make -C kraken_doa_v2 -f liquid.mk -j"$JOBS" liquid
 # libdatachannel (WebRTC, MPL-2.0) for kraken_doa, the same way: rtc.mk
 COPY kraken_doa_v2/rtc.mk kraken_doa_v2/rtc.mk
+COPY kraken_doa_v2/include/networking/rtc_no_dscp.h kraken_doa_v2/include/networking/rtc_no_dscp.h
 RUN make -C kraken_doa_v2 -f rtc.mk -j"$JOBS" rtc
 
 COPY heimdall_v2/ heimdall_v2/

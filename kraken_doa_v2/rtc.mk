@@ -15,7 +15,8 @@ RTC_REPO ?= https://github.com/paullouisageneau/libdatachannel
 RTC_COMMIT ?= bdd115e4f8f303591cb8d1932efed4375036a112
 RTC_DIR := libdatachannel
 # one folder a commit: another pin builds beside the old one, nothing is deleted
-RTC_BUILD := $(RTC_DIR)/build-$(RTC_COMMIT)
+# (-2: the build's options changed, so that an older build is not taken for it)
+RTC_BUILD := $(RTC_DIR)/build-$(RTC_COMMIT)-2
 RTC_LOG := $(RTC_BUILD).log
 # in link order; libkrakenrtc.a (= libdatachannel.a) is made last: it existing = a complete build
 RTC_A := $(RTC_BUILD)/libkrakenrtc.a
@@ -38,6 +39,7 @@ $(RTC_A):
 	@git -C $(RTC_DIR) -c core.autocrlf=false submodule update -q --init --depth 1 deps/plog deps/usrsctp deps/libjuice || \
 		{ echo "could not fetch libdatachannel's submodules - run make again"; exit 1; }
 	@cmake -S $(RTC_DIR) -B $(RTC_BUILD) -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DNO_WEBSOCKET=ON -DNO_MEDIA=ON \
+		-DCMAKE_C_FLAGS="$(CFLAGS) -include $(CURDIR)/include/networking/rtc_no_dscp.h" \
 		-DNO_EXAMPLES=ON -DNO_TESTS=ON $(if $(OPENSSL_PREFIX),-DOPENSSL_ROOT_DIR=$(OPENSSL_PREFIX)) > $(RTC_LOG) 2>&1 || \
 		{ tail -20 $(RTC_LOG); exit 1; }
 	+@cmake --build $(RTC_BUILD) --target datachannel >> $(RTC_LOG) 2>&1 || \

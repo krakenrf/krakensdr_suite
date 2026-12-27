@@ -60,7 +60,14 @@ ignores the commands, an older page never sends them.
   older than a confirmation takes on this link when idle; frames are then
   skipped, never the audio.
 - SCTP gives up after 5 tries by default: a second of heavy loss ended the
-  link. 30 tries, at most 500 ms apart; the page decides about going back.
+  link. 30 tries, 500 ms apart; the page decides about going back.
+- The 500 ms are also the least (the default: 200), and 32 packets may be on
+  their way (10): see *On the Pis*.
+- The packets carry no DSCP mark. libdatachannel sets AF11, which WiFi queues as
+  "background", behind all other traffic, TCP's too. `rtc_no_dscp.h` is
+  force-included into the C libraries (`rtc.mk`), whose files stay unmodified. A
+  change of the build's options needs another number at the end of `RTC_BUILD`
+  (also in `scripts/autobuild.sh` and `CMakeLists.txt`): old builds stay otherwise.
 - While a link is being set up, a slow connection (16 KB unsent in the kernel,
   `net_stats::unsent`, Linux) gets no spectra: the answer waits behind them.
 - `NET_STATS` totals include the link's bytes with 65 bytes of DTLS / SCTP framing
@@ -94,7 +101,7 @@ super-packets and a slow link looks 10 times slower - and a queue a direction).
 | 1 ms, no loss | 2 / 21 / 30 ms | 1 / 21 / 22 ms |
 | 15 ms, 2 % lost | 7-20 / 43-67 / 108-168 | 5-24 / 10-29 / 50-68 |
 | 50 ms, 5 % lost (2 runs) | 62-85 / 254-282 / 419-474 | 25-28 / 75-77 / 136-146 |
-| 60 ms, 10 % lost | 797 / 1631 / 1985 | 47 / 253 / 651 |
+| 60 ms, 10 % lost | 797 / 1631 / 1985 | 47 / 253 / 651; since 2026-12-28 27-39 / 107-120 / 175-214 |
 | 300 kbit/s: the stream fits | 39 / 109 / 161 | 80 / 152 / 191 |
 | 200 kbit/s: it doesn't | 1160 / 2090-2150 / 2270, 17 frames/s | 550-840 / 890-1260 / 970-1380, 6 frames/s |
 
@@ -112,9 +119,35 @@ no answer in 4 s = the queue is there, and the page connects again once
 (`rtcUnclog`: the queue goes with the old socket); once ICE is through the
 handshake has 45 s. Up in 14 s when switched on over a clogged link, 1 s at 300 kbit/s.
 
-CPU, Pi 5, kraken_doa beside a live receiver, TCP and WebRTC in turn: +2.6 %
-cycles, 1-2 points of a core for a page. 5 more threads. Not measured on a Pi 4
-(it was in use).
+**On the Pis** (2026-12-28; browser on a PC in the same network, a TCP page beside
+the WebRTC one). Nothing was lost, but the audio stalled where TCP's did not:
+~250 ms every few seconds on a Pi 5 on WiFi, 110 - 160 on a cabled Pi 4. Two causes:
+- The AF11 mark (the Pi 4's stalls; its way to the PC probably has a radio hop). Changed while
+  the same receiver ran, 5 x 15 s each: longest gap 113 ms with it, 66 without,
+  78 with AF41, TCP 70.
+- On the Pi 5 the page's acknowledgements came 200 - 360 ms late 19 times in 60 s
+  (probably its WiFi's power saving, which is on). SCTP's 200 ms timer took each for a dead link and cut its
+  window to one packet, which then grew by one an answer: the receiver sent
+  nothing for up to 146 ms. TCP's window stays.
+
+Longest audio gap, median of 3 x 15 s, two runs in opposite order (TCP beside: 57 - 98):
+
+| | before | no mark | + timer 500 ms | + 32 packets |
+|---|---|---|---|---|
+| Pi 4, real array, cable | 162, 136 | 74, 73 | 60, 66 | 62, 79 |
+| Pi 5, simulated, WiFi | 260, 252 | 281, 244 | 219, 72 | 62, 71 |
+
+The committed build, WebRTC / TCP beside: Pi 4 (6 x 20 s) 62 - 72 / 55 - 69 ms in
+every window. Pi 5 (11 windows): mostly level, but a gap of 158 - 304 ms in 5 of
+them, in 1 of TCP's. The log of one such spell: it went on sending through silences
+of up to 361 ms, then stopped at ~100 ms for four in a row (the window had shrunk;
+probably a packet really lost). TCP stays the steadier choice on such a WiFi.
+
+At 200 kbit/s (3 runs each, old / new) the median went from 415 - 1589 to
+176 - 336 ms, the worst stayed 0.6 - 2.7 s.
+
+CPU of kraken_doa, TCP -> WebRTC in turn: Pi 4 90 -> 94 % of a core, two pages 91.5
+-> 97, heimdall unchanged; Pi 5 +4 % cycles. 5 more threads, ~2 MB.
 
 Tests: `tests/run.py -k page` (groups `udp` and `modes`). By hand 2026-12-26:
 Chromium and Firefox 161; every page journey with WebRTC as the default; a wide

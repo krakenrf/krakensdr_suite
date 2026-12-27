@@ -76,7 +76,7 @@ add_custom_target(liquid_build ALL
 # pinned commit names the build folder
 file(STRINGS rtc.mk RTC_COMMIT REGEX "^RTC_COMMIT")
 string(REGEX REPLACE ".*= *" "" RTC_COMMIT "${RTC_COMMIT}")
-set(RTC_BUILD_DIR ${CMAKE_CURRENT_SOURCE_DIR}/libdatachannel/build-${RTC_COMMIT})
+set(RTC_BUILD_DIR ${CMAKE_CURRENT_SOURCE_DIR}/libdatachannel/build-${RTC_COMMIT}-2)
 set(RTC_LIBS ${RTC_BUILD_DIR}/libkrakenrtc.a ${RTC_BUILD_DIR}/libjuice.a ${RTC_BUILD_DIR}/libusrsctp.a)
 add_custom_target(rtc_build ALL
     COMMAND make -f rtc.mk rtc

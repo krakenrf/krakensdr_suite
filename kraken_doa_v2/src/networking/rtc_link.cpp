@@ -49,6 +49,12 @@ void init_once() {
         s.maxRetransmitAttempts = 30;
         s.maxRetransmitTimeout = std::chrono::milliseconds(500);
         s.initialRetransmitTimeout = std::chrono::milliseconds(500);
+        // Not the default 200: WiFi holds the page's answers back 200 - 350 ms, which SCTP took for
+        // a dead link - it then sends one packet an answer, and everything waited (a Pi 5, 2026-12-28).
+        // The live messages expire before a repeat after 200 ms would help. 32 packets on their way
+        // instead of 10: such a wait of the usual stream fits
+        s.minRetransmitTimeout = std::chrono::milliseconds(500);
+        s.initialCongestionWindow = 32;
         rtc::SetSctpSettings(s);
     });
 }

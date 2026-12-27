@@ -145,7 +145,7 @@ liquid_ok() {
 rtc_ok() {
     local want
     want="$(sed -n 's/^RTC_COMMIT[[:space:]]*?=[[:space:]]*//p' "$K/rtc.mk" 2>/dev/null)"
-    [[ -z "$want" || -f "$K/libdatachannel/build-$want/libkrakenrtc.a" ]] && return 0
+    [[ -z "$want" || -f "$K/libdatachannel/build-$want-2/libkrakenrtc.a" ]] && return 0
     need "libdatachannel ${want:0:7} not built"
     return 1
 }
@@ -522,7 +522,7 @@ def plan_kraken():
     if liquid:
         add("liquid", app, "kraken_doa: liquid-dsp", W_LIQUID, "Building liquid-dsp", "explicit")
     m = re.search(r"^RTC_COMMIT\s*\?=\s*(\S+)", read(os.path.join(K, "rtc.mk")), re.M)
-    rtc = bool(m) and mtime(os.path.join(K, "libdatachannel", "build-" + m.group(1), "libkrakenrtc.a")) is None
+    rtc = bool(m) and mtime(os.path.join(K, "libdatachannel", "build-" + m.group(1) + "-2", "libkrakenrtc.a")) is None
     if rtc:
         add("rtc", app, "kraken_doa: libdatachannel", W_RTC, "Building libdatachannel", "explicit")
     all_stale = liquid or not stamp_matches(os.path.join(K, "obj", ".flags"))
