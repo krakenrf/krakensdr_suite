@@ -16,9 +16,9 @@
 #                                         an early warning for what reaches
 #                                         Debian and Ubuntu months later
 #   macOS arm64       macos-latest        ./install.sh (Homebrew)
-#   Windows x86_64    windows-latest      a new MSYS2 UCRT64, fully updated,
-#                                         then windows/build.sh - what
-#                                         build_windows.bat does on a new PC
+#   Windows x86_64    windows-latest      build_windows.bat with no MSYS2 there,
+#                                         as on a new PC: it installs and
+#                                         updates MSYS2, then builds
 #
 # A decoder plugin that fails to compile only warns in the normal build (the
 # others still build); here the last step fails the job for it
@@ -145,19 +145,28 @@ jobs:
     name: Windows x86_64 (MSYS2 UCRT64)
     runs-on: windows-latest
     timeout-minutes: 150
-    defaults:
-      run:
-        shell: msys2 {0}
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          release: true          # a new MSYS2, not the one in the runner image
-          update: true           # pacman -Syu: today's packages
-      - name: windows/build.sh   # installs its own packages, as for users
-        run: windows/build.sh
+      # The runner image comes with an MSYS2 where build_windows.bat looks for
+      # one: moved away, so that its own install runs (setup_msys2.ps1, in the
+      # Windows PowerShell 5.1 users have)
+      - name: No MSYS2 on this PC
+        shell: powershell
+        run: |
+          foreach ($d in 'C:\msys64', "$env:LOCALAPPDATA\msys64") {
+              if (Test-Path $d) { Rename-Item $d 'msys64-of-the-runner'; "moved away: $d" }
+              if (Test-Path $d) { throw "$d is still there" }
+          }
+      - name: build_windows.bat  # nul: its "pause" after a failure must not wait for a key
+        shell: cmd
+        run: |
+          set "MSYS2_ROOT="
+          call build_windows.bat <nul
       - name: Every decoder plugin built
-        run: bash scripts/check-plugins-built.sh
+        shell: cmd
+        env:
+          MSYSTEM: UCRT64
+          CHERE_INVOKING: 1
+        run: C:\msys64\usr\bin\bash.exe -lc "bash scripts/check-plugins-built.sh"
