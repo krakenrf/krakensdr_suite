@@ -25,7 +25,7 @@ Two keepers, independent of each other, both off by default:
 | Command | Setting key | Values, default |
 |---|---|---|
 | `BRG_SPEC:0\|1` | `brg_spec_enabled` | 0 |
-| `BRG_SPEC_MB:<MB>` | `brg_spec_mb` | 20 - 100000, 500 (clamped as BRG_AUD_MB) |
+| `BRG_SPEC_MB:<MB>` | `brg_spec_mb` | 20 - 100000, 500 (clamped as BRG_AUD_MB). Acts no more since 2026-12-28: `BRG_TOTAL_MB` (bearing-history.md "One size limit") |
 | `BRG_SPEC_RATE:<n>` | `brg_spec_rate` | 1, 2, 5, 10 or 20 lines a second, 1 (anything else refused; a bad saved value: 1) |
 | `BRG_SPEC_RAM:0\|1` | `brg_spec_ram` | 0 |
 | `BRG_SPEC_DELETE` | - | every stored line and the memory; refused while a playback runs |
@@ -91,7 +91,7 @@ chunks where it has the time, the store's elsewhere. At most 6 h asked (400 beyo
   (15 s at 20 lines a second, 30 s at 10): a crash loses the chunk being filled, `stop()` writes it.
 - **The store**: `timeline_spectrum.sqlite` (WAL, 4 KB pages, `chunks(id, t, t_end, n, rate, data)`, a row a chunk), made
   with the first chunk, tied to the bearing store's id (another store's file is set aside as
-  `timeline_spectrum.<id>.sqlite`). By size: the oldest go down to 95 % of the limit, never the newest 60 s nor what a
+  `timeline_spectrum.<id>.sqlite`). By size: the oldest go with the bearings' and the audio's at 95 % of the one total limit (until 2026-12-28: of its own), never the newest 60 s nor what a
   zip being written on still needs. Deleting everything removes the file.
 - **By time**: the bearings' cut (as the audio), and never more than so many hours of spectrum - it is recorded without
   the bearings too. A short disk: the spectrum's minutes count with the audio's in the one cut.

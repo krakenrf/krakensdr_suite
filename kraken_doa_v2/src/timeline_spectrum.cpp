@@ -1634,6 +1634,10 @@ bool store_writable(std::string* why) {
     if (db) sqlite3_close(db);
     return ok;
 }
+int64_t stored_bytes() {
+    std::lock_guard<std::mutex> lk(s_mu);
+    return g_st.bytes;
+}
 bool disk_items(std::vector<std::pair<int64_t, int64_t>>* per_min, int64_t* spare) {
     per_min->clear();
     *spare = 0;

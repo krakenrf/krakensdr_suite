@@ -214,6 +214,11 @@ struct Params {
     // space plus the pages both files give back (the store's free list, aud_spare) reach the margin, and no more: the
     // cut second is the Result's disk_t (the audio's chunks ending before it go - the caller tells the audio)
     bool disk_bound = false;
+    // (2026-12-28, By size) ONE limit for everything recorded: over total_limit (the store's used bytes, this store's
+    // recorded archive files, other_bytes - the audio's and the spectrum's used bytes) the oldest of all of them goes the
+    // same way, down to TARGET of it. 0: none - or not over it (the caller looks first: aud_min is read only then)
+    double total_limit = 0;
+    int64_t other_bytes = 0;
     std::vector<std::pair<int64_t, int64_t>> aud_min;   // (minute's first second, bytes) of the audio, oldest first
     int64_t aud_spare = 0;                              // the audio file's free pages, bytes
     int64_t disk_prev_t = 0;   // the last disk cut's second: the audio before it still there is on its way out (room)
@@ -244,6 +249,7 @@ struct Result {
     // (fix round 1) the disk's cut second (0: none), the shortfall it answered (bytes past what the files give back),
     // and the bytes it chose (the store's, the archives', the audio's)
     int64_t disk_t = 0, disk_need = 0, disk_b = 0, disk_a = 0, disk_au = 0, disk_free = -1, disk_spare = 0;
+    int64_t total = 0;          // (By size) what the total limit counted, when it was over it
     std::string err;
 };
 Result pass(sqlite3* db, const std::string& dir, const Params& p);

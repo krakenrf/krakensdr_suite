@@ -388,7 +388,7 @@ static int bh_status_effect(string_view m) {
     // the switches, the limits, the audio's quality, the recordings' marks (new, name, delete, keep, save), an export's
     // start; the gate and its interval; a DoA session (its log member); the station's place and heading (gate.why, hdg)
     if (m.starts_with("BRG_HIST:") || m.starts_with("BRG_HIST_IDS:") || m.starts_with("BRG_HIST_MB:") || m.starts_with("BRG_HIST_EXPORT:") ||
-        m.starts_with("BRG_ARCH_MB:") || m.starts_with("BRG_ARCH_DAYS:") || m.starts_with("BRG_KEEP_H:") || m.starts_with("BRG_AUD:") || m.starts_with("BRG_AUD_MB:") ||
+        m.starts_with("BRG_ARCH_MB:") || m.starts_with("BRG_ARCH_DAYS:") || m.starts_with("BRG_KEEP_H:") || m.starts_with("BRG_TOTAL_MB:") || m.starts_with("BRG_AUD:") || m.starts_with("BRG_AUD_MB:") ||
         m.starts_with("BRG_AUD_KBPS:") || m.starts_with("BRG_SPEC") || m.starts_with("BRG_REC_") || m.starts_with("LOG_INTERVAL:") || m.starts_with("LOG_GATE:") ||
         m.starts_with("LOG_GATE_M:") || m.starts_with("LOG_GATE_SQL:") || m.starts_with("LOG_START") || m.starts_with("LOG_STOP") || m.starts_with("LOCATION_SOURCE:") ||
         m.starts_with("STATIC_LOCATION:") || m.starts_with("GPS_HEADING:"))
@@ -2665,6 +2665,13 @@ void ControlHandler::handle_message_impl(string_view message) {
         const bool good = !sv.empty() && r.ec == std::errc() && r.ptr == sv.data() + sv.size();
         if (!good || !bhist::set_keep_h(h, !g_replaying_settings.load())) throw CommandRejected("keep must be 0 (by size) or 1-876000 hours");
         g_applied_cmd = "BRG_KEEP_H:" + std::to_string(h);
+    }
+    // (2026-12-28) by size: one limit for the bearings, their archives, the audio and the spectrum (persisted; a lower
+    // one deletes after the grace)
+    else if (message.starts_with("BRG_TOTAL_MB:")) {
+        const double mb = std::round(std::stod(string(message.substr(13))));
+        if (!bhist::set_total_mb(mb, !g_replaying_settings.load())) throw CommandRejected("total limit must be 100-1000000 MB");
+        set_applied("BRG_TOTAL_MB:", mb, 0);
     }
     else if (message == "BRG_ARCH_LIST") {
         // rescanned (a file restored or removed by hand is listed as it is now), then sent to

@@ -402,8 +402,13 @@ int main(int argc, char* argv[]) {
             char* end = nullptr;
             const long long v = std::strtoll(c.c_str() + 11, &end, 10);
             if (end == c.c_str() + 11 || *end != 0 || !bhist::set_keep_h(v, false)) bhist::set_keep_h(0, false);
-            baud::set_time_rule(bhist::keep_h() > 0, 0);
-            tspec::set_time_rule(bhist::keep_h() > 0, 0);
+            // (by size the one total limit, by time the hours: neither store has a size limit of its own - 2026-12-28)
+            baud::set_time_rule(true, 0);
+            tspec::set_time_rule(true, 0);
+        } else if (c.rfind("BRG_TOTAL_MB:", 0) == 0) {
+            char* end = nullptr;
+            const double v = std::strtod(c.c_str() + 13, &end);
+            if (end == c.c_str() + 13 || *end != 0 || !bhist::set_total_mb(v, false)) bhist::set_total_mb(bhist::TOTAL_DEFAULT_MB, false);
         } else if (c.rfind("BRG_HIST_IDS:", 0) == 0) {
             bhist::set_ids_enabled(std::atoi(c.c_str() + 13) != 0);
         } else if (c.rfind("BRG_AUD_MB:", 0) == 0) {

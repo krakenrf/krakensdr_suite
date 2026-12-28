@@ -1814,67 +1814,110 @@ static bool chunk_walk(sqlite3* db, int64_t need, int64_t* sum, int64_t* k_at, i
 // the store's used bytes, as next_unit does), this store's recorded archive files, the audio's minutes -, walked
 // oldest first by their LAST second until the bytes reach it; the cut second is one past that item's end, never into
 // the protected newest PROTECT_S of the store (nothing protected goes: the audio's reserve stop is the last word)
+// (2026-12-28) And the total limit, By size: what everything takes past it, met from the same list the same way - the
+// larger of the two needs. The store's and the archives' items stand in recording order (each at the latest end up to
+// it): after a clock set back the cut still moves past them - the chunks and files that go are a prefix in that order
 static void disk_cut(sqlite3* db, const State& st, const Params& p, double used, Result* r) {
     const int64_t low = RESERVE + DISK_SLACK;
-    int64_t fr = p.free_bytes();
-    if (fr >= 0 && fr < low && p.release_copies && p.release_copies()) fr = p.free_bytes();
-    if (fr < 0 || fr >= low) return;
-    bool e1 = false, e2 = false, e3 = false;
-    const int64_t ps = scalar(db, "PRAGMA page_size", 0, &e2);
-    int64_t spare = scalar(db, "PRAGMA freelist_count", 0, &e1) * ps;
-    // (the pages given back but not yet cut from the file - WAL mode: at the next checkpoint - are room too)
-    const int64_t pc = scalar(db, "PRAGMA page_count", 0, &e3);
-    // (and a WAL grown past its 4 MB limit - the freed pages moved through it: back to 4 MB at its next checkpoint)
-    if (const char* fn = sqlite3_db_filename(db, "main"); fn && *fn && !e3) {
-        std::error_code ec;
-        const auto sz = std::filesystem::file_size(fn, ec);
-        if (!ec) spare += std::max<int64_t>(0, static_cast<int64_t>(sz) - pc * ps);
-        const auto wz = std::filesystem::file_size(std::string(fn) + "-wal", ec);
-        if (!ec) spare += std::max<int64_t>(0, static_cast<int64_t>(wz) - WAL_KEEP);
-    }
     // (the audio before the last cut, still in its file: on its way out - room, not data to choose again)
     int64_t pend = 0;
     for (const auto& m : p.aud_min)
         if (m.first + 59 < p.disk_prev_t) pend += m.second;
-    spare += pend;
-    const int64_t need = low - fr - (e1 || e2 ? 0 : spare) - std::max<int64_t>(0, p.aud_spare);
+    int64_t need = 0, over = 0;   // (over: the total limit's own)
+    bool by_disk = false;
+    int64_t fr = p.free_bytes();
+    if (fr >= 0 && fr < low && p.release_copies && p.release_copies()) fr = p.free_bytes();
+    if (fr >= 0 && fr < low) {
+        bool e1 = false, e2 = false, e3 = false;
+        const int64_t ps = scalar(db, "PRAGMA page_size", 0, &e2);
+        int64_t spare = scalar(db, "PRAGMA freelist_count", 0, &e1) * ps;
+        // (the pages given back but not yet cut from the file - WAL mode: at the next checkpoint - are room too)
+        const int64_t pc = scalar(db, "PRAGMA page_count", 0, &e3);
+        // (and a WAL grown past its 4 MB limit - the freed pages moved through it: back to 4 MB at its next checkpoint)
+        if (const char* fn = sqlite3_db_filename(db, "main"); fn && *fn && !e3) {
+            std::error_code ec;
+            const auto sz = std::filesystem::file_size(fn, ec);
+            if (!ec) spare += std::max<int64_t>(0, static_cast<int64_t>(sz) - pc * ps);
+            const auto wz = std::filesystem::file_size(std::string(fn) + "-wal", ec);
+            if (!ec) spare += std::max<int64_t>(0, static_cast<int64_t>(wz) - WAL_KEEP);
+        }
+        spare += pend;
+        need = low - fr - (e1 || e2 ? 0 : spare) - std::max<int64_t>(0, p.aud_spare);
+        r->disk_free = fr;
+        r->disk_spare = spare + std::max<int64_t>(0, p.aud_spare);
+        by_disk = need > 0;   // (else the free pages given back cover it - the files shrink)
+    }
+    std::vector<arch::FileInfo> files;
+    if (by_disk || p.total_limit > 0) {
+        bool complete = true, passing = false;
+        for (auto& fi : store_files(st.store, nullptr, &complete, &passing))
+            if (fi.recorded && !fi.missing && fi.ok) files.push_back(std::move(fi));
+    }
+    if (p.total_limit > 0) {
+        double tot = std::max(0.0, used) + static_cast<double>(std::max<int64_t>(0, p.other_bytes - pend));
+        for (const auto& fi : files) tot += static_cast<double>(fi.bytes);
+        r->total = static_cast<int64_t>(tot);
+        if (tot > p.total_limit) over = static_cast<int64_t>(tot - TARGET * p.total_limit);
+        need = std::max(need, over);
+    }
     r->disk_need = need;
-    r->disk_free = fr;
-    r->disk_spare = spare + std::max<int64_t>(0, p.aud_spare);
-    if (need <= 0) return;   // (the free pages given back cover it - the files shrink)
+    if (need <= 0) return;
     if (p.disk_hold) return;  // (the last cut has not landed yet: the next pass looks again)
     struct It {
         int64_t end, bytes;
-        int kind;   // 0 store, 1 archive, 2 audio
+        int kind;   // 0 store, 1 archive, 2 audio and spectrum
     };
     std::vector<It> v;
-    int64_t newest = 0, tot = 0;
+    int64_t newest = 0, tot = 0, top = 0;
+    for (const auto& fi : files) v.push_back({top = std::max(top, fi.t1), fi.bytes, 1});
     {
+        // (rows from before the chunks - a converted store's: by the hour, their bytes as next_unit estimates them)
         sqlite3_stmt* q = nullptr;
+        if (text(db, "SELECT value FROM meta WHERE key='leg'") == "1") {
+            std::map<int64_t, int64_t> hours;
+            for (const char* sql : {"SELECT t / 3600, SUM(IFNULL(LENGTH(lobe), 0) + 45) FROM secs WHERE k IS NULL GROUP BY 1",
+                                    "SELECT t / 3600, SUM(IFNULL(LENGTH(hist), 0) + IFNULL(LENGTH(hraw), 0) + IFNULL(LENGTH(hgps), 0) + IFNULL(LENGTH(hcmp), 0) + IFNULL(LENGTH(hfix), 0) + 40) FROM mins WHERE k IS NULL GROUP BY 1",
+                                    "SELECT t / 3600000, SUM(IFNULL(LENGTH(spec), 0) + 110) FROM recs WHERE k IS NULL GROUP BY 1"}) {
+                if (sqlite3_prepare_v2(db, sql, -1, &q, nullptr) == SQLITE_OK)
+                    while (sqlite3_step(q) == SQLITE_ROW) hours[sqlite3_column_int64(q, 0)] += sqlite3_column_int64(q, 1);
+                if (q) sqlite3_finalize(q);
+                q = nullptr;
+            }
+            for (const auto& [h, b] : hours) v.push_back({top = std::max(top, h * 3600 + 3599), b, 0}), tot += b;
+        }
         if (sqlite3_prepare_v2(db, "SELECT t_hi, bytes FROM chunks ORDER BY k", -1, &q, nullptr) == SQLITE_OK)
             while (sqlite3_step(q) == SQLITE_ROW) {
                 const int64_t t = sqlite3_column_int64(q, 0), b = sqlite3_column_int64(q, 1);
-                v.push_back({t, b, 0});
+                v.push_back({top = std::max(top, t), b, 0});
                 newest = std::max(newest, t);
                 tot += b;
             }
         if (q) sqlite3_finalize(q);
     }
     const double f = tot > 0 && used > 0 ? std::clamp(used / static_cast<double>(tot), 0.5, 4.0) : 1.0;
-    for (auto& x : v) x.bytes = static_cast<int64_t>(static_cast<double>(x.bytes) * f);
-    {
-        bool complete = true, passing = false;
-        auto files = store_files(st.store, nullptr, &complete, &passing);
-        for (const auto& fi : files)
-            if (fi.recorded && !fi.missing && fi.ok) v.push_back({fi.t1, fi.bytes, 1});
-    }
+    for (auto& x : v)
+        if (x.kind == 0) x.bytes = static_cast<int64_t>(static_cast<double>(x.bytes) * f);
     for (const auto& m : p.aud_min)
         if (m.first + 59 >= p.disk_prev_t) v.push_back({m.first + 59, m.second, 2});
     std::stable_sort(v.begin(), v.end(), [](const It& a, const It& b) { return a.end < b.end; });
+    // (the store's protected newest is never counted on - drop leaves it; the audio's and the spectrum's newest are not
+    // in aud_min. With no bearings recorded for a while the others' minutes still go: they are past its newest)
     const int64_t lim = newest > 0 ? newest - PROTECT_S : INT64_MAX;
+    // (a disk something else filled: when all of it could not bring back the room recording needs, none goes for it -
+    // nothing would be recorded in its place)
+    if (by_disk) {
+        int64_t all = r->disk_free + r->disk_spare;
+        for (const It& x : v)
+            if (x.kind == 2 || x.end < lim) all += x.bytes;
+        if (all < RESERVE) {
+            by_disk = false;
+            r->disk_need = need = over;
+            if (need <= 0) return;
+        }
+    }
     int64_t got = 0, t = 0, by[3] = {0, 0, 0};
     for (const It& x : v) {
-        if (x.end >= lim) break;
+        if (x.kind != 2 && x.end >= lim) continue;
         got += x.bytes;
         by[x.kind] += x.bytes;
         t = x.end + 1;
@@ -1885,7 +1928,7 @@ static void disk_cut(sqlite3* db, const State& st, const Params& p, double used,
     r->disk_b = by[0];
     r->disk_a = by[1];
     r->disk_au = by[2];
-    r->disk_cut = true;
+    r->disk_cut = by_disk;
 }
 
 // ============================================================================
@@ -1940,6 +1983,7 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
     if (r.err.empty() && (p.keep_s > 0 || r.disk_t > 0)) {
         int64_t sum = 0, k_cut = 0, t_cut = 0;
         if (p.keep_s > 0 && !chunk_walk(db, p.keep_s, &sum, &k_cut, &t_cut)) r.err = std::string("cannot read the store's chunks: ") + sqlite3_errmsg(db);
+        const int64_t k_time = k_cut;   // (the time rule's own: 0 - everything recorded is within it)
         if (r.disk_t > 0 && r.err.empty()) {
             // (the chunks in recording order before the first one that ends at or after the disk's cut)
             bool ce = false;
@@ -1963,6 +2007,17 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
             if (!next_unit(db, 1e30, 0, p.now_s, unit_max, &u, &op, &e, leg_scale, k_cut - 1)) {
                 if (!e.empty()) r.err = "cannot read the store: " + e;
                 break;
+            }
+            // (rows from before the chunks: a cut takes those before its second alone - By time what lies before the
+            // kept seconds is past; those stamped in the clock's future go first, whole)
+            if (u.legacy && !(p.keep_s > 0 && k_time > 0) && u.lo <= p.now_s) {
+                u.hi = std::min(u.hi, r.disk_t - 1);
+                // (none of them left before it: done - an empty unit would be taken again and again)
+                bool le = false;
+                const int64_t any = u.hi < u.lo ? 0 : scalar(db, "SELECT EXISTS(SELECT 1 FROM secs WHERE" + unit_where(u, false) + ") OR EXISTS(SELECT 1 FROM mins WHERE" + unit_where(u, false) +
+                                                                 ") OR EXISTS(SELECT 1 FROM recs WHERE" + unit_where(u, true) + ")", 0, &le);
+                if (le) r.err = "cannot read the store's old rows";
+                if (any == 0) break;
             }
             if (p.progress) p.progress("deleting", 0);
             bool ce = false;

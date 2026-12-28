@@ -1182,6 +1182,10 @@ goes on between passes), until 95 % of the limit, never a chunk ending within
 60 s of the newest audio. Freed pages go back to the file system by
 incremental vacuum.
 
+Since 2026-12-28 `BRG_AUD_MB` acts no more: By size the one limit of everything
+(`BRG_TOTAL_MB`, bearing-history.md "One size limit") cuts the audio the way
+By time does.
+
 By time (2026-12-21, `BRG_KEEP_H`; bearing-history.md "By size or by time"):
 no MB limit - the chunks ending before the bearings' oldest kept second go
 (the bearing rotation hands that second over: `set_time_rule`, `keep_cut` in

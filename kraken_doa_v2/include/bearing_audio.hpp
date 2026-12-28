@@ -68,12 +68,14 @@ bool enabled();
 bool set_max_mb(double mb);                // false: outside MIN_MB .. MAX_MB (nothing changed)
 double max_mb();
 // (W24, By time) the bearings' rule in force (bearing_history.cpp - its grace included): by_time - BRG_AUD_MB does
-// not apply; cut_ms > 0 - the audio that ends before it goes (the bearings kept begin there, or the disk's cut second:
+// not apply (since 2026-12-28 always: By size BRG_TOTAL_MB cuts the same way); cut_ms > 0 - the audio that ends before it goes (the bearings kept begin there, or the disk's cut second:
 // disk true - fix round 1, one shortfall for both stores, bearing_rotate.cpp disk_cut); tight - the disk under its
 // margin: the free pages go back to the file system. Never the newest PROTECT_MS, never in a playback's sandbox
 void set_time_rule(bool by_time, int64_t cut_ms, bool disk = false, bool tight = false);
 // (fix round 1) for the disk's shortfall: the audio's bytes per minute (first second, bytes - scaled to the pages
 // used; the protected newest left out), oldest first, and the file's free pages (bytes). A read-only connection
+// the store's used bytes, as the status says them (any thread; the total limit counts them)
+int64_t stored_bytes();
 bool disk_items(std::vector<std::pair<int64_t, int64_t>>* per_min, int64_t* spare);
 // ("Audio quality", 2026-12-18) the Opus bitrate (kbit/s) of what is recorded from now on - also a run's encoder that
 // runs now, from its next packet (on the dsp thread); what is stored stays. false: outside BRG_AUD_KBPS_MIN ..

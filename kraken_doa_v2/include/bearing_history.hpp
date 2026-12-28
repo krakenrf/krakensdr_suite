@@ -42,8 +42,8 @@
 //         within CLAIM_HZ of its new frequency, or starts one).
 // Bounded: past the size limit (BRG_HIST_MB, default DEFAULT_MB) the oldest
 // data, in recording order, moves into compressed archive files (bearing_archive/,
-// bearing_rotate.hpp) - or is deleted when archives are off; the archives have
-// their own limits (BRG_ARCH_MB, BRG_ARCH_DAYS). The database's freed pages are
+// bearing_rotate.hpp). All of it - the store, the archives, the audio, the spectrum -
+// has one limit (BRG_TOTAL_MB) or is kept by time (BRG_KEEP_H): the oldest goes. The database's freed pages are
 // reused - the file stays at about the limit. Queries and exports read through
 // the archives.
 //
@@ -197,6 +197,12 @@ int arch_days();
 constexpr int64_t KEEP_MAX_H = 36500LL * 24;
 bool set_keep_h(int64_t h, bool from_page);
 int64_t keep_h();
+// (2026-12-28) BRG_TOTAL_MB:<MB> - By size, ONE limit for everything recorded: the store, its archives, the audio and the
+// spectrum; past it the oldest of all of them goes. BRG_HIST_MB only says when the store's oldest moves into the
+// archives (half of this at most); BRG_ARCH_MB, BRG_AUD_MB, BRG_SPEC_MB are kept for older pages and act no more
+constexpr double TOTAL_DEFAULT_MB = 1000, TOTAL_MIN_MB = 100, TOTAL_MAX_MB = 1000000;
+bool set_total_mb(double mb, bool from_page);
+double total_mb();
 // a size limit changed from a page (BRG_HIST_MB): deletions wait the grace too
 void limit_changed_from_page();
 // {"brg_arch":{ver, dir, files:[...]}} (BRG_ARCH_LIST)

@@ -11,6 +11,8 @@
 #include <fstream>
 #include <sstream>
 #include <cstdio>
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <cctype>
 #include <iostream>
@@ -176,6 +178,9 @@ bool write_file_atomic(const char* path, const std::string& data) {
         {"brg_arch_days",            "BRG_ARCH_DAYS:",            VType::NUMBER, "0"},
         // what is kept: 0 by size (the limits), else by time - the newest that many hours recorded (W24)
         {"brg_keep_h",               "BRG_KEEP_H:",               VType::NUMBER, "0"},
+        // by size: ONE limit for the bearings, their archives, the audio and the spectrum (MB). brg_hist_mb then says only
+        // when the store's oldest moves into the archives; brg_arch_mb, brg_aud_mb, brg_spec_mb stay for an older build
+        {"brg_total_mb",             "BRG_TOTAL_MB:",             VType::NUMBER, "1000"},
         // its audio (bearing_audio.sqlite): recording on (off by default), its size limit (MB)
         {"brg_aud_enabled",          "BRG_AUD:",                  VType::BOOL,   "0"},
         {"brg_aud_mb",               "BRG_AUD_MB:",               VType::NUMBER, "500"},
@@ -386,6 +391,22 @@ void load() {
                 added_missing = true;
             }
         }
+    }
+
+    // A file from before the one size limit of the Timeline's recording: limits raised above their defaults - or all of
+    // them together under the new default - stay what they allowed, their sum
+    if (string token; existed && !json_find(json, "brg_total_mb", token)) {
+        lock_guard<mutex> lk(g_mtx);
+        double sum = 0;
+        bool raised = false;
+        for (const char* key : {"brg_hist_mb", "brg_arch_mb", "brg_aud_mb", "brg_spec_mb"})
+            for (const Setting& s : SCHEMA)
+                if (!strcmp(s.key, key)) {
+                    const double def = strtod(s.def, nullptr), v = is_number(g_store[key]) ? strtod(g_store[key].c_str(), nullptr) : def;
+                    sum += v;
+                    raised = raised || v > def;
+                }
+        if (raised || sum < 1000) g_store["brg_total_mb"] = to_string(llround(clamp(sum, 100.0, 1000000.0)));
     }
 
     // Keep the file complete: create it on first run, or backfill new keys.

@@ -4496,6 +4496,10 @@ void set_time_rule(bool by_time, int64_t cut_ms, bool disk, bool tight) {
     st_cv.notify_one();
 }
 
+int64_t stored_bytes() {
+    std::lock_guard<std::mutex> lk(s_mu);
+    return g_st.bytes;
+}
 bool disk_items(std::vector<std::pair<int64_t, int64_t>>* per_min, int64_t* spare) {
     per_min->clear();
     *spare = 0;

@@ -414,6 +414,9 @@ std::atomic<bool> g_db_ready{false};
 std::atomic<double> g_arch_mb{ARCH_DEFAULT_MB};
 std::atomic<int> g_arch_days{0};
 std::atomic<int64_t> g_keep_h{0};
+// (2026-12-28) By size: ONE limit for the store, its archives, the audio and the spectrum (BRG_TOTAL_MB). Always one -
+// 0 only in a text of limits from before it
+std::atomic<double> g_total_mb{TOTAL_DEFAULT_MB};
 std::atomic<bool> g_disk_tight{false};
 const auto g_t_start = std::chrono::steady_clock::now();   // (the disk's log line: seconds since the start - the real clock)        // (fix round 1) By time, the disk under its margin: free pages go back            // (W24) By time: keep the newest this many hours recorded (0: By size)
 std::atomic<int64_t> g_grace_steady{0};     // (unused since round 5: the grace is g_gr's running time)
@@ -473,22 +476,26 @@ std::atomic<bool> g_need_recover{false};    // (the archive thread; the start) a
 std::string g_recover_why;                  // why the last recovery did not complete (under SH().mu)
 constexpr int RECOVER_WAIT = 3;             // passes a failing recovery holds the rotation back at most (round 7)
 // the limits as a string (meta 'lim_applied': the limits the last pass that could delete applied): "mb,arch_mb,days" -
-// and By time (W24) ",keep_h" after them (an older build reads the first three; By size writes the text as before)
+// and By time (W24) ",keep_h" after them (an older build reads the first three). By size since 2026-12-28 the total
+// limit after that, "0,0,days,0,total_mb": the first two act no more
 struct Lims {
     double mb = 0, amb = 0;   // (amb -1: archives on with no size bound - a looser text only)
     int days = 0;
     long long keep_h = 0;     // By time: hours recorded kept (0: By size)
+    double tot = 0;           // By size: the limit of everything (0: a text from before it, By time, a looser text)
 };
 bool lims_parse(const std::string& t, Lims* l) {
     *l = Lims{};
-    const int n = std::sscanf(t.c_str(), "%lf,%lf,%d,%lld", &l->mb, &l->amb, &l->days, &l->keep_h);
+    const int n = std::sscanf(t.c_str(), "%lf,%lf,%d,%lld,%lf", &l->mb, &l->amb, &l->days, &l->keep_h, &l->tot);
     if (n < 3) return false;
     if (n < 4 || l->keep_h < 0) l->keep_h = 0;
+    if (n < 5 || l->keep_h > 0 || !(l->tot > 0)) l->tot = 0;
     return true;
 }
 std::string lims_text(const Lims& l) {
     char b[128];
     if (l.keep_h > 0) snprintf(b, sizeof b, "%.6f,%.6f,%d,%lld", l.mb, l.amb, l.days, l.keep_h);
+    else if (l.tot > 0) snprintf(b, sizeof b, "0,0,%d,0,%.6f", l.days, l.tot);
     else snprintf(b, sizeof b, "%.6f,%.6f,%d", l.mb, l.amb, l.days);
     return b;
 }
@@ -498,12 +505,14 @@ std::string limits_text() {
     l.amb = g_arch_mb.load();
     l.days = g_arch_days.load();
     l.keep_h = g_keep_h.load();
+    if (l.keep_h == 0) l.tot = g_total_mb.load();
     return lims_text(l);
 }
 // per limit the one that deletes less (the grace holds back only what a stricter limit would delete): the store's and
 // the archives' the larger - archives on over off -, the age limit off or the longer; a text that does not parse: the
 // other one. (W24) By time against By size: archives on with no size bound, no age limit, no time limit - nothing
-// deleted that either keeps; both By time: the longer time
+// deleted that either keeps; both By time: the longer time. The total limit against another kind - the separate limits
+// of before it, By time -: the same; two totals: the larger
 std::string looser_text(const std::string& a, const std::string& b) {
     Lims x, y;
     if (!lims_parse(a, &x)) return b;
@@ -513,10 +522,11 @@ std::string looser_text(const std::string& a, const std::string& b) {
     if (x.keep_h > 0 && y.keep_h > 0) {
         o.keep_h = std::max(x.keep_h, y.keep_h);
         o.amb = std::max(x.amb, y.amb);
-    } else if (x.keep_h > 0 || y.keep_h > 0) {
+    } else if (x.keep_h > 0 || y.keep_h > 0 || (x.tot > 0) != (y.tot > 0)) {
         o.amb = -1;
     } else {
         o.amb = std::max(x.amb, y.amb);
+        o.tot = std::max(x.tot, y.tot);
         o.days = x.days == 0 || y.days == 0 ? 0 : std::max(x.days, y.days);
     }
     return lims_text(o);
@@ -528,7 +538,8 @@ std::string looser_text(const std::string& a, const std::string& b) {
 bool deletes_less(const std::string& applied, const std::string& now) {
     Lims a, n;
     if (!lims_parse(applied, &a) || !lims_parse(now, &n)) return false;
-    if (!(n.mb >= a.mb)) return false;
+    if ((n.tot > 0) != (a.tot > 0)) return false;
+    if (!(n.mb >= a.mb) || !(n.tot >= a.tot)) return false;
     if (n.keep_h > 0 || a.keep_h > 0) return n.keep_h > 0 && a.keep_h > 0 && n.keep_h >= a.keep_h;
     const bool arch_ok = a.amb > 0 ? n.amb >= a.amb : n.amb == 0;
     return arch_ok && (n.days == 0 || (a.days != 0 && n.days >= a.days));
@@ -3688,7 +3699,7 @@ struct Worker {
                 // (W24: the audio's size limit not in force while By time is, or a grace between it and By size - known
                 // before the audio store opens; its time cut comes with the first pass)
                 Lims l;
-                aud_by_time = lims_parse(g_gr.on ? looser_text(g_gr.applied, now) : now, &l) && (l.keep_h > 0 || l.amb < 0);
+                aud_by_time = lims_parse(g_gr.on ? looser_text(g_gr.applied, now) : now, &l) && (l.keep_h > 0 || l.amb < 0 || l.tot > 0);
             }
             baud::set_time_rule(aud_by_time, 0);
             tspec::set_time_rule(aud_by_time, 0);
@@ -9771,6 +9782,8 @@ void update_trimmed(sqlite3* ro) {
 // One pass of the rotation and the archives' retention (bearing_rotate.hpp) as the
 // archive thread runs it: ro = its read-only connection to the store; call runs
 // a function on the worker thread and waits for it (false: the worker stops)
+// (By size) the store's own part of the total limit, bytes: past it the oldest moves into the archives
+double live_share(double total_mb) { return static_cast<double>(std::llround(std::min(g_mb.load(), total_mb / 2) * 1e6)); }
 rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<bool(std::function<void()>)>& call) {
     rot::Params p;
     // the limits in force: within the grace after a page's change the ones applied before; when the
@@ -9811,6 +9824,15 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
             p.retain_limit = 0;
             p.arch_days = 0;
             p.keep_s = static_cast<int64_t>(L.keep_h) * 3600;
+            p.disk_bound = true;
+        } else if (L.tot > 0) {
+            // (2026-12-28) one limit for everything: the store moves its oldest into archives past BRG_HIST_MB, or half
+            // the limit when that is less; the archives have no bound of their own (their parts sized by the limit);
+            // over the limit the oldest of all goes - the disk short: the same (rot::disk_cut)
+            p.live_limit = live_share(L.tot);
+            p.arch_limit = static_cast<double>(std::llround(L.tot * 1e6));
+            p.retain_limit = 0;
+            p.arch_days = L.days;
             p.disk_bound = true;
         } else {
             p.arch_limit = static_cast<double>(std::llround(L.amb * 1e6));
@@ -9968,15 +9990,29 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
             if (g_worker) g_worker->grace_count();   // (the count kept now: a start before the next write would lose it)
         });
     // (fix round 1) the disk under its margin, By time: the audio's oldest minutes for the one shortfall
-    bool tight = false;
+    // - and By size everything together over the one limit: the same list (read only then: it walks both files)
+    bool tight = false, over = false;
     if (p.disk_bound && !waits) {
         const int64_t fr = p.free_bytes();
         tight = fr >= 0 && fr < rot::RESERVE + rot::DISK_SLACK;
-        if (tight && !baud::disk_items(&p.aud_min, &p.aud_spare)) p.aud_min.clear();
+        if (L.tot > 0) {
+            p.other_bytes = baud::stored_bytes() + tspec::stored_bytes();
+            double sum = std::max(0.0, rot::used_bytes(ro)) + static_cast<double>(p.other_bytes);
+            {
+                std::lock_guard<std::mutex> lk(SH().mu);
+                for (const auto& f : SH().files)
+                    if (f.ok && f.recorded && !f.missing && f.copy_of.empty() && f.store == SH().store) sum += static_cast<double>(f.bytes);
+            }
+            const double lim = static_cast<double>(std::llround(L.tot * 1e6));
+            over = sum > lim;
+            if (over) p.total_limit = lim;
+        }
+        const bool want = tight || over;
+        if (want && !baud::disk_items(&p.aud_min, &p.aud_spare)) p.aud_min.clear();
         // (the Timeline's spectrum with it: its minutes added to the audio's - the same cut goes for both)
         std::vector<std::pair<int64_t, int64_t>> sm;
         int64_t ss = 0;
-        if (tight && tspec::disk_items(&sm, &ss) && !sm.empty()) {
+        if (want && tspec::disk_items(&sm, &ss) && !sm.empty()) {
             std::map<int64_t, int64_t> all(p.aud_min.begin(), p.aud_min.end());
             for (const auto& [t, b] : sm) all[t] += b;
             p.aud_min.assign(all.begin(), all.end());
@@ -9985,12 +10021,16 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
     }
     g_disk_tight = tight;
     static int64_t disk_at_ms = 0, disk_t = 0;   // (the last disk cut: when, its second - this thread only)
-    p.disk_prev_t = tight ? disk_t : 0;
-    p.disk_hold = tight && disk_at_ms > 0 && steady_ms() - disk_at_ms < rot::DISK_SETTLE_MS;
+    p.disk_prev_t = tight || over ? disk_t : 0;
+    p.disk_hold = (tight || over) && disk_at_ms > 0 && steady_ms() - disk_at_ms < rot::DISK_SETTLE_MS;
     rot::Result r = waits ? rot::Result{} : rot::pass(ro, dir, p);
     if (r.disk_t > 0) disk_at_ms = steady_ms(), disk_t = std::max(disk_t, r.disk_t);
-    if (!tight) disk_t = 0;
-    if (r.disk_t > 0) {
+    // (the total limit's cut holds 10 min: the audio's and the spectrum's deletions, some at a time, end within it)
+    if (!tight && !(L.tot > 0 && disk_at_ms > 0 && steady_ms() - disk_at_ms < 600000)) disk_t = 0;
+    if (r.disk_t > 0 && over)
+        std::cout << "Bearing history: " << r.total / 1000000 << " MB recorded, the limit is " << std::llround(L.tot) << " MB: the oldest before " << utc_text(r.disk_t)
+                  << " go (store " << r.disk_b / 1000000 << " MB, archives " << r.disk_a / 1000000 << " MB, audio and spectrum " << r.disk_au / 1000000 << " MB)" << std::endl;
+    else if (r.disk_t > 0) {
         auto mb = [](int64_t b) {
             char t[32];
             snprintf(t, sizeof t, "%.1f MB", static_cast<double>(b) / 1e6);
@@ -10028,8 +10068,9 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
         // (the audio: the bearings' oldest kept second, or the disk's cut when later - never older than the bearings)
         const int64_t tc = p.keep_s > 0 && r.kept_s >= 0 ? r.cut_s : 0;
         const int64_t dc = std::max(r.disk_t, disk_t);   // (the last disk cut holds while the disk is tight)
-        baud::set_time_rule(L.keep_h > 0 || L.amb < 0, std::max(tc, dc) * 1000, dc > tc, tight);
-        tspec::set_time_rule(L.keep_h > 0 || L.amb < 0, std::max(tc, dc) * 1000, tight, L.keep_h);
+        const bool ruled = L.keep_h > 0 || L.amb < 0 || L.tot > 0;   // (their own size limits act no more)
+        baud::set_time_rule(ruled, std::max(tc, dc) * 1000, dc > tc && tight, tight);
+        tspec::set_time_rule(ruled, std::max(tc, dc) * 1000, tight, L.keep_h);
     }
     if (g_need_recover) {
         std::lock_guard<std::mutex> lk(SH().mu);
@@ -10041,7 +10082,7 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
     g_arch_fail_run = r.arch_failed ? g_arch_fail_run + 1 : (r.archived > 0 ? 0 : g_arch_fail_run);
     arch_status("", 0);
     if (r.archived || r.deleted)
-        std::cout << "Bearing history: " << (p.keep_s > 0 ? "the time limit or the disk" : "the store reached its limit") << " - " << r.archived
+        std::cout << "Bearing history: " << (p.keep_s > 0 ? "the time limit or the disk" : "the size limit") << " - " << r.archived
                   << " part(s) archived, " << r.deleted << " deleted" << std::endl;
     if (r.lost) call([] { if (g_worker) g_worker->set_lost(); });
     // (every pass: the list as the retention saw the folder - a file put there or removed by hand too)
@@ -11051,6 +11092,18 @@ bool set_keep_h(int64_t h, bool from_page) {
     arch_wake();
     return true;
 }
+bool set_total_mb(double mb, bool from_page) {
+    if (!is_finite_value(mb) || mb < TOTAL_MIN_MB || mb > TOTAL_MAX_MB) return false;
+    const bool ch = g_total_mb.exchange(mb) != mb;
+    if (ch && from_page) limit_changed_from_page();
+    if (ch) {
+        std::lock_guard<std::mutex> lk(SH().mu);
+        mark_changed();
+    }
+    arch_wake();
+    return true;
+}
+double total_mb() { return g_total_mb.load(); }
 int64_t keep_h() { return g_keep_h.load(); }
 double arch_mb() { return g_arch_mb.load(); }
 double max_mb() { return g_mb.load(); }
@@ -13001,6 +13054,9 @@ std::string status_message() {
             rate_s = g_wrate.rate_s;
         }
         o << ",\"keep_h\":" << g_keep_h.load() << ",\"rate\":" << rate << ",\"rate_s\":" << rate_s << ",\"rec_s\":" << S.rec_s << ",\"free\":" << S.free;
+        // (2026-12-28) By size: the one limit of everything (its presence tells a page BRG_TOTAL_MB is taken), MB, and
+        // the store's own part of it - past that its oldest moves into the archives
+        o << ",\"total\":{\"mb\":" << num(g_total_mb.load(), 0) << ",\"live\":" << num(live_share(g_total_mb.load()) / 1e6, 0) << "}";
         if (g_keep_h.load() > 0)
             o << ",\"keep\":{\"s\":" << S.keep_kept << ",\"cut\":" << S.keep_cut << ",\"short\":" << (S.keep_short ? "true" : "false") << "}";
     }

@@ -424,11 +424,14 @@ of their own, past which their oldest files are deleted.
   could delete applied (meta `lim_applied`); a start with other limits
   (changed while the receiver was off, or a page changed them and the
   receiver restarted within the grace) begins with a full grace.
-- **By time** (2026-12-21, `BRG_KEEP_H`): instead of the MB limits, the last
+- **One limit** (2026-12-28, `BRG_TOTAL_MB`): By size, the store, its archives,
+  the audio and the spectrum share ONE limit, 1000 MB by default; `BRG_ARCH_MB`,
+  `BRG_AUD_MB` and `BRG_SPEC_MB` act no more. See "One size limit" below.
+- **By time** (2026-12-21, `BRG_KEEP_H`): instead of the size limit, the last
   N hours RECORDED of the store and the archives together (and of the audio);
   the store's `BRG_HIST_MB` still decides what moves into the archives. See
   "By size or by time" below.
-- **Defaults, why**: `BRG_ARCH_MB` 1000 = twice the store: the disk use by
+- **Defaults, why** (until 2026-12-28): `BRG_ARCH_MB` 1000 = twice the store: the disk use by
   default is at most ~1.5 GB (~5 % of a 32 GB card), measured (below) at
   ~3-7 MB per VFO and day at 1 s - a few hundred VFO-days; the user asked
   for rotation instead of deletion, so archives are on. `BRG_ARCH_DAYS` 0:
@@ -7800,10 +7803,61 @@ the six-aircraft ADS-B scene; headless Chromium, real clicks; before = d846a8ee'
 - Unchanged: `t_idheat.py` 45 of 45 (and its `old` run on the older receiver 8 of 8), `t_idday.py` 21 of 21. (A second
   `t_idheat` run on d846a8ee's page stopped at step 3: B's moment a gap, its chip gone - the same defect.)
 
+## One size limit (2026-12-28)
+
+**What.** By size has one limit, **Keep up to N GB** (`BRG_TOTAL_MB:<MB>`, 100 - 1000000, default 1000, persisted as
+`brg_total_mb`), for everything recorded together: the store, its archives, the audio and the spectrum. Past it the
+oldest of all of them goes. Under the limits a table (`drSpaceRender`) says for the bearings (with their archives), the
+audio, the spectrum and the total what is stored and what is added an hour; under it how long the limit lasts and when
+it is full - By time: the most the time kept is expected to use.
+
+**Why.** The user (2026-12-28): "The DOA timeline, audio and spectrum file size limits should probably be reconciled into
+a single total limit when limiting by size. Default 1GB. After which, we delete the oldest as before. We should continue
+to show how much data in MB/hr each uses, including the DoA data which currently does not show that. Then we should show a
+total amount too, and how long the limit will last for. When we choose "by time" limits, it should also show how much disk
+space it expects to use maximum."
+
+**Rules.**
+- **One cut for all.** `arch_pass` (every 60 s, and at once after a change) adds up the store's used bytes, this store's
+  recorded archive files and what the audio's and the spectrum's status say they hold (`stored_bytes`). Over the limit
+  `rot::disk_cut` - the common cut By time already used on a short disk - walks the oldest data of all of them until 95 %
+  of the limit is left, and gives one cut second: the bearings', the audio's and the spectrum's kept data begin together
+  (an archive file goes whole or not at all, so its bearings can reach back further than the audio). Between two passes
+  the recording goes on: over the limit by a minute's writing at most.
+- **The disk short** (under 512 MiB + 50 MiB free): the same cut, the larger of the two needs. Before, By size had no
+  common cut: the audio and the spectrum only stopped at the reserve. When all of it together could not bring back the
+  reserve (another program filled the disk), nothing is deleted for it, By time too: recording stops and says so.
+- **What does not count**: free pages inside the files (they are filled again; past a tenth they go back to the disk),
+  files saved by hand, zips, copies, other stores' archives.
+- **The store's own part**: its oldest moves into the archives past `BRG_HIST_MB` (500) or half the limit when that is
+  less (`total.live`); the archives have no bound of their own, a part holds at most 4 % of the limit. `BRG_ARCH_DAYS`
+  still acts; the page shows its row only while one is set.
+- **A file of settings from before** (no `brg_total_mb`, `settings_store.cpp`): 1000; when one of the four old limits had
+  been raised, or all together are under 1000, their sum - nobody's larger limit is cut to the default. The limits text
+  in the store's meta is `0,0,<days>,0,<total>` then; it differs from the old one, so the first start has the 10-minute
+  grace, with no bound meanwhile. A lower limit from a page: the grace as before.
+- **Compatibility.** The old commands are taken and saved, for an older page and an older build; the status keeps their
+  members. `brg_hist.total` = `{mb, live}` tells a page the limit is there; without it the page shows the old rows.
+- **Two faults of the common cut, found on the way**: it stopped at the store's newest bearings, so with no bearings
+  recorded the audio and the spectrum were not cut; and it ordered by the clock alone, so after a clock set back it named
+  the same rows again and again and freed nothing. Now the store's and the archives' items stand in recording order, and
+  the audio's go past the bearings'. Old-format rows (`leg`) are in the list by the hour and go only up to the cut.
+- **The page's figures** (`bhSpace`): the rates of the last hour (`rate`, `audio.rate_h`, `spectrum.h_bytes`); how long N
+  lasts takes the archives at their measured share of the store's bytes (0.25 until known). By time's figure is what
+  the kept hours take at this rate, or what is stored now when that is more.
+
+**Tests** (scratch `jobs/c76725df/tmp/orch/tot/`): `t_total.py` (a real 112 MB history, limit 50 in a build with a lower
+minimum: 94 -> 47.8 MB, bearings, archives and audio cut together, nothing before the grace ends) 9 of 9; `t_rot.cpp`
+(`rot::pass` alone: a clock set back 20 days, no bearings for an hour, old-format rows) 3 of 3 each; `t_space.py` (the
+settings by clicks, 1600 and 390 px) 16 of 16 each; `upgrade.sh` (new page / receiver before and the reverse, an upgrade
+and back); `lowdisk2.sh` (a 1300 MB disk: 300 MB left - nothing deleted, recording stops; 480 MB left - the oldest 86 MB
+go and recording goes on). Click suites on the same build: `t_journey_m1` 41 of 41, `t_rrec` 75, `t_banner3` 24, `t_tlset`
+19, `t_sets` 14 twice, `t_spec_acc` 13. Not run on a Pi.
+
 ## By size or by time (2026-12-21, work order W24)
 
 **What.** Recording settings has **Limits: By size / By time**. By size (the default) is the MB limits as before
-(`BRG_HIST_MB`, `BRG_ARCH_MB`, `BRG_ARCH_DAYS`, `BRG_AUD_MB`). By time (`BRG_KEEP_H:<h>`, 1 - 876000; the page:
+(`BRG_HIST_MB`, `BRG_ARCH_MB`, `BRG_ARCH_DAYS`, `BRG_AUD_MB`; one limit since 2026-12-28, above). By time (`BRG_KEEP_H:<h>`, 1 - 876000; the page:
 **Keep last** N hours or days) keeps the last N hours recorded of the bearings - the store and the archives together -
 and of the audio; what is older goes, oldest first in recording order. Archives are on in By time (no size or day
 limit of their own); the store's `BRG_HIST_MB` still decides when its oldest moves into an archive. The storage

@@ -92,6 +92,8 @@ int64_t final_ms();                                   // everything up to this w
 bool delete_span(int64_t a_ms, int64_t b_ms, std::shared_ptr<baud::SpanJob> job);
 bool store_writable(std::string* why);
 // the disk's shortfall (By time): the store's bytes per minute, oldest first, and its free pages (baud::disk_items)
+// the store's used bytes, as the status says them (any thread; the total limit counts them)
+int64_t stored_bytes();
 bool disk_items(std::vector<std::pair<int64_t, int64_t>>* per_min, int64_t* spare);
 
 }  // namespace tspec
