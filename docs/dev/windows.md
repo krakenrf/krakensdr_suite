@@ -31,7 +31,9 @@ launcher `krakensdr.exe` (repo root, from `windows/krakensdr.cpp`).
   back through `-ResultFile`; the script's `trap` names the step that failed.
   What it had hidden: `Join-Path 'D:\msys64' ...` is an error on a PC without a
   D: drive, so MSYS2 was never installed there. Paths that may be on a missing
-  drive are joined as strings; only the Windows drive is looked at and used
+  drive are joined as strings; only the Windows drive is looked at and used.
+  Then `New-Item -Force 'C:\'` ("not of a legal form" in Windows PowerShell 5.1,
+  fine in PowerShell 7): PowerShell 7 does not stand in for 5.1 in such tests
   Tested 2026-12-29 with the batch file under Wine and the script in PowerShell
   7 on Linux, not on Windows itself
 - `krakensdr.exe`: Windows Terminal split (`wt -w krakensdr new-tab ... ;

@@ -104,9 +104,9 @@ function Find-Msys2 {
 function Invoke-Msys([string]$root, [string]$cmd) {
     $env:MSYSTEM = 'UCRT64'
     $env:CHERE_INVOKING = '1'
-    # Out-Host: shown, and not part of what the function returns
-    & (Join-Path $root 'usr\bin\bash.exe') -lc $cmd | Out-Host
-    return $LASTEXITCODE
+    # straight to the console; the caller reads $LASTEXITCODE. Not through a
+    # pipe: pacman's key agent stays running and would hold it open for ever
+    & (Join-Path $root 'usr\bin\bash.exe') -lc $cmd
 }
 
 $root = Find-Msys2
@@ -123,7 +123,6 @@ if (-not $root) {
         exit 1
     }
     $parent = Split-Path $root -Parent
-    $leaf = Split-Path $root -Leaf
     Say "==> MSYS2 not found - installing it to $root (the build toolchain, ~1 GB with the packages)"
     $Step = 'making a temporary folder'
     $tmp = Join-Path $env:TEMP ('msys2-' + [guid]::NewGuid().ToString('N'))
@@ -142,12 +141,22 @@ if (-not $root) {
         throw "the MSYS2 archive did not unpack (exit code $LASTEXITCODE)"
     }
     $Step = "moving MSYS2 to $root"
-    New-Item -ItemType Directory -Force $parent | Out-Null
+    # only a missing one: Windows PowerShell can't "create" C:\, -Force or not
+    # ("The path is not of a legal form")
+    if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force $parent | Out-Null }
+    $src = Join-Path $tmp 'msys64'
     if (Test-Path $root) {
         # an (empty) folder the user named: the files go into it
-        Get-ChildItem -Force (Join-Path $tmp 'msys64') | Move-Item -Destination $root
+        Copy-Item (Join-Path $src '*') $root -Recurse -Force
     } else {
-        Move-Item (Join-Path $tmp 'msys64') (Join-Path $parent $leaf)
+        # a move fails to another drive, and while a virus scanner holds a file
+        try { Move-Item $src $root }
+        catch {
+            Say "   could not move it ($($_.Exception.Message)) - copying it"
+            # a half copy would pass for an MSYS2 the next time
+            try { Copy-Item $src $root -Recurse -Force }
+            catch { Remove-Item -Recurse -Force -LiteralPath $root -ErrorAction SilentlyContinue; throw }
+        }
     }
     # only a leftover: a file a virus scanner still holds must not stop the build
     Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue
@@ -160,12 +169,12 @@ if (-not $root) {
     # first start: keyring + profile, then the core update (twice: the first
     # one may update pacman / the msys runtime itself and stop there)
     $Step = "starting MSYS2 for the first time ($root\usr\bin\bash.exe)"
-    $code = Invoke-Msys $root 'exit 0'
-    if ($code -ne 0) { throw "its bash ended with exit code $code" }
+    Invoke-Msys $root 'exit 0'
+    if ($LASTEXITCODE -ne 0) { throw "its bash ended with exit code $LASTEXITCODE" }
     $Step = 'updating MSYS2 (pacman -Syuu)'
-    Invoke-Msys $root 'pacman -Syuu --noconfirm' | Out-Null
-    $code = Invoke-Msys $root 'pacman -Syuu --noconfirm'
-    if ($code -ne 0) { Say "   ! MSYS2 could not be updated (pacman exit code $code, its error is above) - going on" }
+    Invoke-Msys $root 'pacman -Syuu --noconfirm'
+    Invoke-Msys $root 'pacman -Syuu --noconfirm'
+    if ($LASTEXITCODE -ne 0) { Say "   ! MSYS2 could not be updated (pacman exit code $LASTEXITCODE, its error is above) - going on" }
     Say "   MSYS2 installed: $root"
 } elseif (-not $NoUpdate) {
     Say "==> Using MSYS2 at $root"

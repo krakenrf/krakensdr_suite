@@ -299,6 +299,8 @@ def windows_build():
     wrong += ['a download without -UseBasicParsing (may ask first)' for x in ps1.split('\n')
               if 'Invoke-WebRequest' in x and '-UseBasicParsing' not in x]
     result('build_windows.bat shows the errors', wrong)
+    result('setup_msys2.ps1 does not create a drive root', [x.strip() for x in ps1.split('\n')
+           if re.search(r'New-Item.*\$parent', x) and 'Test-Path' not in x])
     # Join-Path is an error for a drive the PC does not have (D: on most): MSYS2 was not installed there
     body = re.search(r'function Test-Msys2\b.*', ps1)
     result('setup_msys2.ps1 works without a D: drive', [] if body and 'Join-Path' not in body.group(0) and not re.search(r"['\"][D-Z]:", ps1)
