@@ -7,7 +7,8 @@
 #
 #   MSYS2_ROOT=<folder>  use / install MSYS2 there, as it is (default: an
 #                        existing %LOCALAPPDATA%\msys64 or C:\msys64 that is
-#                        this account's, else a new C:\msys64)
+#                        this account's, else a new C:\msys64; C: = the drive
+#                        Windows is on)
 param([switch]$NoUpdate, [string]$ResultFile)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -17,6 +18,7 @@ function Say([string]$m) { [Console]::Error.WriteLine($m) }
 # any error that stops the script: what it was doing, and the error itself
 $Step = 'looking for MSYS2'
 $tmp = $null
+$Default = "$env:SystemDrive\msys64"
 trap {
     Say ""
     Say "Error while $($Step):"
@@ -68,7 +70,8 @@ function Get-Trust([string]$root) {
     return 'mine'
 }
 
-function Test-Msys2([string]$root) { return Test-Path (Join-Path $root 'usr\bin\bash.exe') }
+# not Join-Path: it stops with an error for a drive this PC does not have
+function Test-Msys2([string]$root) { return Test-Path -LiteralPath "$root\usr\bin\bash.exe" }
 
 function Find-Msys2 {
     # named by the user: used as it is (and installed there when missing)
@@ -76,9 +79,8 @@ function Find-Msys2 {
         if (Test-Msys2 $env:MSYS2_ROOT) { return $env:MSYS2_ROOT }
         return $null
     }
-    # this account's own folder first; D:\msys64 only through MSYS2_ROOT (any
-    # account can create it too, and it may be a removable drive)
-    foreach ($c in (Join-Path $env:LOCALAPPDATA 'msys64'), 'C:\msys64') {
+    # this account's own folder first; other drives only through MSYS2_ROOT
+    foreach ($c in "$env:LOCALAPPDATA\msys64", $Default) {
         if (-not (Test-Msys2 $c)) { continue }
         $trust = Get-Trust $c
         if ($trust -eq 'mine') { return $c }
@@ -109,14 +111,7 @@ function Invoke-Msys([string]$root, [string]$cmd) {
 
 $root = Find-Msys2
 if (-not $root) {
-    # no second MSYS2 behind the back of one in D:\msys64 either
-    if (-not $env:MSYS2_ROOT -and (Test-Msys2 'D:\msys64')) {
-        Say "Error: D:\msys64 holds an MSYS2, which is only used when named (any account can create it, and"
-        Say "       it may be a removable drive): set MSYS2_ROOT=D:\msys64 to build with it, or"
-        Say "       MSYS2_ROOT=C:\msys64 to install a new one there, and run build_windows.bat again."
-        exit 1
-    }
-    $root = if ($env:MSYS2_ROOT) { $env:MSYS2_ROOT } else { 'C:\msys64' }
+    $root = if ($env:MSYS2_ROOT) { $env:MSYS2_ROOT } else { $Default }
     # never into a folder that is there already (refused above, or not an
     # MSYS2): one someone else made would stay theirs. Only an empty one the
     # user named

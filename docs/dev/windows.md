@@ -29,6 +29,9 @@ launcher `krakensdr.exe` (repo root, from `windows/krakensdr.cpp`).
   `for /f`): powershell.exe writes its errors and prompts to stdout, so a failed
   MSYS2 install showed only "could not be found or installed". The folder comes
   back through `-ResultFile`; the script's `trap` names the step that failed.
+  What it had hidden: `Join-Path 'D:\msys64' ...` is an error on a PC without a
+  D: drive, so MSYS2 was never installed there. Paths that may be on a missing
+  drive are joined as strings; only the Windows drive is looked at and used
   Tested 2026-12-29 with the batch file under Wine and the script in PowerShell
   7 on Linux, not on Windows itself
 - `krakensdr.exe`: Windows Terminal split (`wt -w krakensdr new-tab ... ;

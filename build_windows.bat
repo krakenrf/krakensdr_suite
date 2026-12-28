@@ -27,7 +27,7 @@ if exist "%MSYS2_RESULT%" (
 if not defined MSYS2_DIR (
     echo.
     echo Error: MSYS2 could not be found or installed, exit code %CODE% - the reason is above.
-    echo You can also install it yourself: https://www.msys2.org, into C:\msys64, then
+    echo You can also install it yourself: https://www.msys2.org, into %SystemDrive%\msys64, then
     echo run build_windows.bat again. More in WINDOWS.md, Troubleshooting.
     goto :fail
 )
