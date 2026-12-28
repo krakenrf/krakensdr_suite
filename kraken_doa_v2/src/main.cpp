@@ -429,7 +429,7 @@ int main(int argc, char* argv[]) {
         } else if (c.rfind("BRG_SPEC_RATE:", 0) == 0) {
             char* end = nullptr;
             const long v = std::strtol(c.c_str() + 14, &end, 10);
-            if (end == c.c_str() + 14 || *end != 0 || v < 1 || v > 1000 || !tspec::set_rate(static_cast<int>(v))) tspec::set_rate(1);
+            if (end == c.c_str() + 14 || *end != 0 || v < 1 || v > 1000 || !tspec::set_rate(static_cast<int>(v))) tspec::set_rate(tspec::DEFAULT_RATE);
         } else if (c.rfind("BRG_SPEC_RAM:", 0) == 0) {
             tspec::set_ram(std::atoi(c.c_str() + 13) != 0);
         } else if (c.rfind("BRG_SPEC:", 0) == 0) {

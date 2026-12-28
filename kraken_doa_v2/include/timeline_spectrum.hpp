@@ -35,6 +35,7 @@ constexpr int64_t RAM_KEEP_MS = 30LL * 60 * 1000;     // the memory: the last 30
 constexpr int64_t FETCH_MAX_MS = 6LL * 3600 * 1000;   // one question of the route at most
 constexpr int64_t FILE_MS = 3600LL * 1000;            // one .ksp file of a zip spans at most this
 constexpr int MAX_VFOS = 32;
+constexpr int DEFAULT_RATE = 5;   // lines a second (settings_store.cpp: the same; also for a bad saved value)
 bool rate_ok(int n);                                  // 1, 2, 5, 10 or 20
 
 // startup (main.cpp): the persisted settings first, then start(); stop() at shutdown writes what is pending

@@ -90,7 +90,7 @@ int64_t ram_keep_ms() {
 
 std::atomic<bool> g_on{false}, g_ram{false};
 std::atomic<double> g_mb{DEFAULT_MB};
-std::atomic<int> g_rate{1};
+std::atomic<int> g_rate{DEFAULT_RATE};
 std::atomic<bool> g_by_time{false}, g_tight{false};
 std::atomic<int64_t> g_keep_cut_ms{0}, g_keep_h{0};
 std::atomic<bool> g_running{false}, g_restored{false};

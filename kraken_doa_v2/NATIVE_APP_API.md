@@ -532,9 +532,9 @@ went under at each moment.
 | `BRG_AUD_MB:<MB>` | Size limit of the audio store, 20-100000 (default 500, persisted, clamped): past it the oldest audio is deleted, never the last 60 s. |
 | `BRG_AUD_KBPS:<kbit/s>` | Audio quality (2026-12-18): the Opus bitrate of what is recorded from now on - a whole number 6-64 (default 16, persisted; anything else refused with a reason, not clamped). Applies at once, also to a VFO whose squelch is open (from its next 20 ms packet); audio already stored keeps its bitrate - a stretch may change bitrate from one packet to the next (every Opus packet is self-describing: a decoder needs nothing). The page offers 8, 12, 16, 24, 32, 64. |
 | `BRG_AUD_DELETE` | Delete all audio recorded before the command (also what is still on its way to the store). Refused during a playback. `BRG_HIST_DELETE` also deletes the audio of the tracks it deletes. |
-| `BRG_SPEC:<0\|1>` | Record the main display's spectrum for the Timeline (default 0, persisted; `docs/dev/timeline-spectrum.md`). |
-| `BRG_SPEC_MB:<MB>` | Its size limit, 20-100000 (default 500, persisted, clamped): past it the oldest lines are deleted, never the last 60 s. |
-| `BRG_SPEC_RATE:<n>` | Lines a second: 1, 2, 5, 10 or 20 (default 1, persisted; anything else refused). A line is the largest value of every 50 ms tick since the line before. |
+| `BRG_SPEC:<0\|1>` | Record the main display's spectrum for the Timeline (default 1, persisted; `docs/dev/timeline-spectrum.md`). |
+| `BRG_SPEC_MB:<MB>` | Its own size limit until 2026-12-28, 20-100000 (default 500, persisted, clamped); acts no more: `BRG_TOTAL_MB`. |
+| `BRG_SPEC_RATE:<n>` | Lines a second: 1, 2, 5, 10 or 20 (default 5, persisted; anything else refused). A line is the largest value of every 50 ms tick since the line before. |
 | `BRG_SPEC_RAM:<0\|1>` | Keep the last 30 minutes at 20 lines a second in memory (default 0, persisted; lost at a restart or when switched off). |
 | `BRG_SPEC_DELETE` | Delete every line, stored and in memory. Refused during a playback. `BRG_HIST_DELETE:-1` does it too. |
 | `BRG_AUD_Q:<req>:<track>:<t0_ms>:<t1_ms>` | `{"brg_aud":{req, track, t0, t1, res, final, runs:[[a_ms, b_ms], ...]}}` to this connection: where audio of the track exists in `[t0, t1)` (<= 2000 entries, stretches closer than `res` ms merged). One question per connection waits; a newer one replaces it. A malformed question gets no answer. |

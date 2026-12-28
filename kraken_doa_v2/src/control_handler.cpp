@@ -2825,8 +2825,8 @@ void ControlHandler::handle_message_impl(string_view message) {
         if (sv.empty() || r.ec != std::errc() || r.ptr != sv.data() + sv.size() || !tspec::rate_ok(v)) {
             const string why = "Spectrum lines a second must be 1, 2, 5, 10 or 20.";
             if (!g_replaying_settings.load()) throw CommandRejected(why);
-            cerr << "Settings: brg_spec_rate is not valid, using 1. " << why << endl;
-            v = 1;
+            cerr << "Settings: brg_spec_rate is not valid, using " << tspec::DEFAULT_RATE << ". " << why << endl;
+            v = tspec::DEFAULT_RATE;
         }
         tspec::set_rate(v);
         set_applied("BRG_SPEC_RATE:", v, 0);

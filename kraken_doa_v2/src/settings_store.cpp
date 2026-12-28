@@ -186,11 +186,11 @@ bool write_file_atomic(const char* path, const std::string& data) {
         {"brg_aud_mb",               "BRG_AUD_MB:",               VType::NUMBER, "500"},
         // ... and its Opus bitrate, kbit/s ("Audio quality"; BRG_AUD_KBPS in config.hpp is the default)
         {"brg_aud_kbps",             "BRG_AUD_KBPS:",             VType::NUMBER, "16"},
-        // the Timeline's spectrum (timeline_spectrum.sqlite): recording on (off by default), its size limit (MB), lines a
+        // the Timeline's spectrum (timeline_spectrum.sqlite): recording on (on by default), its size limit (MB), lines a
         // second; the last 30 minutes in memory (off by default)
-        {"brg_spec_enabled",         "BRG_SPEC:",                 VType::BOOL,   "0"},
+        {"brg_spec_enabled",         "BRG_SPEC:",                 VType::BOOL,   "1"},
         {"brg_spec_mb",              "BRG_SPEC_MB:",              VType::NUMBER, "500"},
-        {"brg_spec_rate",            "BRG_SPEC_RATE:",            VType::NUMBER, "1"},
+        {"brg_spec_rate",            "BRG_SPEC_RATE:",            VType::NUMBER, "5"},
         {"brg_spec_ram",             "BRG_SPEC_RAM:",             VType::BOOL,   "0"},
         // 📻 Saved-frequency scan (sf_scanner.hpp): squelch (dB over the
         // noise floor), dwell per band, delay after a transmission, longest

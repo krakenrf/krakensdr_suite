@@ -16,17 +16,18 @@ over the noise floor, 0 - 120 dB as u8, the spectrum views' scale). Not in indep
 while a debug playback runs. A LINE is, per point, the largest value of the 50 ms ticks since the line before (a burst is
 never lost). 2048 points over the whole band (`TSPEC_POINTS`, config.hpp; max-pooled as `build_spectrum_view` does).
 
-Two keepers, independent of each other, both off by default:
-- **Store** (`BRG_SPEC`): `timeline_spectrum.sqlite`, `BRG_SPEC_RATE` lines a second.
-- **Memory** (`BRG_SPEC_RAM`): the last 30 minutes at 20 lines a second, compressed, lost at a restart or when switched off.
+Two keepers, independent of each other:
+- **Store** (`BRG_SPEC`): `timeline_spectrum.sqlite`, `BRG_SPEC_RATE` lines a second. On by default, 5 lines a second, since
+  2026-12-28 (the user: "Default spectrum to ON, 5 lines a second"; before: off, 1). A saved setting stays as it is.
+- **Memory** (`BRG_SPEC_RAM`): the last 30 minutes at 20 lines a second, compressed, lost at a restart or when switched off. Off by default.
 
 ## 2. Commands (control handler; persisted; echoed like BRG_AUD's)
 
 | Command | Setting key | Values, default |
 |---|---|---|
-| `BRG_SPEC:0\|1` | `brg_spec_enabled` | 0 |
+| `BRG_SPEC:0\|1` | `brg_spec_enabled` | 1 |
 | `BRG_SPEC_MB:<MB>` | `brg_spec_mb` | 20 - 100000, 500 (clamped as BRG_AUD_MB). Acts no more since 2026-12-28: `BRG_TOTAL_MB` (bearing-history.md "One size limit") |
-| `BRG_SPEC_RATE:<n>` | `brg_spec_rate` | 1, 2, 5, 10 or 20 lines a second, 1 (anything else refused; a bad saved value: 1) |
+| `BRG_SPEC_RATE:<n>` | `brg_spec_rate` | 1, 2, 5, 10 or 20 lines a second, 5 (anything else refused; a bad saved value: 5) |
 | `BRG_SPEC_RAM:0\|1` | `brg_spec_ram` | 0 |
 | `BRG_SPEC_DELETE` | - | every stored line and the memory; refused while a playback runs |
 
