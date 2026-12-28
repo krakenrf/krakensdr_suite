@@ -1401,18 +1401,26 @@ void DataReceiver::decimation_processor_thread() {
                         float w2[DOA_NUM_ELEMENTS], noise_hz_db = std::numeric_limits<float>::quiet_NaN();
                         inst->beamformer->getNoiseWeights(w2);
                         const int fft_n = current_fft_size.load(std::memory_order_relaxed);
-                        double sum = 0, w_all = 0, w_known = 0;
+                        // (only the tuners shown have a spectrum, so a noise figure: the others count
+                        // as the mean of those - diversity may be on any of them)
+                        double sum = 0, w_unknown = 0, known = 0;
+                        int n_known = 0;
                         for (int k = 0; k < DOA_NUM_ELEMENTS; k++) {
                             float db;
-                            w_all += w2[k];
-                            if (!(w2[k] > 0) || !nfloor::bin_noise_db(k, fft_n, &db)) continue;
-                            sum += w2[k] * std::pow(10.0, db / 10.0);
-                            w_known += w2[k];
+                            if (!nfloor::bin_noise_db(k, fft_n, &db)) {
+                                w_unknown += w2[k];
+                                continue;
+                            }
+                            const double noise = std::pow(10.0, db / 10.0);
+                            sum += w2[k] * noise;
+                            known += noise;
+                            n_known++;
                         }
+                        if (n_known) sum += w_unknown * known / n_known;
                         // (the decimator's gain is SAMPLE_RATE / bandwidth: SharedDecimator::planStages)
                         const double gain = SAMPLE_RATE / std::max(1.0, static_cast<double>(result.decimated_data.bandwidth_hz));
                         if (sum > 0)
-                            noise_hz_db = static_cast<float>(10.0 * std::log10(sum * w_all / w_known * fft_n / SAMPLE_RATE * gain * gain));
+                            noise_hz_db = static_cast<float>(10.0 * std::log10(sum * fft_n / SAMPLE_RATE * gain * gain));
 
                         FFTProcessor::process_beamformed_fft(
                             inst->beamformed_fft,

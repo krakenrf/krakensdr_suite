@@ -30,7 +30,8 @@ channel for audio, decoders, Voice to Text and the recorder.
 - **The squelch's 0 dB** (`FFTProcessor::beam_floor_db`, also the overlay's):
   the beam spectrum's 10th percentile, or where it is lower the tuners' own
   noise (`nfloor::bin_noise_db`) x the sum of |weight|^2 x the decimator's
-  gain (SAMPLE_RATE / bandwidth)^2.
+  gain (SAMPLE_RATE / bandwidth)^2. A tuner without a spectrum counts as the
+  mean of those with one (`DIVERSITY` may be on any antenna).
 - FREQ_DAS keeps up to 255 samples between blocks: dropped when `stream_pos`
   does not go on where it ended.
 

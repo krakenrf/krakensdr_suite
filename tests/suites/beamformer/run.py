@@ -145,6 +145,15 @@ def full(port):
         c.send('BEAMFORMING_MODE:' + m)
         c.wait(lambda: beam(c).get('mode') == m, 20, m)
         check('%s: a signal that fills the VFO opens the squelch' % m, waits(c, lambda: is_open(c), 10), 'level 15 dB')
+        if m == 'DIVERSITY':        # (equally good antennas: it changes between them)
+            seen = {}
+            for _ in range(100):
+                n = c.n
+                c.wait(lambda: c.n > n + 2, 20, 'a status')
+                k = beam(c).get('selected_channel')
+                seen.setdefault(k, []).append(is_open(c))
+            check('DIVERSITY: open on whichever antenna it is', len(seen) > 1 and all(all(v[3:]) for v in seen.values()),
+                  {k: '%d of %d' % (sum(v), len(v)) for k, v in seen.items()})
         r.scene(scene(None))
         check('%s: noise closes it' % m, waits(c, lambda: not is_open(c), 10))
     finish('a full VFO', r, c)
