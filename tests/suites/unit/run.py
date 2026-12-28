@@ -15,6 +15,7 @@ RUN_ARGS = {'sigclass_rules': ['20000', '12345']}
 # name, folder, compiler arguments (as in the head of each source file)
 TESTS = [
     ('sigclass_rules', K, '-O2 -pthread -Iinclude tools/sigclass_rules_test.cpp src/sigclass/tracker.cpp'),
+    ('geomag', K, '-O2 -Iinclude tools/geomag_test.cpp'),
     ('trunk_text', K, '-O2 -Iplugins/sdk tools/trunk_text_test.cpp'),
     ('auto_lead', K, '-O2 -Iinclude tools/auto_lead_test.cpp'),
     ('afc_mixer', K, '-O3 -ffast-math -fno-finite-math-only -march=native -Iinclude tools/afc_mixer_test.cpp'),

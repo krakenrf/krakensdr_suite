@@ -405,7 +405,7 @@ static int bh_status_effect(string_view m) {
         m.starts_with("BRG_ARCH_MB:") || m.starts_with("BRG_ARCH_DAYS:") || m.starts_with("BRG_KEEP_H:") || m.starts_with("BRG_TOTAL_MB:") || m.starts_with("BRG_AUD:") || m.starts_with("BRG_AUD_MB:") ||
         m.starts_with("BRG_AUD_KBPS:") || m.starts_with("BRG_SPEC") || m.starts_with("BRG_REC_") || m.starts_with("LOG_INTERVAL:") || m.starts_with("LOG_GATE:") ||
         m.starts_with("LOG_GATE_M:") || m.starts_with("LOG_GATE_SQL:") || m.starts_with("LOG_START") || m.starts_with("LOG_STOP") || m.starts_with("LOCATION_SOURCE:") ||
-        m.starts_with("STATIC_LOCATION:") || m.starts_with("GPS_HEADING:"))
+        m.starts_with("PHONE_USE:") || m.starts_with("STATIC_LOCATION:") || m.starts_with("GPS_HEADING:"))
         return 2;
     return 0;
 }
@@ -2162,6 +2162,13 @@ void ControlHandler::handle_message_impl(string_view message) {
         station_info.setSource(ls);
         cout << "Location source set to '" << src << "'" << endl;
     }
+    // What the location source Phone takes from the phone (mobile_pos.hpp): its GPS, both, or the
+    // compass at the typed position. The pages draw it from {"phone_pos"}
+    else if (message.starts_with("PHONE_USE:")) {
+        const string v(message.substr(10));
+        if (!mobilepos::set_use(v)) throw CommandRejected("phone use must be gps, both or compass");
+        cout << "Phone: uses its " << (v == "gps" ? "GPS" : v == "both" ? "GPS and compass" : "compass at the typed position") << endl;
+    }
     else if (message.starts_with("STATIC_LOCATION:")) {
         // Format: <lat>,<lon>,<heading>. A malformed value throws in stod and is
         // caught by handle_websocket_message (state left unchanged).
@@ -3852,7 +3859,7 @@ string ControlHandler::apply_command(string_view message) {
         if (offmap::is_command(message))
             return offmap::handle_command(message, from_page && !g_replaying_settings.load());
         // The location source Phone (mobile_pos.cpp, docs/dev/navigation.md section 12):
-        // PHONE_FEED / PHONE_FIX from a page's own socket only - never the replay, the
+        // PHONE_FEED / PHONE_FIX / PHONE_HDG from a page's own socket only - never the replay, the
         // assistant, a scanner; not persisted, not echoed, never printed (a fix is a
         // position); answered by {"phone_pos":...}. GET_PHONE: from anyone
         if (mobilepos::is_command(message))

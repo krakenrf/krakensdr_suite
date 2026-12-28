@@ -1,4 +1,4 @@
-// The location source Phone: a page's Geolocation as the station's position
+// The location source Phone: a page's Geolocation and compass as the station's position and heading
 // (docs/dev/navigation.md section 12; docs/dev/nav-phone-position.md).
 #include "mobile_pos.hpp"
 
@@ -11,6 +11,7 @@
 #include <sstream>
 
 #include "config.hpp"
+#include "geomag.hpp"
 #include "globals.hpp"
 #include "station_info.hpp"
 #include "networking/websocket_server.hpp"
@@ -30,7 +31,12 @@ int64_t epoch_ms() {
 constexpr int64_t MAX_AGE_MS = static_cast<int64_t>(MOBILE_POS_MAX_AGE_S) * 1000;
 constexpr int64_t STATE_MIN_MS = 1000;   // a change is told at most once a second (rule M10)
 
+// what the station takes from the phone (PHONE_USE:, rule M21)
+enum class Use { GPS, BOTH, COMPASS };
+const char* use_word(Use u) { return u == Use::GPS ? "gps" : u == Use::BOTH ? "both" : "compass"; }
+
 struct State {
+    Use use = Use::GPS;
     // the feeder: the page's own id (random, per page load), its browser's id
     // (random, kept by the browser), the socket its claim came on
     std::string page, dev;
@@ -46,6 +52,14 @@ struct State {
     int64_t seen_ms = 0;
     double seen_t = NAN;
     double acc = NAN;
+    // the last compass heading: hdg from true north (NaN: not a heading for the station -
+    // no position to correct it at yet, or a recording plays)
+    bool hdg_seen = false;
+    int64_t hdg_ms = 0;
+    double hdg = NAN;
+    // where the declination is taken: the last position of this feeder, also after it was lost
+    bool at_known = false;
+    double at_lat = 0, at_lon = 0;
     // what the pages were told last
     uint64_t seq = 0;
     std::string told;             // the state without seq / ack
@@ -79,8 +93,14 @@ bool num(const std::string& j, const char* key, double& out, bool& bad) {
     return true;
 }
 
+const char* compass_word(const State& s, int64_t now) {
+    if (s.page.empty() || s.use == Use::GPS || !s.hdg_seen) return "none";
+    return now - s.hdg_ms > MAX_AGE_MS ? "lost" : "ok";
+}
+
 const char* state_word(const State& s, int64_t now) {
     if (s.page.empty()) return "none";
+    if (s.use == Use::COMPASS) return s.hdg_seen ? compass_word(s, now) : "waiting";
     if (!s.seen) return "waiting";
     if (now - s.seen_ms > MAX_AGE_MS) return "lost";
     return (is_finite_value(s.acc) && s.acc <= MOBILE_POS_MAX_ACC_M) ? "ok" : "poor";
@@ -90,9 +110,10 @@ const char* state_word(const State& s, int64_t now) {
 std::string body(const State& s, int64_t now) {
     const char* w = state_word(s, now);
     std::string acc = "null";
-    if (s.seen && is_finite_value(s.acc) && (w[0] == 'o' || w[0] == 'p'))
+    if (s.use != Use::COMPASS && s.seen && is_finite_value(s.acc) && (w[0] == 'o' || w[0] == 'p'))
         acc = std::to_string(static_cast<long long>(std::llround(std::min(s.acc, 1e6))));
-    return std::string("\"feeder\":\"") + s.page + "\",\"dev\":\"" + s.dev + "\",\"state\":\"" + w + "\",\"acc\":" + acc;
+    return std::string("\"feeder\":\"") + s.page + "\",\"dev\":\"" + s.dev + "\",\"state\":\"" + w + "\",\"acc\":" + acc +
+           ",\"use\":\"" + use_word(s.use) + "\",\"cmp\":\"" + compass_word(s, now) + "\"";
 }
 
 std::string message(State& s, int64_t now, const std::string& ack) {
@@ -117,6 +138,8 @@ void clear_feeder(State& s) {
     s.seen = false;
     s.acc = NAN;
     s.good_t = s.seen_t = NAN;
+    s.hdg_seen = s.at_known = false;
+    s.hdg = NAN;
 }
 
 // a change since the pages were last told: now, or at the next tick (uWS loop)
@@ -212,6 +235,7 @@ std::string take_fix(const std::string& j, bool from_page) {
     {
         std::lock_guard<std::mutex> lk(mu);
         if (S.page != page || S.sock != g_cur_sock) return "Another device gives the position";
+        if (S.use == Use::COMPASS) return "";   // (sent before the page heard of the choice)
         const int64_t now = steady_ms();
         const bool repeat = S.seen && t == S.seen_t;
         S.seen = true;
@@ -255,7 +279,44 @@ std::string take_fix(const std::string& j, bool from_page) {
                 S.have_good = true;
                 S.good_ms = now;
                 S.good_t = t;
+                S.at_known = true;
+                S.at_lat = lat;
+                S.at_lon = lon;
             }
+        }
+    }
+    tell_if_changed();
+    return "";
+}
+
+// the phone's compass: degrees from magnetic north, as every phone gives it. The
+// heading kept is from true north: turned by the declination at the station (rule M22)
+std::string take_heading(const std::string& j, bool from_page) {
+    if (!from_page || g_cur_sock == 0) return "Only a page can give the heading";
+    if (station_info.getSource() != LocationSource::MOBILE) return "The location is not Phone";
+    std::string page;
+    if (!json_find(j, "page", page) || !id_ok(page, 8, 32)) return "bad heading";
+    bool bad = false;
+    double mag = NAN;
+    if (!num(j, "mag", mag, bad) || bad || mag < 0 || mag > 360) return "bad heading";
+    const bool overridden = station_info.overridden();   // a recording plays (rule M8)
+    double lat = 0, lon = 0, typed_heading = 0;
+    station_info.getStatic(lat, lon, typed_heading);
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        if (S.page != page || S.sock != g_cur_sock) return "Another device gives the position";
+        if (S.use == Use::GPS) return "";   // (sent before the page heard of the choice)
+        S.hdg_seen = true;
+        S.hdg_ms = steady_ms();
+        const bool at = S.use == Use::COMPASS ? !(lat == 0.0 && lon == 0.0) : S.at_known;
+        if (S.use == Use::BOTH) {
+            lat = S.at_lat;
+            lon = S.at_lon;
+        }
+        S.hdg = NAN;
+        if (at && !overridden) {
+            const double h = std::fmod(mag + geomag::declination(lat, lon, 0.0, geomag::year_now()) + 720.0, 360.0);
+            if (is_finite_value(h)) S.hdg = h;
         }
     }
     tell_if_changed();
@@ -268,7 +329,7 @@ PageSocket::PageSocket(uint64_t id) : prev_(g_cur_sock) { g_cur_sock = id; }
 PageSocket::~PageSocket() { g_cur_sock = prev_; }
 
 bool is_command(std::string_view m) {
-    return m.starts_with("PHONE_FEED:") || m.starts_with("PHONE_FIX:") || m == "GET_PHONE";
+    return m.starts_with("PHONE_FEED:") || m.starts_with("PHONE_FIX:") || m.starts_with("PHONE_HDG:") || m == "GET_PHONE";
 }
 
 std::string handle_command(std::string_view m, bool from_page) {
@@ -285,11 +346,45 @@ std::string handle_command(std::string_view m, bool from_page) {
         if (m.size() > 512) return "bad request";
         if (m.starts_with("PHONE_FEED:")) return feed(std::string(m.substr(11)), from_page);
         if (m.starts_with("PHONE_FIX:")) return take_fix(std::string(m.substr(10)), from_page);
+        if (m.starts_with("PHONE_HDG:")) return take_heading(std::string(m.substr(10)), from_page);
     } catch (...) {
         // (never the command itself in a log line: it holds a position)
         return "bad request";
     }
     return "unknown command";
+}
+
+bool set_use(std::string_view v) {
+    Use u;
+    if (v == "gps") u = Use::GPS;
+    else if (v == "both") u = Use::BOTH;
+    else if (v == "compass") u = Use::COMPASS;
+    else return false;
+    std::string out;
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        // what is not used any more counts no longer; the feeder stays
+        if (u == Use::GPS) {
+            S.hdg_seen = false;
+            S.hdg = NAN;
+        }
+        if (u == Use::COMPASS) {
+            S.have_good = S.seen = S.at_known = false;
+            S.g = GpsFix{};
+            S.course = GpsCourseMemo{};
+            S.acc = S.good_t = S.seen_t = NAN;
+        }
+        S.use = u;
+        out = message(S, steady_ms(), "");
+    }
+    WebSocketServer::broadcast_json_message(out);
+    return true;
+}
+
+bool typed_position() {
+    if (station_info.getSource() != LocationSource::MOBILE) return false;
+    std::lock_guard<std::mutex> lk(mu);
+    return S.use == Use::COMPASS;
 }
 
 void socket_closed(uint64_t id) {
@@ -312,12 +407,28 @@ std::string state_message() {
 
 GpsFix fix() {
     if (station_info.getSource() != LocationSource::MOBILE) return GpsFix{};
+    double lat = 0, lon = 0, typed_heading = 0;
+    station_info.getStatic(lat, lon, typed_heading);
     std::lock_guard<std::mutex> lk(mu);
-    if (S.page.empty()) return GpsFix{};
-    if (S.have_good && steady_ms() - S.good_ms <= MAX_AGE_MS) return S.g;
-    // a feeder without a position that counts: gpsd's "no fix" (no position, no course)
+    const int64_t now = steady_ms();
     GpsFix f;
-    f.connected = f.device_present = true;
+    if (S.use == Use::COMPASS) {
+        // the typed position, known with and without a phone: a station that stands
+        if (!(lat == 0.0 && lon == 0.0)) {
+            f.connected = f.device_present = true;
+            f.mode = 2;
+            f.lat = lat;
+            f.lon = lon;
+            f.timestamp_ms = epoch_ms() / 1000 * 1000;   // (true now: a new fix each second)
+        }
+    } else if (!S.page.empty()) {
+        if (S.have_good && now - S.good_ms <= MAX_AGE_MS) f = S.g;
+        else f.connected = f.device_present = true;   // a feeder without a position that counts: gpsd's "no fix"
+    }
+    if (S.use != Use::GPS && !S.page.empty() && is_finite_value(S.hdg) && now - S.hdg_ms <= MAX_AGE_MS) {
+        f.has_compass = true;
+        f.compass_heading = S.hdg;
+    }
     return f;
 }
 

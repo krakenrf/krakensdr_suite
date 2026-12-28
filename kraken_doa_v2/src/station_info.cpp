@@ -227,6 +227,7 @@ StationLocation StationInfo::resolve() const {
     // GPS and the phone: the same snapshot, read the same way (rule M6)
     if (out.source == LocationSource::GPS || out.source == LocationSource::MOBILE) {
         GpsFix f = station_gps_fix(out.source);
+        out.typed_position = out.source == LocationSource::MOBILE && mobilepos::typed_position();
         if (f.has_fix()) {
             out.lat = f.lat;
             out.lon = f.lon;

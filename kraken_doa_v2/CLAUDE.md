@@ -172,7 +172,7 @@ Sandboxes and secrets
   - `ROADS_DEL:`, `ROADS_CAT:`, `ROADS_ASK:`, `ROADS_GET:` road data for directions (`ROADS_CAT` / `ROADS_ASK` answered to the asking page alone); allowed during playback (`docs/dev/navigation.md`)
   - `NAV_GO:` / `NAV_STOP:` directions to a place or a VFO's estimate; the destination is never
     saved or printed; allowed during playback (`docs/dev/nav-router.md`)
-  - `PHONE_FEED:` / `PHONE_FIX:` the location source Phone: a page's own position, taken only from
+  - `PHONE_FEED:` / `PHONE_FIX:` / `PHONE_HDG:` the location source Phone: a page's own position and compass, taken only from
     the socket that claimed it, never printed (`docs/dev/nav-phone-position.md`)
   - `DIGITAL_SECRET:` decoder keys in `secrets/decoder_secrets.json`
     (folder 0700, file 0600): values never to a page, the assistant, a log
@@ -232,7 +232,7 @@ committed):
 | Offline maps (saved map areas, MBTiles files, `/maptiles`, `OFFMAP_*`; vector maps: Download a map, MapLibre GL, `web_vendor/` + `/vendor`) | `offline-maps.md` |
 | Navigation (offline directions: road data from an OSM extract - `--roads-import`, `roads/`, `/roads_upload`, `ROADS_*`; the contract, then one file per part) | `navigation.md`, `nav-road-file.md`, `nav-road-store.md`, `nav-road-download.md`, `nav-router.md`, `nav-page.md`, `nav-view.md` |
 | Road data downloaded by the receiver (the extract server's region list, `ROADS_CAT` / `ROADS_ASK` / `ROADS_GET`, `roads_fetch.cpp`, `https::stream`, `WebSocketServer::send_to_page`; Add file on a slow link) | `nav-road-download.md` |
-| Location source Phone (a page's Geolocation as the station's position, `PHONE_*`, `mobile_pos.cpp`; `source_moves()` / `station_gps_fix()` for every place that follows a moving station; the Home Screen manifest and icons) | `nav-phone-position.md` |
+| Location source Phone (a page's Geolocation and / or compass as the station's position and heading, `PHONE_*`, `mobile_pos.cpp`, the declination in `geomag.hpp`; `source_moves()` / `station_gps_fix()` for every place that follows a moving station; the Home Screen manifest and icons) | `nav-phone-position.md` |
 | Saved frequencies; saved-frequency scan | `saved-frequencies.md`, `saved-frequency-scan.md` |
 | Trunk following (grants -> voice VFOs, control-channel search, `TRUNK_*`) | `trunk-following.md` |
 | OSM masts; viewshed; path loss | `osm-masts.md`, `viewshed.md`, `path-loss.md` |

@@ -4451,13 +4451,23 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <option value="gps" selected>KrakenPi GPS</option>
           </select>
         </div>
-        <!-- the location source Phone: this device's position for the station (PHONE POSITION in the script) -->
+        <!-- the location source Phone: this device's position and heading for the station (PHONE POSITION in the script) -->
         <div id="phone-pos-fields" style="display:none">
+          <div class="ctrl-row" id="phone-use-row">
+            <label>Use<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The compass gives the direction the top of the screen points: turn it the way the array's front (ANT0) faces, away from metal. <b>Compass</b> alone keeps the position entered below. In a car, <b>GPS</b> alone is more accurate.</span></span></label>
+            <select id="phone-use" aria-label="Use" onchange="phSetUse(this.value)" style="flex:1">
+              <option value="gps">GPS</option>
+              <option value="both">GPS + compass</option>
+              <option value="compass">Compass</option>
+            </select>
+          </div>
           <div class="ctrl-row">
-            <label for="phone-feed-cb" style="flex:1" title="Sends this phone's or tablet's GPS position to the receiver while this page is open.">Use this device's position</label>
-            <input type="checkbox" class="sw" id="phone-feed-cb" onchange="phSwitch(this.checked)" title="Sends this phone's or tablet's GPS position to the receiver while this page is open.">
+            <label for="phone-feed-cb" style="flex:1" title="Sends this phone's or tablet's position and heading to the receiver while this page is open.">Use this device</label>
+            <input type="checkbox" class="sw" id="phone-feed-cb" onchange="phSwitch(this.checked)" title="Sends this phone's or tablet's position and heading to the receiver while this page is open.">
           </div>
           <div class="sb-note" id="phone-pos-st" role="status"></div>
+          <div class="sb-note" id="phone-hdg-st"></div>
+          <button class="btn sm" id="phone-hdg-ask" style="display:none" onclick="phHdgStart()" title="Asks this browser for the compass.">Allow compass</button>
         </div>
         <div id="static-location-fields" style="display:none">
           <div class="ctrl-row">
@@ -4468,13 +4478,13 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <label>Longitude</label>
             <input type="number" id="static-lon" value="0" step="any" style="width:115px" onchange="setStaticLocation()">
           </div>
-          <div class="ctrl-row">
+          <div class="ctrl-row" id="static-heading-row">
             <label>Heading<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Where the front points: degrees clockwise from true north. If the array is turned on its mount, enter that in <b>Array offset</b> instead. Fixed station: leave the offset at 0 and enter CH0's compass direction here.</span></span></label>
             <input type="number" id="static-heading" value="0" min="0" max="360" step="any" style="width:80px" onchange="setStaticLocation()">
             <span class="u">°</span>
             <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The direction ANT0 (the array's front) faces, degrees from true north, clockwise. With it the Map's heat map takes a bearing every few seconds on its own (MUSIC DoA → Heat map: Every).</span></span>
           </div>
-          <div class="ctrl-row">
+          <div class="ctrl-row" id="static-gps-row">
             <button class="btn sm" onclick="getGpsForStatic()"><svg class="ic" aria-hidden="true"><use href="#i-pin"/></svg><span>From GPS</span></button>
             <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Fills Latitude and Longitude from the GPS. Heading stays manual.</span></span>
             <span id="get-gps-status" class="sb-note"></span>
@@ -6525,8 +6535,9 @@ const stnNow = (function () {
 // 2026-12-17: the row hidden, nothing sent, the DF texts don't name it)
 let stnGpsHdg;
 // The location source Phone (PHONE POSITION): the receiver's last {"phone_pos"} - null until one came (an
-// older receiver never sends it)
-let phRx = null;
+// older receiver never sends it); phUse: what it takes from the phone, 'gps' | 'both' | 'compass' (null: an
+// older receiver, the GPS only); phHdgNow: the station's heading in the last status (null: none)
+let phRx = null, phUse = null, phHdgNow = null;
 // ============================================================================
 // DIALOGS: the page's own confirm / alert / prompt - never the browser's (docs/dev/sidebar.md,
 // "Dialogs: confirm, alert, prompt"). Each returns a promise; requests wait in a queue and are
@@ -10530,8 +10541,7 @@ function applySyncCmdInner(cmd) {
   else if ((v = arg('LOCATION_SOURCE:')) !== null) {
     const el = $id('location-source');
     if (el && el.value !== v) el.value = v;
-    const sf = $id('static-location-fields');
-    if (sf) sf.style.display = (v === 'static') ? '' : 'none';
+    locFieldsRender();
     if (typeof gpsHdgRender === 'function') gpsHdgRender();
     phOnSource(v);   // Phone: shown, fed or stopped (PHONE POSITION)
   }
@@ -21755,9 +21765,14 @@ function addTouchHandlers(el, down, move, up) {
   }
   function setLocationSource(v) {
     send('LOCATION_SOURCE:' + v);
-    const sf = $id('static-location-fields');
-    if (sf) sf.style.display = (v === 'static') ? '' : 'none';
+    locFieldsRender();
     gpsHdgRender();
+  }
+  // Latitude and Longitude: a static location's, and a phone's compass alone (its heading is the phone's)
+  function locFieldsRender() {
+    const sf = $id('static-location-fields');
+    if (sf) sf.style.display = mapTypedPos() ? '' : 'none';
+    for (const id of ['static-heading-row', 'static-gps-row']) { const e = $id(id); if (e) e.style.display = mapStaticSource() ? '' : 'none'; }
   }
   // A GPS station's typed heading (GPS_HEADING:<auto|deg>): the row only while Location is KrakenPi
   // GPS and the receiver has the setting; the field drawn from the status (no optimistic update);
@@ -21792,8 +21807,9 @@ function addTouchHandlers(el, down, move, up) {
   // PHONE POSITION (docs/dev/navigation.md section 12; docs/dev/nav-phone-position.md)
   // ----------------------------------------------------------------------------
   // The location source Phone: this device's Geolocation as the station's
-  // position. One page feeds at a time (the receiver's {"phone_pos"} names it);
-  // the switch "Use this device's position" claims it (PHONE_FEED), then each
+  // position and / or its compass as the heading (PHONE_USE:, below). One page
+  // feeds at a time (the receiver's {"phone_pos"} names it);
+  // the switch "Use this device" claims it (PHONE_FEED), then each
   // fix goes as PHONE_FIX - at most twice a second, the last one again every
   // 2 s while nothing new comes (a device standing still is still there), none
   // while the page is hidden. The switch is remembered per browser
@@ -21826,6 +21842,15 @@ function addTouchHandlers(el, down, move, up) {
   let phClaim = null;      // {req, sock, seq}: the claim sent, on which socket, the state that answered it
   let phSrcSeen = false, phLoadDone = false;
   let phErr = '';          // the receiver's refusal of a claim
+  let phFeeder0 = '';      // who gave the position when this page started to
+  // the compass: what this page's one says, smoothed ({x, y}: a unit vector), and what was sent
+  const PH_HDG_MS = 200, PH_HDG_AGAIN_MS = 1000, PH_HDG_NONE_MS = 3000, PH_HDG_TAU_MS = 250;
+  let phHdgOn = false;     // listening (or asking the browser to)
+  let phHdgWhy = '';       // why there is no heading: 'prompt' | 'denied' | 'none' | ''
+  let phHdg = null;        // {x, y, raw, at}
+  let phHdgSentAt = 0, phHdgSent = null, phHdgT0 = 0;
+  function phWantsGps() { return phUse !== 'compass'; }
+  function phWantsHdg() { return phUse === 'both' || phUse === 'compass'; }
   function phStored() { try { return localStorage.getItem(PH_KEY) === '1'; } catch (e) { return false; } }
   function phStore(on) { try { if (on) localStorage.setItem(PH_KEY, '1'); else localStorage.removeItem(PH_KEY); } catch (e) {} }
   function phSrc() { return ($id('location-source') || {}).value; }
@@ -21834,7 +21859,7 @@ function addTouchHandlers(el, down, move, up) {
   function phSend(m) { const s = phSock(); if (s) s.send(m); return !!s; }
   function phCant() {
     if (!window.isSecureContext) return 'insecure';
-    if (!navigator.geolocation) return 'nogeo';
+    if (phWantsGps() && !navigator.geolocation) return 'nogeo';
     return '';
   }
   // the permission without asking: 'granted' | 'prompt' | 'denied' | '' (the browser can't say)
@@ -21850,25 +21875,51 @@ function addTouchHandlers(el, down, move, up) {
     const why = phCant();
     if (why) { phLocal = why; phOn = false; phRender(); return; }
     phLocal = '';
+    if (!phOn) phFeeder0 = phRx ? phRx.feeder : '';
     phOn = true;
     phStore(true);
-    phWatchOn();
+    phSensors();
     if (!phTimer) phTimer = setInterval(phTick, PH_MIN_MS);
     phRender();
   }
   // keep: the browser's switch stays on (another tab of it took over)
   function phStop(keep, release) {
-    if (phWatch !== null) { try { navigator.geolocation.clearWatch(phWatch); } catch (e) {} phWatch = null; }
+    phWatchOff();
+    phHdgStop();
     if (phTimer) { clearInterval(phTimer); phTimer = null; }
     if (release && phRx && phRx.feeder === phPage) phSend('PHONE_FEED:' + JSON.stringify({req: phRandId(), page: phPage, dev: phDev, on: 0}));
     phOn = false;
     phLast = null;
     phClaim = null;
     if (!keep) phStore(false);
+    if (!driveOn) driveWakeRel();
     phRender();
   }
+  // the sensors in use on; the screen kept awake (a browser gives neither with the screen off)
+  function phSensors() {
+    if (!phOn) return;
+    if (!phWantsGps()) { phWatchOff(); phLast = null; phSentT = null; }
+    else if (phWatch === null) phWatchOn();
+    if (!phWantsHdg()) phHdgStop();
+    else if (!phHdgOn) phHdgStart();
+    driveWakeReq();
+  }
+  // what the station takes from the phone. Chosen on a phone it is this one's, unless another gives it
+  // (set here at once: Safari asks for the compass only inside the press; the receiver's answer follows)
+  function phSetUse(v) {
+    phLoadDone = true;
+    send('PHONE_USE:' + v);
+    phUse = v;
+    locFieldsRender();
+    if (phOn) phSensors();
+    else if (phRx && (!phRx.feeder || phRx.feeder === phPage)) phStart();
+    phRender();
+  }
+  function phWatchOff() {
+    if (phWatch !== null) { try { navigator.geolocation.clearWatch(phWatch); } catch (e) {} phWatch = null; }
+  }
   function phWatchOn() {
-    if (phWatch !== null) { try { navigator.geolocation.clearWatch(phWatch); } catch (e) {} }
+    phWatchOff();
     phWatch = navigator.geolocation.watchPosition(phOnPos, phOnErr, {enableHighAccuracy: true, maximumAge: 0});
   }
   function phOnPos(p) {
@@ -21886,6 +21937,89 @@ function addTouchHandlers(el, down, move, up) {
     if (e && e.code === 1) { phStop(false, true); phLocal = window.isSecureContext ? 'denied' : 'insecure'; phRender(); }
     // (unavailable, timeout: the watch goes on - "Waiting for GPS…")
   }
+  // --- the compass. Android: deviceorientationabsolute (Firefox: deviceorientation with absolute), angles
+  // against magnetic north; iPhone: webkitCompassHeading, from magnetic north too, and only after its
+  // own permission. The receiver turns it to true north (it knows the declination where the station is)
+  function phHdgStart() {
+    const D = window.DeviceOrientationEvent;
+    phHdgWhy = '';
+    phHdgOn = true;
+    phHdgT0 = Date.now();
+    if (!D) { phHdgWhy = 'none'; phRender(); return; }
+    let ask = null;
+    try { if (typeof D.requestPermission === 'function') ask = D.requestPermission(); } catch (e) { ask = Promise.reject(e); }
+    if (ask) ask.then(p => { if (p === 'granted') phHdgListen(); else phHdgNo('denied'); }, () => phHdgNo('prompt'));   // (refused without a press)
+    else phHdgListen();
+    phRender();
+  }
+  function phHdgNo(why) { if (phHdgOn) { phHdgWhy = why; phRender(); } }
+  function phHdgListen() {
+    if (!phHdgOn) return;
+    phHdgT0 = Date.now();
+    phHdgWhy = '';
+    window.addEventListener('deviceorientationabsolute', phOnHdg);
+    window.addEventListener('deviceorientation', phOnHdg);
+    phRender();
+  }
+  function phHdgStop() {
+    window.removeEventListener('deviceorientationabsolute', phOnHdg);
+    window.removeEventListener('deviceorientation', phOnHdg);
+    phHdgOn = false;
+    phHdgWhy = '';
+    phHdg = phHdgSent = null;
+  }
+  // how far the screen's picture is turned on the device (0, 90: the device turned a quarter counter-clockwise ...)
+  function phScreenAngle() {
+    if (typeof window.orientation === 'number') return window.orientation;
+    return screen.orientation && Number.isFinite(screen.orientation.angle) ? screen.orientation.angle : 0;
+  }
+  // an event -> degrees from magnetic north the top of the screen points to (null: none in it)
+  function phHdgOf(e, scr) {
+    const D = Math.PI / 180, wrap = h => ((h % 360) + 360) % 360;
+    if (typeof e.webkitCompassHeading === 'number') {
+      return Number.isFinite(e.webkitCompassHeading) && !(e.webkitCompassAccuracy < 0) ? wrap(e.webkitCompassHeading + scr) : null;
+    }
+    if (!(e.absolute === true || e.type === 'deviceorientationabsolute')) return null;
+    if (![e.alpha, e.beta, e.gamma].every(v => typeof v === 'number' && Number.isFinite(v))) return null;
+    // the device's axes on the ground (R = Rz(alpha) Rx(beta) Ry(gamma), x east, y north): the top of the
+    // screen, plus the way its back looks - lying flat the first counts, standing upright the second
+    const ca = Math.cos(e.alpha * D), sa = Math.sin(e.alpha * D), cb = Math.cos(e.beta * D), sb = Math.sin(e.beta * D);
+    const cg = Math.cos(e.gamma * D), sg = Math.sin(e.gamma * D), ux = Math.sin(scr * D), uy = Math.cos(scr * D);
+    const east = ux * (ca * cg - sa * sb * sg) - uy * cb * sa - (ca * sg + sa * sb * cg);
+    const north = ux * (sa * cg + ca * sb * sg) + uy * cb * ca - (sa * sg - ca * sb * cg);
+    return Math.hypot(east, north) > 0.1 ? wrap(Math.atan2(east, north) / D) : null;   // (face down: no direction)
+  }
+  function phOnHdg(e) {
+    if (!phOn || !phHdgOn) return;
+    const h = phHdgOf(e, phScreenAngle());
+    if (h === null) return;
+    const now = Date.now(), x = Math.sin(h * Math.PI / 180), y = Math.cos(h * Math.PI / 180);
+    const k = phHdg && now - phHdg.at < 1000 ? 1 - Math.exp(-(now - phHdg.at) / PH_HDG_TAU_MS) : 1;
+    phHdg = k === 1 ? {x, y} : {x: phHdg.x + k * (x - phHdg.x), y: phHdg.y + k * (y - phHdg.y)};
+    phHdg.raw = h;
+    phHdg.at = now;
+    if (phHdgWhy) { phHdgWhy = ''; phRender(); }
+    phHdgFlush();
+  }
+  // the heading to the receiver: a turn at most every PH_HDG_MS, a still one every PH_HDG_AGAIN_MS
+  function phHdgFlush() {
+    const s = phSock(), now = Date.now();
+    if (!phOn || !phHdg || !s || !phRx || document.hidden || now - phHdgSentAt < PH_HDG_MS) return;
+    // (still: the browser sends nothing new - the smoothing ends at the last reading)
+    let h = now - phHdg.at > 500 ? phHdg.raw : Math.atan2(phHdg.x, phHdg.y) * 180 / Math.PI;
+    h = Math.round(((h % 360) + 360) % 360 * 10) / 10 % 360;
+    if (phHdgSent !== null && now - phHdgSentAt < PH_HDG_AGAIN_MS && Math.abs((h - phHdgSent + 540) % 360 - 180) < 0.5) return;
+    if (phWantsGps()) { if (!phClaim || phClaim.sock !== s) return; }   // (with the GPS: its first fix claims)
+    else phClaimOn(s);
+    phSend('PHONE_HDG:' + JSON.stringify({page: phPage, mag: h}));
+    phHdgSentAt = now;
+    phHdgSent = h;
+  }
+  function phClaimOn(s) {
+    if (phClaim && phClaim.sock === s) return;
+    phClaim = {req: phRandId(), sock: s, seq: -1};
+    phSend('PHONE_FEED:' + JSON.stringify({req: phClaim.req, page: phPage, dev: phDev, on: 1}));
+  }
   // the last fix to the receiver: when it is new (at most every PH_MIN_MS), or again (again = true)
   function phFlush(again) {
     const s = phSock();
@@ -21893,17 +22027,17 @@ function addTouchHandlers(el, down, move, up) {
     const now = Date.now();
     if (now - phSentAt < PH_MIN_MS) return;   // (the tick sends it)
     if (!again && phLast.t === phSentT) return;
-    if (!phClaim || phClaim.sock !== s) {
-      phClaim = {req: phRandId(), sock: s, seq: -1};
-      phSend('PHONE_FEED:' + JSON.stringify({req: phClaim.req, page: phPage, dev: phDev, on: 1}));
-    }
+    phClaimOn(s);
     const f = phLast;
     phSend('PHONE_FIX:' + JSON.stringify({page: phPage, lat: f.lat, lon: f.lon, acc: f.acc, spd: f.spd, crs: f.crs, alt: f.alt, t: f.t}));
     phSentAt = now;
     phSentT = f.t;
   }
   function phTick() {
-    if (!phOn || !phLast) return;
+    if (!phOn) return;
+    phHdgFlush();
+    if (phHdgOn && !phHdg && !phHdgWhy && Date.now() - phHdgT0 > PH_HDG_NONE_MS) phHdgNo('none');
+    if (!phLast) return;
     if (phLast.t !== phSentT) { phFlush(false); return; }
     if (document.hidden) return;   // hidden: nothing again (the other pages say the position is lost)
     const now = Date.now();
@@ -21916,14 +22050,17 @@ function addTouchHandlers(el, down, move, up) {
     }
   }
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && phOn) { phWatchOn(); phFlush(true); }   // (a browser may have stopped the watch)
+    if (document.hidden || !phOn) return;
+    if (phWantsGps()) { phWatchOn(); phFlush(true); }   // (a browser may have stopped the watch)
+    driveWakeReq();
   });
 
   // {"phone_pos":{seq, feeder, dev, state, acc, ack}}: connect sync, every change, a claim's answer
   function phOnState(st) {
     if (!st || typeof st !== 'object') return;
     phRx = st;
-    const s = phSock();
+    const s = phSock(), use = typeof st.use === 'string' ? st.use : null;
+    if (use !== phUse) { phUse = use; locFieldsRender(); phSensors(); }
     if (st.ack && phClaim && st.ack.req === phClaim.req) {
       phClaim.seq = st.seq;
       if (!st.ack.ok) { phErr = String(st.ack.error || ''); phStop(true, false); return; }
@@ -21935,6 +22072,8 @@ function addTouchHandlers(el, down, move, up) {
       phStop(st.dev === phDev, false);
       return;
     }
+    // another page took over before this one had anything to send (a PC waiting for a position)
+    if (phOn && !phClaim && st.feeder && st.feeder !== phPage && st.feeder !== phFeeder0) { phStop(st.dev === phDev, false); return; }
     if (phOn && !st.feeder && phClaim && phClaim.seq >= 0 && st.seq > phClaim.seq) phClaim = null;   // (lost, e.g. the receiver restarted: claim again)
     if (phOn && phLast && Date.now() - phLast.at < PH_AGAIN_MS) phFlush(true);
     phMaybeResume();
@@ -21968,6 +22107,7 @@ function addTouchHandlers(el, down, move, up) {
     if (phRx.feeder && phRx.dev !== phDev) { phStore(false); return; }   // another device gives it now
     const why = phCant();
     if (why) { phLocal = why; phRender(); return; }
+    if (!phWantsGps()) { phStart(); return; }   // (the compass: phHdgStart says when it must be pressed for)
     phPerm().then(p => {
       if (phOn || phSrc() !== 'mobile') return;
       if (p === 'granted') phStart();
@@ -21980,6 +22120,12 @@ function addTouchHandlers(el, down, move, up) {
   function phText() {
     if (!phRx) return 'This receiver can\u2019t take a phone\u2019s position - update it';
     const st = phRx, acc = Number.isFinite(st.acc) ? Math.round(st.acc) : null;
+    if (!phWantsGps()) {
+      if (phErr) return phErr;
+      if (!phOn && st.feeder && st.feeder !== phPage) return st.state === 'lost' ? 'Phone compass lost' : 'Another device gives the heading';
+      if (!phOn) return phLocal ? PH_LOCAL_TEXT[phLocal] || '' : 'No device gives the heading';
+      return phTypedPosSet() ? '' : 'Enter the position below';
+    }
     if (phOn) {
       if (st.feeder === phPage && acc !== null && st.state === 'ok') return 'Position \u00b1' + acc + ' m';
       if (st.feeder === phPage && acc !== null && st.state === 'poor') return 'Poor GPS: \u00b1' + acc + ' m';
@@ -21990,6 +22136,24 @@ function addTouchHandlers(el, down, move, up) {
     if (phLocal) return PH_LOCAL_TEXT[phLocal] || '';
     return 'No device gives the position';
   }
+  // a position is typed (0, 0: none), for the compass alone
+  function phTypedPosSet() { return !!((parseFloat(($id('static-lat') || {}).value) || 0) || (parseFloat(($id('static-lon') || {}).value) || 0)); }
+  // the compass' line: the heading in use, or why there is none
+  const PH_HDG_TEXT = {prompt: 'The compass needs your permission', denied: 'The compass is blocked for this page', none: 'This device has no compass'};
+  function phHdgText() {
+    if (!phRx || !phWantsHdg()) return '';
+    if (phOn && phHdgWhy) return PH_HDG_TEXT[phHdgWhy] || '';
+    if (phRx.cmp === 'ok' && phHdgNow !== null) return 'Heading ' + Math.round(phHdgNow) % 360 + '\u00b0 (true north)';
+    if (phRx.cmp === 'lost' && phWantsGps()) return 'Phone compass lost';
+    return phOn && !phHdg ? 'Waiting for the compass\u2026' : '';
+  }
+  // the station's heading in the status (its source Compass: the phone's)
+  function phOnStation(st) {
+    const h = st && st.heading_valid && st.heading_source === 'Compass' && Number.isFinite(st.heading) ? st.heading : null;
+    if (h === phHdgNow) return;
+    phHdgNow = h;
+    if (phSrc() === 'mobile' && phWantsHdg()) phRender();
+  }
   function phRender() {
     const box = $id('phone-pos-fields');
     if (!box) return;
@@ -21998,7 +22162,13 @@ function addTouchHandlers(el, down, move, up) {
     const cb = $id('phone-feed-cb');
     if (cb) { cb.checked = phOn; cb.disabled = !phRx; }
     const t = $id('phone-pos-st');
-    if (t) t.textContent = show ? phText() : '';
+    if (t) { const v = show ? phText() : ''; if (t.textContent !== v) t.textContent = v; }
+    const u = $id('phone-use'), ur = $id('phone-use-row');
+    if (ur) ur.style.display = phUse ? '' : 'none';   // (an older receiver: the GPS only)
+    if (u && phUse && u.value !== phUse) u.value = phUse;
+    const h = $id('phone-hdg-st'), ask = $id('phone-hdg-ask');
+    if (h) h.textContent = show ? phHdgText() : '';
+    if (ask) ask.style.display = show && phOn && phHdgWhy === 'prompt' ? '' : 'none';
   }
 
   // --- Digital decoders (one per VFO, any number at once) ---
@@ -26966,7 +27136,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if ($id('dr-gsql-row')) $id('dr-gsql-row').hidden = typeof g.sql !== 'boolean';
     if (sq) { const v = !!drPendVal('LOG_GATE_SQL', !!g.sql); if (sq.checked !== v) sq.checked = v; }
     if (note) {
-      const t = g.why === 'fixed' ? 'Fixed station (static location or typed heading): by time only' :
+      const t = g.why === 'fixed' ? 'Fixed station: by time only' :
                 g.why === 'no_position' ? 'No position: by time until there is one' : '';
       note.hidden = !t;
       if (note.textContent !== t) note.textContent = t;
@@ -28815,6 +28985,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // the station's) is selected and dragged the same way (vsMoveItem).
   const ST_HDG_PX = 70;
   function mapStaticSource() { return (($id('location-source') || {}).value) === 'static'; }
+  // the position is the typed one: a static location, or a phone's compass alone (its heading is not typed)
+  function mapTypedPos() { return mapStaticSource() || ((($id('location-source') || {}).value) === 'mobile' && phUse === 'compass'); }
   function mapStationPos() { return mapStLocal ? [mapStLocal.lat, mapStLocal.lon] : mapStation; }
   function mapStationHdg() {
     if (mapStLocal) return mapStLocal.hdg;
@@ -28858,6 +29030,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function mapSelectObj(w) {
     const st = w === 'st', pl = w && w.startsWith('pl:') ? w.slice(3) : null, vs = w && !st && !pl ? w : null;
     if (st && !mapStSel) mapStatusFlash(mapStaticSource() ? 'Station selected: drag it to move it, drag the round handle to turn its heading (Esc: done)' :
+      mapTypedPos() ? 'Station selected: drag it to move it; the phone turns it (Esc: done)' :
       `The station's position comes from ${(($id('location-source') || {}).value) === 'gps' ? 'the GPS' : 'the phone'} - right-click the map → "Set station here" to place it by hand`);
     if (vs && vs !== vsSel) { const it = vsGet(vs); if (it) mapStatusFlash(`“${it.name}” selected: drag it to move its viewshed (Esc: done${it.st ? '' : ', Del: delete'})`); }
     if (pl && pl !== plSel) mapStatusFlash(`The link's ${plEnds() && plEnds().tx.site ? 'RX' : 'TX'} selected: drag it to move it (Esc: done${pl === 'far' ? ', Del: delete the link' : ''})`);
@@ -28867,7 +29040,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   // what a press at (x, y) would drag: 'rot' (the heading handle), 'obj' (the selected station / viewshed point / link's place) or ''
   function mapObjGrab(x, y) {
-    if (mapStSel && mapStaticSource()) {
+    if (mapStSel && mapTypedPos()) {
       if (stHdgHit(x, y)) return 'rot';
       if (stHit(x, y)) return 'obj';
     }
@@ -28946,7 +29119,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     mapMenuClose();
     if (!at || !mkOnline()) return;
     const sel = $id('location-source');
-    if (sel && sel.value !== 'static') {
+    if (sel && !mapTypedPos()) {
       uiConfirm({title: 'Use a fixed location', icon: 'antenna', ok: 'Use fixed location',
                  text: `The station's position comes from ${sel.value === 'gps' ? 'the GPS' : 'the phone'} now. Use a fixed location here instead?`}).then(yes => {
         if (!yes || !mkOnline()) return;
@@ -28962,7 +29135,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     stSend();
     mapSelectObj(null);
     mapStSel = true;
-    mapStatusFlash('Station set here - drag it to adjust, drag the round handle to turn its heading (Esc: done)');
+    mapStatusFlash(mapStaticSource() ? 'Station set here - drag it to adjust, drag the round handle to turn its heading (Esc: done)' :
+                                       'Station set here - drag it to adjust; the phone turns it (Esc: done)');
     vsFollowStation(true);
     mapDraw();
   }
@@ -30200,7 +30374,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const h = escapeHtml(t) + (bhStatus.on ? '' : ' <span class="w">· not recorded (Record off)</span>');
     if (b.dataset.html !== h) { b.dataset.html = h; b.innerHTML = h; }
     const tip = 'The heat map\'s bearings are the DoA recording\'s data points: one per stretch - ' +
-      (g.eff === 'time' ? 'every ' + (+(+g.s).toFixed(1)) + ' s' + (g.why === 'fixed' ? ' (a static location or a typed heading: always by time)' : g.why === 'no_position' ? ' (no position: by time)' : '')
+      (g.eff === 'time' ? 'every ' + (+(+g.s).toFixed(1)) + ' s' + (g.why === 'fixed' ? ' (a fixed station: always by time)' : g.why === 'no_position' ? ' (no position: by time)' : '')
                         : (g.m > 0 ? 'every ' + g.m + ' m driven' : 'every 15-60 m driven, from the distance to the estimate (about 52 m before there is one)')) +
       (g.sql ? ', and one as a VFO\'s squelch opens' : '') +
       '. The replay of the recording gives the same heat map. Click: Setup Settings → Timeline';
@@ -44048,7 +44222,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function vsFollowStation(now) {
     const p = mapStationPos();
     if (!vsReady || !p) return;
-    const gps = !mapStaticSource();
+    const gps = !mapTypedPos();
     let moved = false;
     for (const it of vsState.items) {
       if (!it.st || mapDistKm(it.lat, it.lon, p[0], p[1]) <= 0.02) continue;
@@ -52418,6 +52592,7 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
 
     // Update GPS status panel (+ a GPS station's typed heading: Station Information's row)
     gpsHdgRender(status.station || null);
+    phOnStation(status.station);
     if (status.gps) updateGpsStatus(status.gps);
 
     // Update the DoA Recording panel (file size / entries / state)
@@ -54791,7 +54966,8 @@ const DRIVE_DEG_TIP = 'The signal\'s bearing from north, degrees clockwise: the 
 function driveDegTip() {
   const st = rdfStatus && rdfStatus.station;
   return DRIVE_DEG_TIP + (st && st.src === 'manual' ? 'the heading typed in Station Information (true north): true while the vehicle stands - clear it to drive'
-                                                    : 'true north by the GPS course, magnetic north by a compass');
+                                                    : phSrc() === 'mobile' ? 'true north, by the phone'
+                                                                          : 'true north by the GPS course, magnetic north by a compass');
 }
 function driveRender(force) {
   if (!driveOn) return null;
@@ -55018,11 +55194,11 @@ function driveLayout() {
 // and whenever the page is shown again (the browser lets go of it when the page is hidden),
 // let go on leaving. No fallback tricks: without the API the screen's own timeout applies ---
 function driveWakeReq() {
-  if (!driveOn || driveWake || driveWakeBusy || !navigator.wakeLock || document.visibilityState !== 'visible') return;
+  if (!(driveOn || phOn) || driveWake || driveWakeBusy || !navigator.wakeLock || document.visibilityState !== 'visible') return;
   driveWakeBusy = true;
   Promise.resolve().then(() => navigator.wakeLock.request('screen')).then(s => {
     driveWakeBusy = false;
-    if (!driveOn) { s.release().catch(() => {}); return; }
+    if (!driveOn && !phOn) { s.release().catch(() => {}); return; }
     driveWake = s;
     if (s.addEventListener) s.addEventListener('release', () => { if (driveWake === s) driveWake = null; });
   }, () => { driveWakeBusy = false; });   // (refused: a battery saver, no HTTPS - the screen may sleep)
@@ -55080,7 +55256,7 @@ function driveLeave() {
   tipHide();
   clearInterval(driveTimer);
   driveTimer = 0;
-  driveWakeRel();
+  if (!phOn) driveWakeRel();   // (a device giving the position keeps its screen on)
   driveOn = false;
   const k = driveKeep;
   driveKeep = null;
@@ -60627,7 +60803,7 @@ function bhRvKeep() {
 const BH_FRAMES = {rec: ['As recorded', 'from north, as recorded', 'From north, by the heading the receiver used then'],
                    rel: ['Relative', 'relative to the array', "The array's own angle, from its front"],
                    gps: ['By GPS course', 'from north by the GPS course', 'From north, by the GPS course then'],
-                   cmp: ['By compass', 'from north by the compass (magnetic)', 'From north, by the compass heading then (magnetic)'],
+                   cmp: ['By compass', 'from north by the compass', 'From north, by the compass heading then (a phone: true north, else magnetic)'],
                    fix: ['By fixed heading', 'from north by the fixed heading', "From north, by the station's fixed heading"]};
 // [[key, label, rows of the signal it covers]] - as recorded always; the others where a replay is shown and
 // any of its signal's rows has that heading (relative: every row; fixed: the station is fixed now)

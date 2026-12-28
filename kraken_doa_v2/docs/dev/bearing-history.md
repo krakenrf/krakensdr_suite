@@ -1368,8 +1368,8 @@ impossible.
 - **Which north**: the GPS course is from TRUE north (gpsd TPV `track`).
   The compass heading is what gpsd's ATT `heading` reports: a magnetometer
   gives MAGNETIC north unless the device corrects it itself; nothing in the
-  suite applies a declination (no `declination` / `magvar` anywhere but the
-  ILS plugin's own option for VOR radials) - so north by compass and north
+  suite applies a declination to it (a phone's compass is turned to true north
+  before it gets here, *nav-phone-position.md*) - so north by compass and north
   by GPS course differ by the local declination (plus the compass' mounting
   error). The fixed heading is whatever north the user measured it from.
   The words on the page: "relative bearing" (raw: from the array's front),
@@ -1803,8 +1803,8 @@ headings by name: the **GPS course** (gpsd TPV `track`: the direction of
 travel over the ground, from TRUE north - it exists only while moving and
 is reliable only above ~2 m/s), the **compass heading** (gpsd ATT `heading`:
 a magnetometer's reading - MAGNETIC north unless the device itself corrects
-it; nothing in the suite applies a declination: no `declination` / `magvar`
-anywhere but the ILS plugin's own VOR option), the **fixed heading** (the
+it; a phone's is turned to TRUE north by the receiver,
+*nav-phone-position.md*), the **fixed heading** (the
 Station Information's typed heading of a static location - whatever north
 the user measured it from). *As recorded* = what the receiver used for each
 second (the station's resolve(): a static location -> the fixed heading;

@@ -1,9 +1,9 @@
 # The location source Phone (navigation part D)
 
-The station's position from a phone or tablet that has the page open:
-the page reads the device's Geolocation and gives it to the receiver,
-which treats it as a gpsd fix. Contract: `navigation.md` section 12
-(rules M1 - M20). This file holds the design, the wire, the places that
+The station's position and / or heading from a phone or tablet that has the
+page open: the page reads the device's Geolocation and compass and gives
+them to the receiver, which treats them as a gpsd fix (with a compass).
+Contract: `navigation.md` section 12 (rules M1 - M23). This file holds the design, the wire, the places that
 follow a moving station, the measurements and what is not verified.
 
 ## Design
@@ -20,8 +20,8 @@ follow a moving station, the measurements and what is not verified.
   fix's course when it has one; without one the bearing between fixes once
   the station moved >= 3 m at >= 0.5 m/s; otherwise the heading is kept.
   With no speed in the fix, the speed is derived from the move since the
-  previous fix by the fixes' own times (0 - 10 s apart). The compass of the
-  phone is not used.
+  previous fix by the fixes' own times (0 - 10 s apart). The phone's
+  compass, where it is used, wins over the course (next section).
 - **Age** (M5): a fix counts for `MOBILE_POS_MAX_AGE_S` (5 s) from its
   arrival, by the receiver's steady clock; the fix's `t` only tells a
   repeat (the page sends the last fix again every 2 s while it stands
@@ -65,6 +65,54 @@ follow a moving station, the measurements and what is not verified.
   `apple-mobile-web-app-title`, so iOS takes the manifest's name. No
   packaging change: nothing is a file.
 
+## The compass (2026-12-28; rules M21 - M23)
+
+`PHONE_USE:gps|both|compass` (settings key `phone_use`, default `gps`),
+the **Use** row under Location. The pages draw it from `phone_pos.use`; no
+such key = an older receiver, the row hidden.
+
+- **GPS + compass**: `fix()` carries `has_compass` / `compass_heading`
+  beside the position, so `resolve()` and every reader of `station_gps_fix`
+  see a GPS with a compass (gpsd's ATT). A compass older than 5 s counts no
+  longer: the course again.
+- **Compass** alone: `fix()` is the typed position (`STATIC_LOCATION:`'s
+  latitude and longitude, a new fix each second, speed 0) with the
+  compass, whether or not a phone feeds; fixes are ignored.
+  `StationLocation::typed_position`: the station cannot move, so
+  `rdf_mapper` gates it by time like a static one (`gate.why` `fixed`; by
+  distance it would never take a bearing) and starts the open windows over
+  when the typed position changes. The page: Latitude / Longitude shown, the
+  mast can be dragged, "Set station here" does not ask (`mapTypedPos()`); its
+  heading has no handle. `source_moves()` stays true: heading changes are
+  followed as for a GPS.
+- **True north** (M22): phones give magnetic north (Android's rotation
+  vector, iOS' `webkitCompassHeading`). `include/geomag.hpp` is WMM2025
+  (NOAA, public domain, within 0.005 degrees of its 100 test values:
+  `tools/geomag_test.cpp`, suite `unit`); without it Auckland would be 20.35
+  degrees off. Valid to 2030: replace the table then (a later date is taken as 2030). The
+  declination is that of the phone's last position, or of the typed one;
+  none known: no heading. gpsd's compass is still used as it comes.
+- **Which way** (`phHdgOf`): the way the top of the screen points, however
+  the screen is turned. Android: the sum of the screen's top and the
+  direction its back looks, both on the ground - flat the first counts,
+  upright the second, no jump near vertical where `alpha` alone turns
+  anywhere. iPhone: `webkitCompassHeading` + the screen's angle; a negative
+  accuracy is no heading. A `deviceorientation` that is not absolute is
+  ignored. Smoothed over 0.25 s; sent at most every 200 ms, still: every
+  second.
+- **Permission**: only iOS asks (`DeviceOrientationEvent.requestPermission`),
+  and only inside a press. Refused without one (a reload, the choice made on
+  another page): **Allow compass** appears. 3 s without a reading: "This
+  device has no compass"; with **Compass** alone such a device never claims.
+- A page that waits for its first fix gives up when another page starts to
+  feed (before, a PC on which Phone was chosen went on waiting).
+- **The screen** stays awake while a page feeds (drive mode's wake lock).
+
+Tests: `tests/suites/page/run.py sensors` - Chromium's own simulated sensor
+and Geolocation, a real receiver, a second page. **Not verified**: a real
+phone's compass (Android and iPhone), above all an iPhone held upright, where
+`webkitCompassHeading` may jump by 180 degrees past vertical.
+
 ## The wire
 
 Page-only commands (M9): dispatched in `ControlHandler::apply_command`
@@ -76,6 +124,7 @@ are `[A-Za-z0-9]`, page / dev 8 - 32 characters, req 1 - 32.
 ```
 PHONE_FEED:{"req":"r1","page":"Xk3...","dev":"Qa9...","on":1}     claim (on:0 releases, the feeder only)
 PHONE_FIX:{"page":"Xk3...","lat":-36.85,"lon":174.76,"acc":8,"spd":12.5,"crs":91.0,"alt":null,"t":1797732952264}
+PHONE_HDG:{"page":"Xk3...","mag":123.4}                            degrees from magnetic north (0 - 360)
 GET_PHONE                                                          the state, to every page
 ```
 
@@ -89,12 +138,15 @@ claim / `GET_PHONE` (with `ack`):
 
 ```
 {"phone_pos":{"v":1,"seq":7,"feeder":"Xk3...","dev":"Qa9...","state":"ok","acc":8,
-              "ack":{"req":"r1","ok":true,"error":""}}}
+              "use":"both","cmp":"ok","ack":{"req":"r1","ok":true,"error":""}}}
 ```
 
 `state`: `none` (nobody feeds), `waiting` (no fix yet), `ok` (a fix
 within 5 s, acc <= 100 m), `poor` (acc > 100 m), `lost` (the last fix
-older than 5 s). `acc` is the last fix's, rounded, or `null`. A page that
+older than 5 s). `acc` is the last fix's, rounded, or `null`.
+`cmp`: the compass, `none` (not used, or
+nothing yet), `ok`, `lost` (older than 5 s); with `use` `compass`, `state` is
+the compass' (`none`, `waiting`, `ok`, `lost`). A page that
 sees no `phone_pos` in the connect sync (an older receiver) says "This
 receiver can't take a phone's position - update it" (M18).
 
@@ -176,3 +228,7 @@ certificate trusted (or the page accepted):
    device gives the position".
 10. Background behaviour: Android may stop Geolocation in a hidden tab;
     the other pages then say "Phone position lost" after 5 s.
+11. **Use** → GPS + compass, on Android and iPhone: the heading in the box
+    against a known direction, flat, upright and on its side.
+12. **Use** → Compass: the station stays where it was entered and the DoA
+    lobe on the map turns with the phone.

@@ -1395,8 +1395,8 @@ M6. **Heading** is the fix's course over the ground while its speed is
     at least what the gpsd path asks for a course, and is kept while
     slower - the rule of the GPS source, the same thresholds (read from
     its code, one shared constant if there is none). The phone's compass
-    is not used: in a car it is wrong by tens of degrees, and a heading
-    error is a bearing error.
+    is used only where the user asks for it (M21): in a car it is wrong by
+    tens of degrees, and a heading error is a bearing error.
 M7. **Every part that follows a moving station follows the phone**: each
     place that tests the location source (mobile DF's collecting and its
     turn pause, the bearing history's station track, the recorder's
@@ -1421,8 +1421,8 @@ M11. **What the user sees** (the Station Information box, under
 
 | State | Text |
 |---|---|
-| The switch | Use this device's position |
-| Its tooltip | Sends this phone's or tablet's GPS position to the receiver while this page is open. |
+| The switch | Use this device |
+| Its tooltip | Sends this phone's or tablet's position and heading to the receiver while this page is open. |
 | Feeding | Position ±`<n>` m |
 | Feeding, accuracy worse than 100 m | Poor GPS: ±`<n>` m |
 | Waiting for the first fix | Waiting for GPS… |
@@ -1464,6 +1464,16 @@ M18. An older page on this receiver: Phone gives no position, as before.
 M19. Nothing of the position, and no permission state, is sent
     anywhere but to this receiver.
 M20. Constants in `include/config.hpp` with the names used above.
+M21. **What the station takes from the phone** (2026-12-28, asked for by
+    the user; under Location, `PHONE_USE:`): **GPS** (the default, M1 -
+    M20 unchanged), **GPS + compass** (the compass gives the heading, also
+    while driving), **Compass** (the heading alone; the position is the
+    typed one, the station stands).
+M22. The compass heading is from true north on the receiver: the phone
+    reports magnetic north, the receiver adds the declination where the
+    station is. Without a position there is no heading.
+M23. A page that feeds keeps its screen awake: a browser gives neither
+    the position nor the compass with the screen off.
 
 ## 13. The turned and tilted map (part E; rules V1 - V23)
 

@@ -213,8 +213,8 @@ rdf::GateCfg gate_cfg(unsigned* ver = nullptr, bool* sql = nullptr) {
     return c;
 }
 // why the gate in use is TIME whatever g_gate_time says (the sampler's, each
-// pass): the station's heading is FIXED - a static location's or a GPS
-// station's typed one - or the station has NO POSITION (none set, no fix):
+// pass): the station is FIXED - a static location, a GPS station's typed
+// heading, a phone's compass at the typed position - or the station has NO POSITION (none set, no fix):
 // distance is the choice of a station whose heading comes from the GPS course
 // or a compass. The status' gate.eff / gate.why
 enum : int { WHY_NONE = 0, WHY_FIXED = 1, WHY_NOPOS = 2 };
@@ -527,6 +527,7 @@ void sampler() {
     int64_t pos_ok_ms = INT64_MIN;
     double st_lat = NAN, st_lon = NAN, st_hdg = NAN;
     double st_typed = NAN;
+    bool st_tpos = false;   // the phone's compass at the typed position (StationLocation::typed_position)
     int64_t restart_ms = INT64_MIN;
     // the GPS's speed: when a typed heading's station moves (rdf_mapper.hpp
     // ManualMotion; fed every GPS fix, used for typed-heading frames)
@@ -668,7 +669,8 @@ void sampler() {
                 f.cmp = cmp_v;
                 f.cmp_hdg = cmp_h;
                 f.manual = sl.manual_heading;
-                if (fixed) track.clear();
+                // (a typed position moved by hand: a step, nothing between the two places)
+                if (fixed || (sl.typed_position && !track.empty() && (track.back().lat != sl.lat || track.back().lon != sl.lon))) track.clear();
                 track.push_back(f);
                 // the GPS's speed, each new fix: a typed heading's station that starts
                 // to move - every open window starts over (its frames since the fix
@@ -681,13 +683,13 @@ void sampler() {
         while (!track.empty() && t - track.front().t > 60000) track.pop_front();
         const bool fix_ok = has && !track.empty() && (fixed || t - track.back().t < 3000);
         // the record gate in use: the stored settings, but TIME (with the stored
-        // period) while the station's heading is fixed - a static location or a
-        // GPS station's typed heading - or it has no position; min_frames 1 for a
+        // period) while the station is fixed - a static location, a GPS station's
+        // typed heading, a phone's compass at the typed position - or it has no position; min_frames 1 for a
         // period under 0.5 s (a change: each map's gate is reconfigured in follow - ever)
         unsigned gver = 0;
         bool gate_sql = false;
         rdf::GateCfg gcfg = gate_cfg(&gver, &gate_sql);
-        const bool fixed_station = fixed || sl.manual_heading;
+        const bool fixed_station = fixed || sl.manual_heading || sl.typed_position;
         // NO POSITION is a kind of station only after the position has been missing
         // for max_gap (10 s) without a break, or when there never was one. A shorter
         // dropout (a gpsd reconnect, a tunnel mouth, a GPS that reports every 4-5 s)
@@ -711,6 +713,7 @@ void sampler() {
         auto moved = [](double a, double b) { return !(a == b || (std::isnan(a) && std::isnan(b))); };
         const double typed = sl.manual_heading ? sl.heading : NAN;
         if (fixed != st_fixed || no_pos != st_nopos || moved(typed, st_typed) ||
+            sl.typed_position != st_tpos || (sl.typed_position && (moved(sl.lat, st_lat) || moved(sl.lon, st_lon))) ||
             (fixed && (moved(sl.lat, st_lat) || moved(sl.lon, st_lon) || sl.heading_valid != st_hv ||
                        (sl.heading_valid && moved(sl.heading, st_hdg))))) {
             // (before any frame of the new kind: a point holds one side only)
@@ -723,6 +726,7 @@ void sampler() {
             st_hdg = sl.heading;
             st_hv = sl.heading_valid;
             st_typed = typed;
+            st_tpos = sl.typed_position;
         }
 
         // why frames are (not) used now

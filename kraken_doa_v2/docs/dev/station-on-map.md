@@ -13,7 +13,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   pointerdown before the pan; touch: no long-press menu then), and a
   heading line (70 px, label in degrees) ends in a round handle that turns
   it (0.5 deg steps). Only with a static location (`mapStaticSource()` =
-  the Station Information select): a GPS / phone position would be
+  the Station Information select), or a phone's compass alone (its position
+  is typed: `mapTypedPos()`; no heading handle): a GPS / phone position would be
   replaced by the next fix - the station is still selectable there, the
   status line says how to place it by hand
 - Right-click menu "📡 Set station here": static location there (heading

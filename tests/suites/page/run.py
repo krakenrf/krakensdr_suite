@@ -5,6 +5,7 @@ heimdall, journeys with real mouse events, and no command the receiver refuses.
 run.py <group> ... runs only those groups."""
 import glob
 import json
+import math
 import os
 import re
 import sys
@@ -224,6 +225,126 @@ def phone(port):
     check('phone: turned on its side: no error', not e, e)
     c.stop()
     nothing_refused('phone', r)
+
+
+# --- the location source Phone: the browser's GPS and compass, simulated -------------------------------
+
+AKL = (-36.85, 174.76, 20.35)   # Auckland: magnetic north lies 20.35 degrees east of true north (WMM2025, 2027)
+
+
+def turn_phone(p, alpha, beta=0, gamma=0):
+    """the phone's attitude as Android's sensor reports it: degrees, against magnetic north"""
+    a, b, g = (math.radians(v) / 2 for v in (alpha, beta, gamma))
+    ca, sa, cb, sb, cg, sg = math.cos(a), math.sin(a), math.cos(b), math.sin(b), math.cos(g), math.sin(g)
+    q = {'x': ca * sb * cg - sa * cb * sg, 'y': ca * cb * sg + sa * sb * cg,
+         'z': ca * sb * sg + sa * cb * cg, 'w': ca * cb * cg - sa * sb * sg}   # Rz(alpha) Rx(beta) Ry(gamma)
+    p.cdp('Emulation.setSensorOverrideReadings', type='absolute-orientation', reading={'quaternion': q})
+
+
+def sensors(port):
+    r = start('sensors', port)
+    w = r.client()
+    c = Chrome(r.run, 'sensors', w=400, h=800, mobile=True)
+    c.b.send('Browser.grantPermissions', permissions=['geolocation', 'sensors'])
+    p = c.p
+    # (headless Chromium refuses the screen lock)
+    p.on_new_document("window.awake = 0; WakeLock.prototype.request = async () => { awake++; return {release: async () => { awake-- }} }")
+    p.cdp('Emulation.setGeolocationOverride', latitude=AKL[0], longitude=AKL[1], accuracy=5)
+    p.cdp('Emulation.setSensorOverrideEnabled', enabled=True, type='absolute-orientation')
+    turn_phone(p, 270)
+    c.open(r)
+    p.ev("toggleSidebar(true); (h => { if (h.parentElement.classList.contains('collapsed')) h.click() })(document.querySelector('[data-sb=\"station\"] .sb-header')); 1")
+    st = lambda: w.status().get('station', {})
+    phone = lambda: w.json.get('phone_pos', {})
+    near = lambda a, b, tol=1.0: abs((a - b + 540) % 360 - 180) <= tol
+    says = lambda sel, text: c.wait("document.querySelector(%s).textContent === %s" % (json.dumps(sel), json.dumps(text)), text)
+
+    c.choose('#location-source', 'mobile')
+    says('#phone-pos-st', 'Position \u00b15 m')
+    w.wait(lambda: near(st().get('lat', 0), AKL[0], 1e-6) and st()['heading_source'] == 'None', 10, 'the GPS alone: a position, no heading')
+    check('Phone chosen: the position is the phone\'s, its compass not used', phone()['use'] == 'gps' and phone()['cmp'] == 'none', phone())
+
+    c.choose('#phone-use', 'both')
+    w.wait(lambda: st().get('heading_source') == 'Compass', 10, 'the compass heading')
+    check('GPS + compass: the heading is from true north', near(st()['heading'], 90 + AKL[2]) and near(st()['lat'], AKL[0], 1e-6), st())
+    says('#phone-hdg-st', 'Heading 110\u00b0 (true north)')
+    turn_phone(p, 0, 90, 0)
+    w.wait(lambda: near(st()['heading'], AKL[2]), 10, 'the phone upright, facing magnetic north')
+    turn_phone(p, 0.5)
+    w.wait(lambda: near(st()['heading'], AKL[2] - 0.5, 0.4), 10, 'the phone laid flat: the same direction')
+    check('the phone upright and flat: the same heading', True)
+
+    # its GPS isn't used any more: where the station is comes from the page
+    c.choose('#phone-use', 'compass')
+    says('#phone-pos-st', 'Enter the position below')
+    check('Compass alone: no position until one is entered', st()['lat'] == 0 or w.wait(lambda: st()['lat'] == 0, 10, 'no position'), st())
+    check('its position can be entered, not its heading', p.shown('#static-lat') and p.shown('#static-lon') and not p.shown('#static-heading'))
+    p.ev("mapToggle(false); 1")
+    for sel, v in (('#static-lat', '51.5'), ('#static-lon', '-0.12')):
+        p.ev("(e => { e.value = %s; e.dispatchEvent(new Event('change', {bubbles: true})); return 1 })(document.querySelector(%s))" % (json.dumps(v), json.dumps(sel)))
+    turn_phone(p, 180)
+    w.wait(lambda: near(st()['lat'], 51.5, 1e-6) and st()['heading_source'] == 'Compass' and near(st()['heading'], 181, 2), 10,
+           'London, turned south (declination 1 degree)')
+    says('#phone-pos-st', '')
+    w.wait(lambda: w.json.get('brg_hist', {}).get('gate', {}).get('why') == 'fixed', 15, 'the station is a fixed one: bearings by time')
+    check('Compass alone: at the entered position, turned by the phone, a fixed station', True)
+    on = p.wait('awake === 1', 5)
+    p.click('#phone-feed-cb')
+    off = p.wait('awake === 0', 5)
+    p.click('#phone-feed-cb')
+    check('the screen is kept awake while the phone is used, not after', on and off and p.wait('awake === 1', 5), [on, off, p.ev('awake')])
+    w.wait(lambda: phone().get('cmp') == 'ok', 10, 'the phone, switched on again')
+    e = c.new_errors()
+    check('phone: no error', not e, e)
+
+    # a second page, on a PC
+    d = Chrome(r.run, 'sensors_pc')
+    d.p.on_new_document("localStorage.setItem('kraken_map_on', '1')")
+    d.open(r)
+    d.wait("document.querySelector('#phone-pos-st').textContent === 'Another device gives the heading'", 'the PC to say who gives the heading')
+    d.p.ev("mapToggle(true); 1")
+    d.wait("rpOpen() && " + MAP + " && mapStationPos() && Math.abs(mapStationPos()[0] - 51.5) < 1e-4", 'the station on the map')
+    d.p.ev("mapSelectObj('st'); mapObjDrag = {kind: 'st', x0: 0, y0: 0, dx: 0, dy: 0}; const s = stScreen(); mapObjDragMove(s[0] + 40, s[1]); mapObjDragEnd(mapObjDrag); mapObjDrag = null; 1")
+    w.wait(lambda: abs(st()['lon'] + 0.12) > 1e-6, 10, 'the station moved')
+    check('Compass alone: the station is moved on the map and still turns', st()['source'] == 'mobile' and st()['heading_source'] == 'Compass', st())
+    w.send('PHONE_USE:north')
+    w.send('PHONE_HDG:{"page":"abcdefgh1234","mag":10}')
+    turn_phone(p, 90)
+    w.wait(lambda: near(st()['heading'], 271, 2), 10, 'the phone turned west')
+    check('a heading from a page that isn\'t the one, and an unknown choice: not taken', phone()['use'] == 'compass', phone())
+
+    # reloaded, it goes on by itself; closed, the station stays and has no heading
+    d.reload()
+    c.reload()
+    turn_phone(p, 200)
+    w.wait(lambda: st().get('heading_source') == 'Compass' and near(st()['heading'], 161, 2), 15, 'the phone, its page loaded again')
+    e = c.new_errors() + d.new_errors()
+    check('both pages loaded again: no error', not e, e)
+    c.stop()
+    w.wait(lambda: phone().get('feeder') == '' and st()['heading_source'] == 'None', 10, 'the phone gone')
+    check('the phone\'s page closed: the station stays, without a heading', near(st()['lat'], 51.5, 0.1), st())
+    d.wait("document.querySelector('#phone-pos-st').textContent === 'No device gives the heading'", 'the PC to say so')
+
+    # what the page makes of the sensors: an iPhone's own heading, a phone on its side, face down
+    ev = lambda js: d.p.ev(js)
+    check('an iPhone\'s heading, upright and on its side', ev("[phHdgOf({webkitCompassHeading: 350, webkitCompassAccuracy: 10}, 0), "
+          "phHdgOf({webkitCompassHeading: 350, webkitCompassAccuracy: 10}, 90), phHdgOf({webkitCompassHeading: 350, webkitCompassAccuracy: -1}, 0)]") == [350, 80, None])
+    check('Android on its side', near(ev("phHdgOf({type: 'deviceorientationabsolute', alpha: 90, beta: 0, gamma: -80}, 90)"), 0) and
+          near(ev("phHdgOf({type: 'deviceorientationabsolute', alpha: 0, beta: 0, gamma: 0}, 270)"), 270))
+    check('angles against nothing are no heading', ev("phHdgOf({type: 'deviceorientation', absolute: false, alpha: 10, beta: 0, gamma: 0}, 0)") is None)
+    # Safari: the compass only after a press
+    d.p.ev("window.asked = 0; DeviceOrientationEvent.requestPermission = () => ++asked < 2 ? Promise.reject(new Error('needs a press')) : Promise.resolve('granted'); "
+           "phSwitch(true); 1")
+    d.wait(SHOWN + "('#phone-hdg-ask')", 'the button that asks for the compass')
+    d.p.click('#phone-hdg-ask')
+    d.wait("asked === 2 && !(%s('#phone-hdg-ask'))" % SHOWN, 'the compass allowed')
+    d.wait("document.querySelector('#phone-hdg-st').textContent === 'This device has no compass'", 'a PC without a compass to say so')
+    e = d.new_errors()
+    check('Safari\'s question, a device without a compass: said, no error', not e, e)
+    d.stop()
+    check('the refused choice is the only refusal', [x for x in r.refused() if 'PHONE_USE:north' not in x and 'phone use' not in x] == [], r.refused())
+    log = r.log_text()
+    check('no position of the phone in the log', '36.85' not in log and '174.76' not in log)
 
 
 # --- the operating modes, on the real heimdall -------------------------------------------------------
@@ -590,7 +711,7 @@ def decoder(port):
 OUT, PORT, check = rig.suite()
 # (8 ports a group, 'modes' 16: the suite has 100 of its own, the last one taken by tests/run.py)
 GROUPS = {'loads': (loads, 0), 'phone': (phone, 8), 'modes': (modes, 16), 'journeys': (journeys, 32), 'decoder': (decoder, 40),
-          'early': (early, 48), 'saving': (saving, 56), 'colours': (colours, 64), 'beam': (beam, 72), 'udp': (udp, 80)}
+          'early': (early, 48), 'saving': (saving, 56), 'colours': (colours, 64), 'beam': (beam, 72), 'udp': (udp, 80), 'sensors': (sensors, 88)}
 want = sys.argv[1:] or ['commands'] + list(GROUPS)
 if 'commands' in want:
     check.group('commands', commands)

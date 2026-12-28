@@ -18,6 +18,8 @@
 //   MOBILE  - "Phone": the Geolocation of a phone or tablet that has the page
 //             open (mobile_pos.hpp, docs/dev/navigation.md section 12) - a
 //             moving station like GPS; 0's while no device gives a position.
+//             With PHONE_USE:both / compass its compass gives the heading;
+//             "compass" alone: at the typed position, as STATIC's.
 //   STATIC  - fixed lat/lon/heading typed in by the user.
 //   GPS     - live fix from the gpsd-connected receiver (see GpsdClient).
 //
@@ -54,6 +56,7 @@ struct StationLocation {
     bool          heading_valid = false;
     bool          from_compass = false;  // true => heading is a magnetic/compass heading
     bool          manual_heading = false; // GPS station with a typed heading (GPS_HEADING:<deg>): position live, heading typed
+    bool          typed_position = false; // the phone's compass alone: position typed (it stands), heading live
     double        speed = 0.0;      // m/s
     int64_t       timestamp_ms = 0; // epoch ms (0 if unknown)
 
@@ -70,7 +73,7 @@ struct StationLocation {
     const char* heading_source_str() const {
         switch (source) {
             case LocationSource::STATIC: return heading_valid ? "Static" : "None";
-            case LocationSource::MOBILE:   // the phone: a GPS course, as gpsd's (rule M6)
+            case LocationSource::MOBILE:   // the phone: its compass or a GPS course, as gpsd's (rules M6, M22)
             case LocationSource::GPS:
                 if (manual_heading) return "Manual";
                 if (from_compass) return "Compass";
