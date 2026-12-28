@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', '..', 'lib'))
@@ -35,6 +36,35 @@ def result(name, wrong):
         print('FAIL %s: %s' % (name, re.sub(r'\s*\n\s*', ' | ', wrong)[-900:]), flush=True)
     else:
         print('PASS ' + name, flush=True)
+
+
+def rtc_flags():
+    """What rtc.mk hands cmake as C flags, run with stand-ins for the compiler, git and cmake. MSYS2 leaves a path
+    inside them as /d/..., which the Windows compiler can't open (the cross-build on Linux can: it never showed)."""
+    wrong = []
+    for machine, windows in (('x86_64-w64-mingw32', True), ('x86_64-linux-gnu', False)):
+        with tempfile.TemporaryDirectory() as d:
+            shutil.copy(path(K, 'rtc.mk'), d)
+            for name, body in (('cc', 'echo ' + machine), ('git', 'exit 0'), ('cmake', 'printf "%s\\n" "$@" > "$RTC_ARGS"; exit 1')):
+                with open(os.path.join(d, name), 'w') as f:
+                    f.write('#!/bin/sh\n%s\n' % body)
+                os.chmod(os.path.join(d, name), 0o755)
+            os.mkdir(os.path.join(d, 'libdatachannel'))
+            args = os.path.join(d, 'args')
+            env = {k: v for k, v in os.environ.items() if k not in ('CC', 'CFLAGS', 'MAKEFLAGS', 'MFLAGS')}
+            env.update(PATH=d + os.pathsep + os.environ['PATH'], RTC_ARGS=args)
+            subprocess.call(['make', '-C', d, '-f', 'rtc.mk', 'CC=cc', 'rtc'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            flags = ''
+            if os.path.exists(args):
+                with open(args) as f:
+                    flags = ''.join(x for x in f if x.startswith('-DCMAKE_C_FLAGS='))
+            if not flags:
+                wrong.append('%s: cmake got no C flags' % machine)
+            elif windows and re.search(r'[\s=]/', flags):
+                wrong.append('%s: %s' % (machine, flags.strip()))
+            elif not windows and 'rtc_no_dscp.h' not in flags:
+                wrong.append('%s: rtc_no_dscp.h is not included' % machine)
+    return wrong
 
 
 def tool(name, cmd):
@@ -117,6 +147,8 @@ def pins():
     have = {'scripts/autobuild.sh': ('/build-$want%s/libkrakenrtc.a' % tag, 'm.group(1) + "%s", "libkrakenrtc.a"' % tag),
             K + '/CMakeLists.txt': ('libdatachannel/build-${RTC_COMMIT}%s)' % tag,)}
     result("libdatachannel's build folder the same everywhere", ['%s: no %s' % (f, x) for f, xs in have.items() for x in xs if x not in read(f)])
+
+    result('libdatachannel gets no Unix path on Windows', rtc_flags())
 
     m = re.search(r'^ARG LIBRTLSDR_COMMIT=(\w+)$', read('Dockerfile'), re.M)
     marks = re.findall(r'^RTLSDR_(?:FIX|FEATURE)_MARK\s*=\s*(\S+)', read(H, 'Makefile'), re.M)

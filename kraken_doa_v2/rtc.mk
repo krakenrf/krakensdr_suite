@@ -24,6 +24,12 @@ RTC_LIBS := $(RTC_A) $(RTC_BUILD)/libjuice.a $(RTC_BUILD)/libusrsctp.a
 # (RTC_STATIC: no dllimport on Windows)
 RTC_FLAGS := -isystem $(RTC_DIR)/include -DRTC_STATIC -DRTC_ENABLE_WEBSOCKET=0 -DRTC_ENABLE_MEDIA=0
 
+# No DSCP mark on the packets (rtc_no_dscp.h). Not on Windows: the header does
+# nothing there, and MSYS2 leaves its path inside the flags as /d/..., which the
+# native compiler can't open.
+RTC_WINDOWS := $(if $(findstring mingw,$(shell $(CC) -dumpmachine 2>/dev/null)),1,)
+RTC_CFLAGS := $(if $(RTC_WINDOWS),,-include $(CURDIR)/include/networking/rtc_no_dscp.h)
+
 .PHONY: rtc
 rtc: $(RTC_A)
 
@@ -39,7 +45,7 @@ $(RTC_A):
 	@git -C $(RTC_DIR) -c core.autocrlf=false submodule update -q --init --depth 1 deps/plog deps/usrsctp deps/libjuice || \
 		{ echo "could not fetch libdatachannel's submodules - run make again"; exit 1; }
 	@cmake -S $(RTC_DIR) -B $(RTC_BUILD) -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DNO_WEBSOCKET=ON -DNO_MEDIA=ON \
-		-DCMAKE_C_FLAGS="$(CFLAGS) -include $(CURDIR)/include/networking/rtc_no_dscp.h" \
+		-DCMAKE_C_FLAGS="$(CFLAGS) $(RTC_CFLAGS)" \
 		-DNO_EXAMPLES=ON -DNO_TESTS=ON $(if $(OPENSSL_PREFIX),-DOPENSSL_ROOT_DIR=$(OPENSSL_PREFIX)) > $(RTC_LOG) 2>&1 || \
 		{ tail -20 $(RTC_LOG); exit 1; }
 	+@cmake --build $(RTC_BUILD) --target datachannel >> $(RTC_LOG) 2>&1 || \

@@ -65,7 +65,9 @@ ignores the commands, an older page never sends them.
   their way (10): see *On the Pis*.
 - The packets carry no DSCP mark. libdatachannel sets AF11, which WiFi queues as
   "background", behind all other traffic, TCP's too. `rtc_no_dscp.h` is
-  force-included into the C libraries (`rtc.mk`), whose files stay unmodified. A
+  force-included into the C libraries (`rtc.mk`), whose files stay unmodified -
+  not on Windows, where it does nothing and its `/d/...` path (MSYS2) stopped the
+  build. A
   change of the build's options needs another number at the end of `RTC_BUILD`
   (also in `scripts/autobuild.sh` and `CMakeLists.txt`): old builds stay otherwise.
 - While a link is being set up, a slow connection (16 KB unsent in the kernel,
