@@ -1,0 +1,100 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+#
+# krakensdr-config - applies krakensdr.txt (the SD card's boot partition) at
+# every start, before NetworkManager: the WiFi profiles, the WiFi country,
+# SSH, VNC (desktop edition) and a new password. The profiles are written to /run, so the file is the
+# only place they are set; networks added on the Pi itself (nmtui,
+# raspi-config) are kept in /etc and stay.
+set -u
+. "${KRAKEN_LIB:-/usr/local/lib/krakensdr}/conf.sh"
+PROFILES="${KRAKEN_PROFILES:-/run/NetworkManager/system-connections}"
+USER_NAME="$(cat "${KRAKEN_LIB:-/usr/local/lib/krakensdr}/user" 2>/dev/null)"
+
+log() { echo "krakensdr-config: $*" >&2; }
+
+# an SSID as NetworkManager's byte list: any character works
+ssid_bytes() { printf '%s' "$1" | od -An -v -tu1 | tr -s ' \n' ';' | sed 's/^;//; s/;*$/;/'; }
+# a password as a key file string
+key_string() { local s="${1//\\/\\\\}"; printf '%s' "$s"; }
+ssid_ok() { local LC_ALL=C; (( ${#1} >= 1 && ${#1} <= 32 )); }
+# WPA: 8 to 63 printable ASCII characters
+psk_ok() { local LC_ALL=C; [[ ${#1} -ge 8 && ${#1} -le 63 && "$1" != *[^\ -~]* ]]; }
+
+profile() {   # profile <file>, content on stdin
+    ( umask 077; cat > "$PROFILES/$1.nmconnection" )
+}
+
+# a network to join: wifi_profile <profile> <name's key> <password's key> <uuid end> <priority>
+wifi_profile() {
+    local ssid psk
+    ssid="$(conf "$2")" psk="$(conf "$3")"
+    [[ -n "$ssid" ]] || return 0
+    if ! ssid_ok "$ssid"; then log "$2 is longer than 32 bytes - not used"; return 0; fi
+    if [[ -n "$psk" ]] && ! psk_ok "$psk"; then
+        log "$3 must have 8 to 63 plain characters - $2 not used"
+        return 0
+    fi
+    {   printf '[connection]\nid=%s\nuuid=6b72616b-656e-4000-8000-%s\ntype=wifi\n' "$1" "$4"
+        printf 'autoconnect=true\nautoconnect-priority=%s\nautoconnect-retries=0\n\n' "$5"
+        printf '[wifi]\nmode=infrastructure\nssid=%s\n\n' "$(ssid_bytes "$ssid")"
+        [[ -z "$psk" ]] || printf '[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n' "$(key_string "$psk")"
+        printf '[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n'
+    } | profile "$1"
+}
+
+write_profiles() {
+    local ssid psk
+    mkdir -p "$PROFILES"
+    rm -f "$PROFILES"/krakensdr-{wifi,wifi-2,hotspot}.nmconnection
+
+    # the first is preferred when both are in range
+    wifi_profile krakensdr-wifi WIFI_SSID WIFI_PASSWORD 000000000001 10
+    wifi_profile krakensdr-wifi-2 WIFI_SSID_2 WIFI_PASSWORD_2 000000000003 9
+
+    [[ "$(conf HOTSPOT)" == off ]] && return
+    ssid="$(conf HOTSPOT_SSID)" psk="$(conf HOTSPOT_PASSWORD)"
+    # a mistake here must not lock anyone out: the defaults then
+    if ! ssid_ok "$ssid"; then log "HOTSPOT_SSID not usable - using KrakenSDR"; ssid=KrakenSDR; fi
+    if ! psk_ok "$psk"; then log "HOTSPOT_PASSWORD must have 8 to 63 plain characters - using krakensdr"; psk=krakensdr; fi
+    # started by krakensdr-wifi only (autoconnect=false). 2.4 GHz channel 6:
+    # allowed everywhere. pmf=1 (off): the Pi's WiFi chip and some phones don't
+    # agree on protected management frames
+    {   printf '[connection]\nid=krakensdr-hotspot\nuuid=6b72616b-656e-4000-8000-000000000002\ntype=wifi\nautoconnect=false\n\n'
+        printf '[wifi]\nmode=ap\nband=bg\nchannel=6\nssid=%s\n\n' "$(ssid_bytes "$ssid")"
+        printf '[wifi-security]\nkey-mgmt=wpa-psk\nproto=rsn;\npairwise=ccmp;\ngroup=ccmp;\npmf=1\npsk=%s\n\n' "$(key_string "$psk")"
+        printf '[ipv4]\nmethod=shared\naddress1=192.168.50.5/24\n\n[ipv6]\nmethod=disabled\n'
+    } | profile krakensdr-hotspot
+}
+
+set_country() {
+    local cc; cc="$(conf WIFI_COUNTRY)"; cc="${cc^^}"
+    [[ -n "$cc" ]] || return 0
+    [[ "$cc" =~ ^[A-Z][A-Z]$ ]] || { log "WIFI_COUNTRY '$cc' is not a two-letter code"; return 0; }
+    if [[ "$(raspi-config nonint get_wifi_country 2>/dev/null)" != "$cc" ]]; then
+        raspi-config nonint do_wifi_country "$cc" >/dev/null || log "WiFi country $cc not set"
+    fi
+    rfkill unblock wifi 2>/dev/null || true
+}
+
+set_login() {
+    local pw; pw="$(conf PASSWORD)"
+    if [[ -n "$pw" && -n "$USER_NAME" ]]; then
+        if printf '%s:%s\n' "$USER_NAME" "$pw" | chpasswd; then
+            log "new password set for $USER_NAME"
+            # not left readable on the card
+            sed -i -E 's/^([[:space:]]*PASSWORD[[:space:]]*=).*/\1/' "$KRAKEN_CONF" && sync -f "$KRAKEN_CONF"
+        else
+            log "PASSWORD not accepted - the old one stays"
+        fi
+    fi
+    # anything but "on" leaves them as they are (raspi-config can switch them too)
+    [[ "$(conf SSH)" != on ]] || systemctl enable --now --no-block ssh 2>/dev/null || log "SSH not started"
+    [[ "$(conf VNC)" != on ]] || systemctl enable --now --no-block wayvnc 2>/dev/null || log "VNC not started"
+}
+
+[[ -r "$KRAKEN_CONF" ]] || log "$KRAKEN_CONF not found - using the defaults"
+write_profiles
+set_country
+set_login
+exit 0

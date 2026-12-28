@@ -1,0 +1,1 @@
+{"title": "Engines offline: DF heat map (C++ = JavaScript), range, path loss, road data, heimdall's conversion", "tier": "full", "cmd": ["python3", "run.py"], "cores": 4, "timeout_s": 2400, "tools": ["g++"], "build": []}

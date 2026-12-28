@@ -7,6 +7,8 @@
 //   - per_bin_eq_ls12        : the per-bin phase EQ toggle (default ON; the old per_bin_eq key is ignored)
 //   - periodic_recal_enabled : periodic calibration check on/off (default ON)
 //   - periodic_recal_minutes : periodic calibration check period in minutes (default 5)
+//   - calibration_mode       : auto (default) / manual - coherent mode's calibration
+//                              (docs/dev/manual-calibration.md)
 //   - antenna_bias_tee_mask  : per-port antenna bias tee bitmask, bit N = channel N
 //                              (default 0 = all OFF; applied once devices are open)
 //   - num_elements           : active element/device count chosen via the web UI

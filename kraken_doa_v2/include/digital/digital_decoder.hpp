@@ -34,6 +34,10 @@
 
 namespace dig {
 
+// A debug playback waits for its decoders, however slow they are: it runs slower instead of cutting
+// their input (KRAKEN_DOA_PLAYBACK_WAIT=0: it doesn't)
+inline std::atomic<bool> wait_for_plugins{false};
+
 class Engine;   // plugin processes + front end (digital_decoder.cpp)
 class DigitalDecoder;
 
@@ -200,6 +204,7 @@ struct AuxStream {
     size_t n = 0;
     double pos = 0;                                // VFO stream position of x[0] (the cascades' delays taken off)
     const std::complex<int16_t>* mc = nullptr;     // every antenna x MC_SCALE (StreamWant::mc), null = none
+    std::vector<std::complex<int16_t>>* mc_take = nullptr;   // push(): mc's own vector, taken instead of copied (null = copy)
     int mc_m = 0;
 };
 
@@ -225,6 +230,11 @@ public:
     int vfo() const { return vfo_id_.load(std::memory_order_relaxed); }
     void set_mode(Mode m, const std::string& plugin = "");
     Mode mode() const { return mode_.load(std::memory_order_relaxed); }
+    // counts the changes of mode / plugin: a queued block and a plugin's
+    // output of an earlier selection are dropped
+    uint32_t selection() const { return selection_.load(); }
+    // the RF of the last block pushed (the engine may still work on older ones)
+    double fed_rf() const { return fed_rf_.load(std::memory_order_relaxed); }
     std::string plugin_id() const;
     // the plugin whose data this decoder shows: the fixed one, or in AUTO the
     // detected one ("" = none yet / off)
@@ -274,9 +284,18 @@ public:
     // its internal streams still go - they must stay continuous.
     // cal: the block is heimdall's noise-source calibration (or the retune
     // hold), not the antennas - the plugins learn it as kp::Host::calibrating()
+    // mc is taken, not copied (48 MB a second at 2.4 MHz and five antennas): the caller's vector
+    // comes back as another one, of any size and content
     void push(const std::complex<float>* x, size_t n, float rate_hz, double rf_hz, uint64_t pos = NO_POS,
-              const std::complex<int16_t>* mc = nullptr, int mc_m = 0, int bw_hz = 0, const AuxStream* aux = nullptr,
+              std::vector<std::complex<int16_t>>* mc = nullptr, int mc_m = 0, int bw_hz = 0, const AuxStream* aux = nullptr,
               size_t naux = 0, bool cal = false);
+    // the pipeline lost n samples of this VFO's stream (at its rate: packets dropped before the
+    // decimation, or heimdall told them missing) before the next block it pushes - a kp::Info::gaps
+    // plugin is told (W_GAP, converted to its rate). The gap a plugin hears is what is KNOWN lost
+    // (this, and blocks the queue drops), never a difference of positions: the beamformer's output
+    // and a resampler at a non-integer ratio don't keep "block at pos holds the n samples from
+    // pos". Dropped while the decoder is off
+    void note_lost(uint64_t n);
     static constexpr float MC_SCALE = 8192.0f;   // = kp::wire::MC_SCALE
     // a multichannel plugin runs on the VFO's own stream (the pipeline then
     // hands every antenna over; one on an internal stream: StreamWant::mc)
@@ -368,6 +387,8 @@ private:
     mutable std::mutex lead_mu_;
     std::string lead_tid_, lead_tlabel_;
     std::atomic<Mode> mode_{Mode::OFF};
+    std::atomic<uint32_t> selection_{0};       // changed under q_mu_, with mode_ and plugin_id_
+    std::atomic<double> fed_rf_{0};
     std::atomic<bool> reset_pending_{false};   // set_mode -> worker reconfigures + resets
     mutable std::mutex opt_mu_;
     Options opts_;
@@ -432,13 +453,25 @@ private:
         std::vector<AuxBlock> aux;               // internal streams (push's aux)
         double dur = 0;                          // seconds of signal (the queue's cap)
         bool cal = false;   // heimdall's calibration noise (kp::Host::calibrating)
+        uint32_t sel = 0;                        // DigitalDecoder::selection() it was captured for
+        // known lost before this block (note_lost, blocks the queue dropped), in samples of the
+        // VFO's stream: lost = what its own plugins missed (the VFO samples), lost_pos = the
+        // stream positions the internal streams' plugins missed (a dropped block's own count for
+        // the first, its span for the second: the beamformer holds VFO samples back, they don't)
+        double lost = 0, lost_pos = 0;
     };
     std::atomic<bool> want_mc_{false};
     std::mutex q_mu_;
     std::condition_variable q_cv_;
     std::deque<Block> queue_;
     double queued_s_ = 0;   // seconds queued (QUEUE_MAX_SECONDS)
+    double lost_pending_ = 0, lost_pos_pending_ = 0;   // (q_mu_) for the next VFO block queued
     void enqueue(Block&& b);
+    // Finished blocks, for the next push: at 2.4 MHz with every antenna two new blocks a packet
+    // are 67 MB/s of fresh pages. A backlog's further ones go back to the system (main.cpp, mallopt)
+    static constexpr size_t MAX_SPARE = 2;
+    std::vector<Block> spare_;   // (q_mu_)
+    Block take_block();          // an empty block, with a finished one's memory if there is one
     std::atomic<uint64_t> dropped_{0};
     bool stop_ = false;
     std::thread worker_;

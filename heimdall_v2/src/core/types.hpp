@@ -243,15 +243,39 @@ struct PerBinCalibration {
     static constexpr int REQUIRED_SNAPSHOTS = 8;   // cross-spectra averaged before design (32 measured within 0.1 deg)
 
     std::atomic<bool> enabled{true};              // UI toggle (default ON)
-    // Single publish flag for the designed equalizer set. Set true (release)
-    // only after EVERY channel's eq_coeff is written, so the hot path never
-    // sees a partially-equalized channel set; cleared on any (re)calibration.
+    // Single publish flag for the designed equalizer set. Set true only by
+    // publish(), so the hot path never sees a partially-equalized channel
+    // set; cleared on any (re)calibration.
     // Gating the hot path on this one flag (not per-device flags) makes the
     // whole channel set switch in/out atomically.
     std::atomic<bool> ready{false};
-    // + 1 with every published design (written before `ready`): a conversion
-    // thread that sees a new one restarts that channel's EQ history
+    // + 1 with every published design: a conversion thread that sees a new one
+    // restarts that channel's EQ history
     std::atomic<uint32_t> generation{0};
+
+    // The last published design (kept while `ready` is off: a calibration put
+    // back uses it again). The conversion copies it once per new generation
+    // (snapshot_conversion_state) and never reads it while a set is converted,
+    // so a new design can't change the taps under it.
+    using Taps = std::array<std::array<Complex, FIR_LEN>, NUM_DEVICES>;
+    void publish(const Taps& t) {
+        std::lock_guard<std::mutex> lk(taps_mutex_);
+        taps_ = t;
+        generation.fetch_add(1, std::memory_order_release);
+        ready.store(true, std::memory_order_release);
+    }
+    // the last published design again, as a new generation
+    void publish_again() {
+        std::lock_guard<std::mutex> lk(taps_mutex_);
+        generation.fetch_add(1, std::memory_order_release);
+        ready.store(true, std::memory_order_release);
+    }
+    // the taps and the generation they belong to
+    Taps taps(uint32_t* gen = nullptr) const {
+        std::lock_guard<std::mutex> lk(taps_mutex_);
+        if (gen) *gen = generation.load(std::memory_order_acquire);
+        return taps_;
+    }
 
     // Measurement accumulators (written by the correlation thread during
     // MEASURING_PER_BIN, read by the designer thread once snapshots complete).
@@ -271,6 +295,10 @@ struct PerBinCalibration {
         ref_power.assign(bins, 0.0);
         snapshots.store(0, std::memory_order_release);
     }
+
+private:
+    mutable std::mutex taps_mutex_;   // a leaf: nothing is locked under it
+    Taps taps_{};
 };
 
 // Forward (feed-forward) phase/amplitude compensation from VNA S2P files.
@@ -331,6 +359,12 @@ struct CorrelationResult {
     bool phases_measured = false;
     uint64_t data_sequence = 0;
     PhaseCompensatorState phase_state = PhaseCompensatorState::WAITING_FOR_LAG_COMPLETION;
+    // Manual calibration with the FFT graphs off: the lags alone, measured
+    // ~5.5 times a second on the newest set (correlation.cpp) for the
+    // status's channel_lag; monitor_ns = steady_clock ns of that reading (0:
+    // none). Nothing calibrates on them (the lag machines read `lags`).
+    std::map<int, float> monitor_lags;
+    int64_t monitor_ns = 0;
 
     CorrelationResult() = default;  // Use default constructor
     void initialize();  // Domain-specific initialization moved to correlation module
@@ -520,6 +554,11 @@ struct WidebandConfig {
 extern std::atomic<uint64_t> current_frequency;
 extern std::atomic<int> current_gain;
 extern std::atomic<bool> bias_tee_enabled;
+// set_bias_tee_all_devices() is switching the noise source ON (set before the
+// GPIO writes, cleared once bias_tee_enabled says so): the sample drain stamps
+// every set it collects meanwhile as a noise set (the 8091 header's noise flag
+// must never be 0 on a set holding noise-source samples). Nothing else reads it.
+extern std::atomic<bool> noise_switching_on;
 // Per-port antenna bias tee state, bit N = channel N (GPIO N+1 on the
 // channel-0 chip; GPIO0 is the noise source). Persisted across restarts.
 extern std::atomic<uint32_t> antenna_bias_tee_mask;

@@ -591,6 +591,8 @@ void render() {
         o << label("BUFFERS")
           << col::DIM << "L2 " << col::RST << l2
           << col::DIM << "  L2-raw " << col::RST << l2raw << "/" << l2cap
+          << col::DIM << " dropped " << col::RST
+          << (l2_raw_dropped_sets.load() ? col::YEL : col::DIM) << l2_raw_dropped_sets.load() << col::RST
           << col::DIM << "  corr-frames " << col::RST << data_seq
           << col::DIM << " (" << col::RST << (long)llround(fps) << col::DIM << "/s)" << col::RST;
         add(o.str());
@@ -599,12 +601,17 @@ void render() {
     // ===== network =====
     {
         size_t dc = tcp_data_server ? tcp_data_server->client_count() : 0;
+        size_t sc = tcp_data_server ? tcp_data_server->shm_client_count() : 0;   // of them, through shared memory
         size_t cc = tcp_control_server ? tcp_control_server->client_count() : 0;
         bool rtl = rtl_tcp_server && rtl_tcp_server->has_client();
         int rtl_ch = rtl_tcp_server ? rtl_tcp_server->get_source_channel() : 0;
         ostringstream o;
         o << label("NETWORK")
           << col::DIM << "data:" << TCP_DATA_PORT << " " << col::RST << dc << col::DIM << " cli"
+          // how they get the samples
+          << (dc == 0 ? std::string() : sc == 0 ? std::string(" TCP")
+              : sc >= dc ? std::string(" ") + col::RST + col::GRN + "shared memory" + col::RST + col::DIM
+              : " (" + std::to_string(sc) + " shared memory, " + std::to_string(dc - sc) + " TCP)")
           << "   ctrl:" << TCP_CONTROL_PORT << " " << col::RST << cc << col::DIM << " cli"
           << "   rtl:" << RTL_TCP_PORT << " " << col::RST << dot(rtl) << col::DIM << " ch" << rtl_ch
           << "   web:" << WEB_PORT << col::RST;

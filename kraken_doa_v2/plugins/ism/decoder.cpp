@@ -542,13 +542,9 @@ KRAKEN_PLUGIN(IsmDecoder,
               {.id = "ism",
                .name = "ISM devices (433 MHz etc.)",
                .category = "ISM & IoT",
-               .description = "Weather stations and thermometers, tyre pressure sensors (TPMS), key fobs and remotes, "
-                              "door / motion / smoke sensors and energy meters on 315 / 345 / 433 / 868 / 915 MHz "
-                              "(OOK and FSK) anywhere in the 2.4 MHz the tuner receives: the VFO sits on the tuner's "
-                              "centre with the full bandwidth - tune the receiver to the band (433.92 MHz covers "
-                              "432.72-435.12 MHz). Each device gets its own DoA - one bearing per transmission, its "
-                              "channel filtered out of the band - in the 🗺 Map's 📡 DF panel; signals no protocol "
-                              "knows show as unknown devices when they repeat a code",
+               .description = "Weather stations, tyre sensors, key fobs, door and smoke sensors, meters on 315 / "
+                              "433 / 868 / 915 MHz, anywhere in the 2.4 MHz band; each device with its DoA. Tune "
+                              "the receiver to the band (e.g. 433.92 MHz)",
                .version = "1.0",
                .sample_rate = 2400000,
                .min_vfo_rate = 2400000,

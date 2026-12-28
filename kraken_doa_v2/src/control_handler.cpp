@@ -1,4 +1,5 @@
 #include "control_handler.hpp"
+#include "load_guard.hpp"
 #include "sweep.hpp"
 #include "wb_board.hpp"
 #include "playback.hpp"
@@ -45,9 +46,16 @@
 #include "digital/dig_plugin.hpp"
 #include "utils/parse_num.hpp"
 #include "power.hpp"
+#include "wifi_country.hpp"
 #include "updater.hpp"
 #include "antenna_bias.hpp"
+#include "edu_cal.hpp"
+#include "edu_stats_service.hpp"
 #include "submit.hpp"
+#include "offline_maps.hpp"
+#include "mobile_pos.hpp"
+#include "nav_guide.hpp"
+#include "roads_store.hpp"
 #include "cert_status.hpp"
 #include <string>
 #include <utility>
@@ -57,6 +65,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <limits>
 #include <iomanip>
 #include <optional>
 #include <stdexcept>
@@ -343,6 +352,8 @@ static bool is_query_command(string_view msg) {
            msg.starts_with("LOG_LIST") ||      // recordings listing query
            msg.starts_with("LOG_DELETE:") ||   // delete acks via its own list broadcast
            msg.starts_with("AI_") ||           // AI assistant: results come as ai_event / ai_state
+           msg.starts_with("EDU_STATS:") ||    // Educational: {"edu_stats"} broadcasts
+           msg.starts_with("EDU_OFFSET:") ||   // Educational: {"edu_offset"} broadcasts (not saved)
            msg.starts_with("PLUGIN") ||        // plugins: own broadcasts
            // bearing history: a deletion / an export answer with {"brg_hist":...};
            // BRG_HIST_SEL: (a command of the first bearing-history pages) is ignored
@@ -370,6 +381,9 @@ static bool is_query_command(string_view msg) {
            msg.starts_with("TUNER_") || msg.starts_with("TUNERS:") ||
            // sweep mode: {"sweep":...} broadcasts (the handlers save their settings)
            msg.starts_with("SWEEP_") ||
+           // road data for directions: {"roads":...} broadcasts (ROADS_DEL: page-only, never saved)
+           msg.starts_with("ROADS_") ||
+           msg.starts_with("NAV_") ||          // directions: {"nav":...} broadcasts (page-only, never saved)
            msg.starts_with("FFT_DECIMATION:") ||  // removed setting, ignored
            msg.starts_with("RDF_GATE");           // removed (the recording's LOG_GATE / LOG_GATE_M / LOG_INTERVAL), ignored
 }
@@ -411,6 +425,9 @@ static bool is_replayed_command(string_view msg) {
         "BEAMFORMING_MODE:", "MANUAL_STEERING:", "STEERING_ANGLE:",
         "MVDR_DIAGONAL_LOADING:",
         "BIN_DOA:",   // 🎨 bearing spectrum
+        "LOAD_SAVE:",   // load saving
+        "EDU_DOA:",   // Educational mode (all DoA estimators)
+        "EDU_SMOOTH:",   // Educational: ULA spatial smoothing
         "CW_PITCH:", "CW_WIDTH:",   // the CW demod's BFO pitch and filter
         "SIGCLASS:",  // Signal ID (the pages draw the {"sigclass"} state)
         "STATION_ID:", "STATION_COLOR:", "LOCATION_SOURCE:", "STATIC_LOCATION:", "GPS_HEADING:",
@@ -445,6 +462,111 @@ static string redact_for_sync(string_view msg) {
 struct CommandRejected : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
+
+// Educational mode's offsets (EDU_OFFSET:, part E of docs/dev/educational-doa.md): one state for
+// every VFO's MUSIC (uWS thread only), not persisted - an experiment starts from none
+static MUSICProcessor::EduOffset g_edu_offset;
+
+static string edu_offset_message() {
+    const auto& o = g_edu_offset;
+    string s = string("{\"edu_offset\":{\"on\":") + (o.on ? "true" : "false") + ",\"bearing\":";
+    char b[32];
+    if (std::isfinite(o.bearing_deg)) { snprintf(b, sizeof b, "%.1f", o.bearing_deg); s += b; } else s += "null";
+    for (int k = 0; k < 2; k++) {
+        const auto& v = k ? o.gain_db : o.phase_deg;
+        s += k ? "],\"gain_db\":[" : ",\"phase_deg\":[";
+        for (size_t i = 0; i < v.size(); i++) { snprintf(b, sizeof b, "%s%.2f", i ? "," : "", v[i]); s += b; }
+    }
+    snprintf(b, sizeof b, "%.1f", o.snr_db);
+    s += string("],\"errors\":") + (o.errors ? "true" : "false") + ",\"sim\":" + (o.simulated ? "true" : "false") +
+         ",\"snr\":" + b + ",\"paths\":[";
+    for (size_t i = 0; i < o.paths.size(); i++) {
+        const auto& p = o.paths[i];
+        char l[128];
+        snprintf(l, sizeof l, "%s{\"bearing\":%.1f,\"level\":%.1f,\"phase\":%.1f,\"coh\":%.3f}", i ? "," : "",
+                 p.bearing_deg, p.level_db, p.phase_deg, p.coherence);
+        s += l;
+    }
+    return s + "]}}";
+}
+
+// EDU_OFFSET:off | EDU_OFFSET:on=1;bearing=<deg|none>;phase=<p0>,<p1>,...;gain=<g0>,<g1>,... (deg, dB)
+// bearing (of the simulated signal, sim=1): MUSIC's azimuth with the array offset (counter-clockwise; the page converts its compass)
+// also ;err=0|1 (the phases / gains applied; default 1), ;sim=0|1 (a simulated signal from `bearing`
+// in place of the received one), ;snr=<dB>, ;paths=<deg>:<dB>:<phase deg>:<coherence 0..1>|... (up to 4)
+static void edu_offset_command(string_view v) {
+    MUSICProcessor::EduOffset o;
+    if (v != "off") {
+        auto nums = [](string_view list, std::vector<double>* out) {
+            out->clear();
+            while (!list.empty()) {
+                const size_t c = list.find(',');
+                const string one(list.substr(0, c));
+                size_t used = 0;
+                double x = 0.0;
+                try { x = std::stod(one, &used); } catch (...) { used = 0; }
+                if (one.empty() || used != one.size() || !std::isfinite(x) || std::fabs(x) > 1e4 || out->size() >= DOA_NUM_ELEMENTS)
+                    throw CommandRejected("EDU_OFFSET: bad number '" + one + "'");
+                out->push_back(x);
+                if (c == string_view::npos) break;
+                list.remove_prefix(c + 1);
+            }
+        };
+        while (!v.empty()) {
+            const size_t sc = v.find(';');
+            const string_view kv = v.substr(0, sc);
+            const size_t eq = kv.find('=');
+            if (eq == string_view::npos) throw CommandRejected("format: EDU_OFFSET:off|on=1;bearing=<deg|none>;phase=...;gain=...");
+            const string_view k = kv.substr(0, eq), val = kv.substr(eq + 1);
+            if (k == "on") o.on = val == "1";
+            else if (k == "bearing") {
+                if (val == "none" || val.empty()) o.bearing_deg = std::numeric_limits<double>::quiet_NaN();
+                else {
+                    std::vector<double> one;
+                    nums(val, &one);
+                    if (one.size() != 1) throw CommandRejected("EDU_OFFSET: one bearing");
+                    o.bearing_deg = std::fmod(std::fmod(one[0], 360.0) + 360.0, 360.0);
+                }
+            }
+            else if (k == "err") o.errors = val != "0";
+            else if (k == "sim") o.simulated = val == "1";
+            else if (k == "snr") {
+                std::vector<double> one;
+                nums(val, &one);
+                if (one.size() != 1 || std::fabs(one[0]) > 60.0) throw CommandRejected("EDU_OFFSET: snr within +-60 dB");
+                o.snr_db = one[0];
+            }
+            else if (k == "paths") {
+                string_view rest = val;
+                while (!rest.empty()) {
+                    const size_t bar = rest.find('|');
+                    string one(rest.substr(0, bar));
+                    std::replace(one.begin(), one.end(), ':', ',');
+                    std::vector<double> f;
+                    nums(one, &f);
+                    if (f.size() != 4 || std::fabs(f[1]) > 60.0 || f[3] < 0.0 || f[3] > 1.0 ||
+                        o.paths.size() >= MUSICProcessor::MAX_EDU_PATHS)
+                        throw CommandRejected("EDU_OFFSET: up to 4 paths <deg>:<dB, +-60>:<phase>:<coherence 0..1>");
+                    o.paths.push_back({std::fmod(std::fmod(f[0], 360.0) + 360.0, 360.0), f[1], f[2], f[3]});
+                    if (bar == string_view::npos) break;
+                    rest.remove_prefix(bar + 1);
+                }
+            }
+            else if (k == "phase") nums(val, &o.phase_deg);
+            else if (k == "gain") {
+                nums(val, &o.gain_db);
+                for (double g : o.gain_db) if (std::fabs(g) > 40.0) throw CommandRejected("EDU_OFFSET: gains within +-40 dB");
+            }
+            else throw CommandRejected("EDU_OFFSET: unknown key");
+            if (sc == string_view::npos) break;
+            v.remove_prefix(sc + 1);
+        }
+    }
+    if (o.on) o.activate();   // (on = something is in effect)
+    g_edu_offset = o;
+    forEachMusicProcessor([&](auto* mp) { mp->setEduOffset(o); });
+}
+
 
 // When a handler normalizes its value (clamp, wrap), it records the command
 // as actually applied; that - not the raw request - is persisted and echoed,
@@ -659,16 +781,29 @@ vector<string> ControlHandler::get_connect_sync_messages() {
     out.push_back(sweep::state_json());
     // ⏻ / ↻ the power actions this installation offers (and one in progress)
     out.push_back(power::state_message());
+    // a Raspberry Pi's WiFi country ("" on any other computer)
+    if (std::string wc = wificc::state_message(); !wc.empty()) out.push_back(std::move(wc));
     // ⬇ the checkout, its upstream and the last check for updates
     out.push_back(updater::state_message());
     // the antenna bias tees as heimdall reports them (also in every system_status)
     out.push_back(antbias::state_message());
+    out.push_back(edu_offset_message());
+    // Educational mode's Calibration lab: heimdall's calibration state as last heard
+    out.push_back(educal::state_message());
     // Send IQ to KrakenRF: a recording / upload in progress, or the last result
     out.push_back(submit::state_message());
     // the decoders' secret entries: their labels and Keep only
     out.push_back(decsecret::state_message());
     // Signal ID: its state and the signals identified so far
     out.push_back(sigsvc::state_json());
+    // Offline maps: the saved sets and areas ("" before the store started)
+    if (std::string om = offmap::state_message(); !om.empty()) out.push_back(std::move(om));
+    // the location source Phone: who gives the position, how fresh (mobile_pos.cpp)
+    out.push_back(mobilepos::state_message());
+    // Road data for directions: the regions ("" before the store started)
+    if (std::string rd = roads::state_message(); !rd.empty()) out.push_back(std::move(rd));
+    // Directions: {"nav"}, then {"nav_route"} while there is a route (rule G7)
+    for (auto& m : nav::sync_messages()) out.push_back(std::move(m));
     std::lock_guard<std::mutex> lock(sync_store_mutex);
     for (const auto& [key, cmd] : sync_replay_store) {
         out.push_back(make_sync_cmd_json(cmd));
@@ -1679,8 +1814,9 @@ void ControlHandler::handle_message_impl(string_view message) {
         broadcast(json.str());
     }
     else if (message.starts_with("MVDR_SNAPSHOTS:")) {
-        size_t snapshots = static_cast<size_t>(parse_int(message, 15));
-        decimator_manager.setMVDRSnapshotLengthAll(snapshots);
+        const int snapshots = std::clamp(parse_int(message, 15), 64, 4096);  // the beamformer's own clamp
+        decimator_manager.setMVDRSnapshotLengthAll(static_cast<size_t>(snapshots));
+        set_applied("MVDR_SNAPSHOTS:", snapshots, 0);
 
         stringstream json;
         json << "{\"mvdr_config\":{\"snapshot_length\":" << snapshots << "}}";
@@ -1979,7 +2115,7 @@ void ControlHandler::handle_message_impl(string_view message) {
         cout << "MUSIC custom-array output mode set to " << mode_str << " for all processors" << endl;
     }
     else if (message.starts_with("ARRAY_OFFSET:")) {
-        // Array orientation offset added to the reported DoA (degrees).
+        // How far the array is turned on its mount, degrees clockwise.
         float offset = wrap_degrees(parse_float(message, 13));  // MUSIC wraps it the same way
         forEachMusicProcessor([&](auto* mp) { mp->setArrayOffset(offset); });
         set_applied("ARRAY_OFFSET:", offset, 2);
@@ -3032,12 +3168,53 @@ void ControlHandler::handle_message_impl(string_view message) {
         else FMDemodulatorRobust::set_cw(FMDemodulatorRobust::cw_pitch(), static_cast<float>(r));
         set_applied(pitch ? "CW_PITCH:" : "CW_WIDTH:", static_cast<double>(r), 0);
     }
+    else if (message.starts_with("LOAD_SAVE:")) {
+        // Load saving on / off (load_guard.hpp; persisted, replayed); its state is in system_status.load
+        const string_view v = message.substr(10);
+        if (v != "0" && v != "1") throw CommandRejected("format: LOAD_SAVE:0|1");
+        loadguard::set_enabled(v == "1");
+    }
     else if (message.starts_with("BIN_DOA:")) {
         // 🎨 Bearing spectrum on / off (bin_doa.hpp; persisted, replayed);
         // its state goes out as {"bin_doa":...}
         const string_view v = message.substr(8);
         if (v != "0" && v != "1") throw CommandRejected("format: BIN_DOA:0|1");
         bin_doa::set_enabled(v == "1");
+    }
+    else if (message.starts_with("EDU_DOA:")) {
+        // Educational mode on / off (edu_doa.hpp; persisted, replayed): every
+        // VFO's MUSIC also computes Bartlett / Capon / MEM from the same
+        // covariance, sent as the type 3 frame's trailer. Display only - nothing
+        // operational reads them. Switching it off returns heimdall to automatic
+        // calibration when the Calibration lab left it manual (not in a playback)
+        const string_view v = message.substr(8);
+        if (v != "0" && v != "1") throw CommandRejected("format: EDU_DOA:0|1");
+        const bool was = doa_educational.exchange(v == "1", std::memory_order_relaxed);
+        educal::educational_changed();
+        if (was && v == "0") educal::leave_educational();
+        if (v == "0") {   // the offsets, the simulated source end with the mode
+            edu_offset_command("off");
+            broadcast(edu_offset_message());
+        }
+    }
+    else if (edustats::is_command(message)) {
+        // Educational mode's receiver statistics, for the next 10 s (edu_stats_service.hpp)
+        try { edustats::handle_command(message); } catch (const std::invalid_argument& e) { throw CommandRejected(e.what()); }
+    }
+    else if (message.starts_with("EDU_SMOOTH:")) {
+        // Educational mode's ULA spatial smoothing (subarray size L, 0 = off; persisted, replayed):
+        // the Bartlett / Capon / MEM / MUSIC curves and ESPRIT / Root-MUSIC from the smoothed R
+        const int L = parse_int(message, 11);
+        if (L != 0 && (L < 2 || L > DOA_NUM_ELEMENTS)) throw CommandRejected("format: EDU_SMOOTH:0|2..8");
+        forEachMusicProcessor([&](auto* mp) { mp->setEduSmoothing(L); });
+    }
+    else if (message.starts_with("EDU_OFFSET:")) {
+        // Educational mode's simulated signal / phase errors / gain correction (not persisted, not
+        // replayed: the pages get {"edu_offset"}); display only, the frames are marked synthetic
+        if (!doa_educational.load(std::memory_order_relaxed) && message.substr(11) != "off")
+            throw CommandRejected("EDU_OFFSET: only in Educational mode");
+        edu_offset_command(message.substr(11));
+        broadcast(edu_offset_message());
     }
     else if (message.starts_with("SIGCLASS:")) {
         // Signal ID on / off (sigclass_service.hpp; persisted, replayed);
@@ -3636,6 +3813,10 @@ string ControlHandler::apply_command(string_view message) {
         // the settings schema), not echoed, never replayed
         if (power::is_command(message))
             return power::handle_command(message, from_page && !g_replaying_settings.load());
+        // A Raspberry Pi's WiFi country (wifi_country.cpp): the same - the operating
+        // system keeps it, not the settings file
+        if (wificc::is_command(message))
+            return wificc::handle_command(message, from_page && !g_replaying_settings.load());
         // ⬇ Update (updater.cpp): the same - a page's own socket only, not
         // persisted, not echoed (every page draws the update state)
         if (updater::is_command(message))
@@ -3645,6 +3826,11 @@ string ControlHandler::apply_command(string_view message) {
         // refused during a playback there
         if (antbias::is_command(message))
             return antbias::handle_command(message, from_page && !g_replaying_settings.load());
+        // Educational mode's Calibration lab (edu_cal.cpp): heimdall's manual
+        // calibration steps - a page's own socket only, not persisted, not
+        // echoed (the pages draw {"edu_cal":...}); refused during a playback
+        if (educal::is_command(message))
+            return educal::handle_command(message, from_page && !g_replaying_settings.load());
         // Send IQ to KrakenRF (submit.cpp, docs/dev/send-iq.md): it sends a
         // recording out of the receiver - a page's own socket only, never the
         // replay, the AI assistant or a scanner; not persisted, not echoed (the
@@ -3658,6 +3844,32 @@ string ControlHandler::apply_command(string_view message) {
         // a playback there
         if (decsecret::is_command(message))
             return decsecret::handle_command(message, from_page && !g_replaying_settings.load());
+        // Offline maps (offline_maps.cpp, docs/dev/offline-maps.md): OFFMAP_ADD /
+        // _DEL / _RENAME from a page's own socket only - never the replay, the AI
+        // assistant, a scanner; not persisted, not echoed (each answers with the
+        // {"offline_maps":...} state and its ack); allowed during a playback (map
+        // tiles are not signal data). GET_OFFMAP: from anyone
+        if (offmap::is_command(message))
+            return offmap::handle_command(message, from_page && !g_replaying_settings.load());
+        // The location source Phone (mobile_pos.cpp, docs/dev/navigation.md section 12):
+        // PHONE_FEED / PHONE_FIX from a page's own socket only - never the replay, the
+        // assistant, a scanner; not persisted, not echoed, never printed (a fix is a
+        // position); answered by {"phone_pos":...}. GET_PHONE: from anyone
+        if (mobilepos::is_command(message))
+            return mobilepos::handle_command(message, from_page && !g_replaying_settings.load());
+        // Road data for directions (roads_store.cpp, roads_fetch.cpp; docs/dev/navigation.md
+        // rules S13, S22): ROADS_DEL, ROADS_CAT, ROADS_ASK, ROADS_GET from a page's own socket
+        // only - never the replay, the AI assistant, a scanner; not persisted, not echoed
+        // (answered with the {"roads":...} state and its ack; ROADS_CAT / ROADS_ASK to the
+        // asking page alone); allowed during a playback. GET_ROADS: from anyone
+        if (roads::is_command(message))
+            return roads::handle_command(message, from_page && !g_replaying_settings.load());
+        // Directions (nav_guide.cpp, docs/dev/navigation.md rule G1): NAV_GO / NAV_STOP
+        // from a page's own socket only - never the replay, the AI assistant, a scanner;
+        // never persisted, not echoed (answered with {"nav":...} and its ack); allowed
+        // during a playback. GET_NAV: from anyone
+        if (nav::is_command(message))
+            return nav::handle_command(message, from_page && !g_replaying_settings.load());
         // a secret option set as an ordinary one (DIGITAL_OPT:<vfo>:<plugin>.<key>:<value>
         // - a value would be echoed, saved per VFO and copied into recordings):
         // refused, and nothing of the value printed

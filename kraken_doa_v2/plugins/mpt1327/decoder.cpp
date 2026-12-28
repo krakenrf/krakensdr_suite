@@ -54,7 +54,8 @@ private:
 KRAKEN_PLUGIN(Mpt1327Plugin, {.id = "mpt1327",
                    .name = "MPT1327",
                    .category = "Two-way radio",
-                   .description = "MPT1327 analogue trunking (1200 bit/s FFSK signalling on NBFM). Control channel: system identity, neighbour sites, access mode, channel grants (idents as prefix-ident), acknowledgements, broadcasts - and the grants for trunk following (channel numbers to MHz with a Channel plan, else the receiver's channel table). Traffic channel: the radios' call maintenance (who talks) and the site's clear-down; the speech is analogue FM (listen with NBFM). The grant's channel / system / parties are hidden options set by trunk following. Bandwidth 12 kHz.",
+                   .description = "MPT1327 analog trunking: system identity, sites, channel grants for trunk "
+                                  "following, who talks. Listen with NBFM. Bandwidth 12 kHz.",
                    .version = "3.2",
                    .sample_rate = 48000,
                    .min_vfo_rate = 12000,

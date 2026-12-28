@@ -91,8 +91,7 @@ public:
         frames_ok_ = frames_bad_ = packets_ok_ = packets_lost_ = 0;
         sym_err_ = sym_tot_ = 0;
         egc_msgs_ = egc_complete_ = egc_repeats_ = 0;
-        base_time_ = 0;
-        n_total_ = 0;
+        base_time_ = 0;   // (n_total_ runs on: the demodulator's symbol positions do)
     }
 
     void option(const std::string& key, const std::string& value) override {
@@ -710,10 +709,9 @@ private:
 KRAKEN_PLUGIN(InmarsatC, {.id = "inmarsat_c",
                           .name = "Inmarsat-C (STD-C) EGC / TDM",
                           .category = "Marine & distress",
-                          .description = "Inmarsat-C NCS common channel and LES TDMs on the L-band downlink (1530-1545 MHz, "
-                                         "1200 symbols/s BPSK): bulletin board, network / station identity, packets by type, "
-                                         "EGC SafetyNET / FleetNET messages reassembled with repeats suppressed. A patch "
-                                         "antenna + LNA (bias tee) is enough; carrier found within +-3.6 kHz",
+                          .description = "Inmarsat-C on the L-band downlink (1530-1545 MHz): network identity and"
+                                         " EGC SafetyNET / FleetNET messages. A patch antenna + LNA (bias tee) is"
+                                         " enough",
                           .version = "1.0",
                           .sample_rate = FS,
                           .min_vfo_rate = FS,

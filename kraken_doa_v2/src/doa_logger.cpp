@@ -55,6 +55,10 @@ bool doa_display_held(bool calibrating) {
     return calibrating && !doa_debug_enabled();
 }
 
+bool doa_music_held(bool calibrating) {
+    return doa_display_held(calibrating) && !doa_educational.load(std::memory_order_relaxed);
+}
+
 float vfo_power_dbfs(int tuner_channel, float offset_hz, int bandwidth_hz) {
     const int ch = multi_tuner_mode() ? tuner_channel : active_channel.load(std::memory_order_relaxed);
     return std::clamp(FFTProcessor::get_peak_magnitude_in_range(ch, offset_hz,

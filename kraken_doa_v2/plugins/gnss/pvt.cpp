@@ -372,6 +372,10 @@ bool solve_groups(std::vector<Meas>& m, const IonoUtc& iu, double t_rx_guess, co
             f->vdop = std::sqrt(std::max(0.0, G[2][2]));
             f->pdop = std::sqrt(std::max(0.0, Q[0][0] + Q[1][1] + Q[2][2]));
             f->gdop = std::sqrt(std::max(0.0, Q[0][0] + Q[1][1] + Q[2][2] + Q[3][3]));
+            const int cr = col[f->ref_group];
+            for (int g = 0; g < NUM_CLK; g++)
+                if (col[g] >= 0 && g != f->ref_group)
+                    f->isb_dop[static_cast<size_t>(g)] = std::sqrt(std::max(0.0, Q[col[g]][col[g]] + Q[cr][cr] - 2 * Q[col[g]][cr]));
         }
     }
     // velocity + clock drift from the Dopplers: -lambda f - v_s . u = -v . u + lambda_L1 d

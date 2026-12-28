@@ -14,6 +14,8 @@
 #include "sdr/sweep.hpp"
 #include "dsp/correlation.hpp"
 #include "dsp/compensation.hpp"
+#include "dsp/manual_calibration.hpp"
+#include "dsp/lag_shift.hpp"
 #include "net/tcp_data_server.hpp"
 #include "net/tcp_control_server.hpp"
 #include "net/rtl_tcp_server.hpp"
@@ -38,6 +40,7 @@
 std::atomic<uint64_t> current_frequency{CENTER_FREQ};
 std::atomic<int> current_gain{AUTO_GAIN_MODE ? -1 : GAIN};
 std::atomic<bool> bias_tee_enabled{true};
+std::atomic<bool> noise_switching_on{false};
 std::atomic<uint32_t> antenna_bias_tee_mask{0};
 std::atomic<int> rtl_tcp_channel{0};
 std::atomic<bool> global_running{true};
@@ -66,8 +69,12 @@ std::atomic<bool> kerberos_mode{false};
 // GPIOs; implies kerberos_mode but restores automatic calibration (Phase 4).
 std::atomic<bool> kerberos_sw_mode{false};
 // Calibration completed at some frequency, but settings changed since (only
-// meaningful in kerberos mode; cleared when a calibration converges).
-std::atomic<bool> kerberos_cal_stale{false};
+// meaningful with manual calibration - plain --kerberos or calibration mode
+// manual; cleared when a calibration converges or is cleared).
+std::atomic<bool> manual_cal_stale{false};
+// Calibration mode of coherent mode: 0 auto, 1 manual (core/config.hpp,
+// docs/dev/manual-calibration.md); settings::load() restores it
+std::atomic<int> calibration_mode_setting{0};
 // --ext_noise: add-on array whose noise source is powered from the CH0 bias
 // tee (see core/config.hpp)
 std::atomic<bool> external_noise_mode{false};
@@ -229,13 +236,15 @@ void discrete_scanner_thread() {
                 // The calibration belongs to the frequency it was made at: a
                 // scan stopped elsewhere must not keep it as if valid.
                 // Automatic mode recalibrates when the scan stops (the lag
-                // driver watches scanner_cal_deferred); --kerberos marks it
-                // STALE for the UIs, as a retune does.
+                // driver watches scanner_cal_deferred); manual calibration
+                // (--kerberos, manual mode) marks it STALE for the UIs, as a
+                // retune does.
                 if (next_frequency != current_frequency.load()) {
-                    if (!kerberos_manual_cal_only()) {
+                    if (!manual_cal_only()) {
                         scanner_cal_deferred.store(true, std::memory_order_release);
                     } else if (cal_converged) {
-                        kerberos_cal_stale.store(true, std::memory_order_release);
+                        manual_cal_stale.store(true, std::memory_order_release);
+                        manual_cal_note_settings_changed();
                     }
                 }
                 current_frequency = next_frequency;
@@ -837,8 +846,10 @@ int main(int argc, char* argv[]) {
     // startup calibration run (with the antennas connected it would calibrate
     // against live signals). Data streams with identity compensation; the
     // user disconnects the antennas and presses Recalibrate in the web UI.
-    if (kerberos_manual_cal_only()) {
-        kerberos_enter_uncalibrated("startup");
+    // Manual calibration mode starts the same way: the raw, unsynchronised
+    // stream with the noise source off, until the user runs a step.
+    if (manual_cal_only()) {
+        manual_enter_uncalibrated("startup", true);
     }
 
     // The saved wideband / independent / sweep mode (and independent mode's
@@ -884,6 +895,7 @@ int main(int argc, char* argv[]) {
     // ANY join here risks hanging shutdown (which it did). Instead we release
     // just the RTL-SDR hardware and _Exit; the OS reclaims the threads, the
     // listening sockets (TCP ports) and all remaining handles on exit.
+    lag_shift_cancel("shutdown");   // a running lag shift: registers back to 0 first
     release_hardware();
 
     // _Exit skips static/global destructors that the still-live worker threads

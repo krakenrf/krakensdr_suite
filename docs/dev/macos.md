@@ -53,8 +53,9 @@ Apple Silicon Mac.
   floating-point `std::from_chars` (websocket_server's FFT_VIEW parser falls
   back to strtod under `!__cpp_lib_to_chars`), no structured-binding lambda
   captures (`[&key = k]`), unused-const warnings GCC doesn't give
-  (`[[maybe_unused]]`). Homebrew's OpenSSL is keg-only: both Makefiles add
-  `brew --prefix openssl@3` (uSockets too, via `USOCKETS_FLAGS`).
+  (`[[maybe_unused]]`). Homebrew's OpenSSL is keg-only: kraken_doa's
+  Makefile adds `brew --prefix openssl@3` (uSockets too, via
+  `USOCKETS_FLAGS`); heimdall uses no OpenSSL (uSockets `WITH_SSL=0`).
   `MACOSX_DEPLOYMENT_TARGET` exported (this macOS's version) so CMake's
   librtlsdr / liquid-dsp and the apps agree. The plugins' licence check
   normalises paths with python3 (no GNU `realpath -m` / `xargs -r`)
@@ -128,6 +129,16 @@ a launchd agent would be the Mac's),
   so does nothing - macOS doesn't enforce RLIMIT_DATA anyway
 - Checks: Linux cross-compile with zig (`zig c++ -target x86_64-linux-gnu
   -c`; zig 0.13's `-fsyntax-only` fails with FileNotFound)
+- The macOS build on a Linux PC: `tests/run.py final -k build-macos`
+  (`tests/crossbuild/setup.sh` once). `tests/crossbuild/macos.sh` runs
+  install.sh unchanged for arm64, target macOS 12, with stand-ins for a Mac's
+  commands in PATH: zig's clang, libc headers and linker, Homebrew's own arm64
+  libraries. IOKit / CoreFoundation are a few declarations of our own
+  (`tests/crossbuild/macos/sdk`; Apple's SDK is for Macs only): a new
+  framework call has to be added there. The suite then compiles every C++ file
+  once more with clang 14 and libc++ 14, the nearest to macOS 12's Apple
+  clang, and the platform code for Intel. It links, but nothing can be run,
+  and Apple's own linker, bash 3.2 and the BSD tools aren't in it
 
 ## std::complex arithmetic: `mac/fast_complex.h`
 

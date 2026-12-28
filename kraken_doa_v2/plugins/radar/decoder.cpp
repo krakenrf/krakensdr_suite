@@ -1140,13 +1140,9 @@ KRAKEN_PLUGIN(RadarDecoder,
               {.id = "radar",
                .name = "Pulse radar (L-band ATC / surveillance)",
                .category = "Aviation",
-               .description = "Spectrum management and interference hunting for the pulsed radars in the 2.4 MHz the "
-                              "tuner receives - airport and en-route surveillance radars "
-                              "(1215-1400 MHz), wind profilers and other pulse radars: each radar's pulses (width, "
-                              "frequency, linear FM chirp), PRF and PRI pattern (stagger, blocks, jitter, switching PRI "
-                              "sets), antenna scan period and beam width. Tune the receiver to the radar (the VFO sits on "
-                              "the tuner's centre with the full bandwidth). Every radar gets its own DoA from its main-beam "
-                              "pulses in the 🗺 Map's 📡 DF panel",
+               .description = "Pulsed radars in the 2.4 MHz band (airport, en-route, wind profilers): pulse "
+                              "width, PRF, scan period, beam width, and a DoA per radar. Tune the receiver to the"
+                              " radar",
                .version = "1.0",
                .sample_rate = 2400000,
                .min_vfo_rate = 2400000,

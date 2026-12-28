@@ -17,7 +17,8 @@ All runtime configuration is in `config.h` at the project root:
   KrakenSDR auto-detects 5 and a KerberosSDR 4). Change
   at runtime via the web UI "Array Elements" selector / `NUM_ELEMENTS:<n>` WS
   command / `set_num_elements` control command (devices reopen + full recal;
-  see `src/sdr/pipeline_control.cpp`). Unopened dongles stay free on USB for
+  see `src/sdr/pipeline_control.cpp`; refused with "heimdall is still starting"
+  until the first pipeline start is through). Unopened dongles stay free on USB for
   other programs
 - `REF_CHANNEL`: Reference channel index (default 0)
 - `CENTER_FREQ`: RF center frequency in Hz (default 100 MHz)
@@ -43,8 +44,9 @@ All runtime configuration is in `config.h` at the project root:
 - `L2_RAW_MAX`: L2-raw staging depth cap (default 16). Bounds added latency under conversion overload; the per-device sample pool is sized from this.
 - `CONVERT_THREADS`: threads that convert a set's channels in parallel, the conversion worker included. Default 0 = automatic: CPUs - 1, at most 3. A number > 0 is used as it is (1 = the serial loop). The environment variable `HEIMDALL_CONVERT_THREADS` overrides it at startup. Logged at startup as `Conversion: N thread(s) ..., blocks of B`. Measurements: `architecture.md` *Parallel conversion*.
 - `CONVERT_BLOCK`: samples a channel's set is converted in at a time, each block through every stage before the next (default 2048; 0 = the whole set). Keeps each conversion thread's buffers small - without it parallel threads slowed each other down on a Pi 4. The output does not depend on it (`tools/convert_blocks/convert_blocks_test.cpp` checks that bit for bit). The environment variable `HEIMDALL_CONVERT_BLOCK` overrides it at startup.
+- `HEIMDALL_TEST_CONVERT_STALL=<every>:<ms>` (environment only, TEST ONLY; unset in normal use): the conversion worker sleeps `<ms>` (1-10000) after every `<every>`-th set, so it falls behind and the drain drops sets at the L2-raw cap on a machine that keeps up - for checking the drop count (`raw_sets_dropped`), its stderr line and the 8091 gap signal (`phase_state` bits 16-31). Logged at startup as a TEST setting.
 - `STUCK_DEVICE_MAX_TIMEOUTS`: consecutive 100 ms drain timeouts on one device before declaring coherence lost (default 30 ≈ 3 s).
-- `RT_PRIO_USB_READER`, `RT_PRIO_SAMPLE_DRAIN`: SCHED_RR realtime priorities (best-effort). The conversion worker deliberately runs at normal priority.
+- `RT_PRIO_USB_READER`, `RT_PRIO_SAMPLE_DRAIN`: SCHED_RR realtime priorities (best-effort). The conversion worker deliberately runs at normal priority; `RT_PRIO_CONVERT_BOOST` / `CONVERT_BOOST_*` raise it in bursts while it is behind (`HEIMDALL_CONVERT_BOOST=0`: never).
 - `LAG_NO_PEAK_WARN_S` (60), `LAG_NO_PEAK_RATIO` (8.0), `LAG_NO_PEAK_READINGS` (32): the no-peak warning (warning only, nothing is restarted - except for a channel the phase recalibration's lag check handed to its servo, and that check itself treats 2 no-peak readings as a coherence loss: `calibration.md`) - a channel still acquiring lag after 60 s of servoing on the noise source whose median correlation peak / mean magnitude over its last 32 readings is below 8 gets one stderr line per calibration attempt and is listed in the status JSON's `lag_no_peak`. Measured basis and what fixes it: `calibration.md`, *No-peak warning*.
 - `ENABLE_COHERENCE_MONITOR`: low-rate streaming coherence backstop (default **0/OFF**). A differential cross-correlation heuristic; needs ≥3 elements and on-hardware threshold tuning before enabling (a false positive triggers a disruptive ~30–60 s recalibration). The application-level detectors (L1 overflow / pool exhaustion / stuck device) are always on and cover the high-CPU-load case.
 

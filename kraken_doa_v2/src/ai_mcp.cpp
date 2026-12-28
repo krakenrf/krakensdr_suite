@@ -34,8 +34,10 @@
 #include "continuous_scanner.hpp"
 #include "control_handler.hpp"
 #include "power.hpp"
+#include "wifi_country.hpp"
 #include "updater.hpp"
 #include "submit.hpp"
+#include "offline_maps.hpp"
 #include "decimator_manager.hpp"
 #include "decoder_log.hpp"
 #include "decoder_log_names.hpp"
@@ -1035,7 +1037,7 @@ void t_capture(const Json& a, Reply r) {
         std::string out = "Captured " + full(c.path) + " (complex float32, " + num(c.seconds, 2) + " s at " + num(c.rate_hz, 1) +
                           " Hz, passband " + num(c.bandwidth_hz, 0) + " Hz, around " + num(hz / 1e6, 6) + " MHz; " + c.source +
                           "; sidecar .json).";
-        if (c.gaps) out += " " + std::to_string(c.gaps) + " calibration / retune gap(s) cut out.";
+        if (c.gaps) out += " " + std::to_string(c.gaps) + " gap(s) cut out (calibration, retune, or sets heimdall lost).";
         if (c.dropped) out += " " + std::to_string(c.dropped) + " packets dropped (the Pi was busy) - gaps.";
         if (!c.stopped.empty()) out += " Ended early: " + c.stopped + ".";
         if (!c.array_path.empty()) {
@@ -1208,6 +1210,8 @@ std::string cmd(const std::string& c) {
     if (power::is_command(c))
         return "Refused: restarting, rebooting or shutting down is only for the user (the page's Restart / Shut down "
                "buttons) - the assistant may not do it";
+    if (wificc::is_command(c))
+        return "Refused: the WiFi country is only for the user (Setup Settings -> System) - the assistant may not set it";
     // ⬇ updating the software: the same (updater.cpp refuses it too)
     if (updater::is_command(c))
         return "Refused: checking for and installing software updates is only for the user (Setup Settings -> Update) "
@@ -1217,6 +1221,11 @@ std::string cmd(const std::string& c) {
     if (submit::is_command(c))
         return "Refused: sending IQ recordings to KrakenRF is only for the user (the Recorder's Send IQ button) - the "
                "assistant may not do it";
+    // Offline maps: saving / deleting map areas is the page's Offline maps panel
+    // (offline_maps.cpp refuses every other caller too); GET_OFFMAP stays open
+    if (offmap::is_command(c) && c != "GET_OFFMAP")
+        return "Refused: saving, renaming or deleting offline map areas is only for the user (the page's Offline maps "
+               "panel) - the assistant may not do it";
     return ControlHandler::apply_command(c);
 }
 

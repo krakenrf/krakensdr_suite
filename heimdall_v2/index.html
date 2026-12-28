@@ -464,7 +464,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
     </header>
 
     <div class="banners">
-        <!-- KerberosSDR manual calibration (STATE.kerberos_mode; hidden otherwise) -->
+        <!-- Manual calibration: KerberosSDR (STATE.kerberos_mode) or calibration mode manual (STATE.calibration_mode); hidden otherwise -->
         <div class="banner" id="kerberos-banner" style="display:none"></div>
         <!-- Wideband scan / independent / sweep mode, generic RTL-SDRs (STATE.operating_mode) -->
         <div class="banner bn-ac" id="mode-banner" style="display:none"></div>
@@ -479,11 +479,12 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                 <div class="kv"><span>Config</span><span id="config-info">Loading…</span></div>
                 <div class="kv"><span>Data</span><span id="stats">-</span></div>
                 <div class="kv" title="Comp: compensation running. Phase: phase history recording. FFT off: graphs off. Noise: noise source on"><span>Active</span><span id="stats-flags">-</span></div>
+                <div class="kv" title="Whole sample sets dropped because the computer could not convert them in time (every channel loses the same set, so coherence holds); clients are told of each gap in the stream"><span>Dropped sets</span><span id="raw-dropped">0</span></div>
             </div>
         </section>
 
         <section class="card" id="sdr-control-group">
-            <div class="card-h"><h2>Tuning<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Frequency and gain of every channel. Changing either restarts the calibration. The range follows the hardware (24 - 1766 MHz; up to 6668 MHz with the Wideband downconverter).</span></span></h2></div>
+            <div class="card-h"><h2>Tuning<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Frequency and gain of every channel. A change restarts the calibration.</span></span></h2></div>
             <div class="card-b">
                 <div class="row">
                     <span class="lbl">Frequency</span>
@@ -538,23 +539,23 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
             <div class="card-h"><h2>Calibration Settings</h2></div>
             <div class="card-b">
                 <div class="row disabled" id="bias-control-group">
-                    <span class="lbl">Noise source<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The calibration noise source. Calibration switches it on and off by itself. With a KerberosSDR it is switched only by Full Recalibration, with the antennas disconnected.</span></span></span>
+                    <span class="lbl">Noise source<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The calibration noise source; calibration switches it by itself. KerberosSDR: only Full Recalibration switches it, antennas disconnected.</span></span></span>
                     <input type="checkbox" class="sw" id="bias-chk" autocomplete="off" aria-label="Noise source">
                     <span id="bias-status" class="st ok"><span id="bias-txt">On</span></span>
                 </div>
                 <div class="row disabled" id="fft-control-group">
-                    <span class="lbl">FFT graphs<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The correlation and phase graphs on this page - display only. Turned off by itself when a calibration completes.</span></span></span>
+                    <span class="lbl">FFT graphs<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The graphs on this page, display only. Off by itself after a calibration.</span></span></span>
                     <input type="checkbox" class="sw" id="fft-chk" autocomplete="off" aria-label="FFT graphs">
                     <span id="fft-status" class="st ok"><span id="fft-txt">On</span></span>
                 </div>
                 <div class="row disabled" id="perbin-control-group">
-                    <span class="lbl">Per-bin EQ<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Per-bin phase calibration: a 12-tap equalizer per channel that keeps the phase between channels flat across the band, also near its edges. It is on by default and should stay on; turn it off only to compare, or when the CPU can't keep up. Turning it on or off starts a recalibration.</span></span></span>
+                    <span class="lbl">Per-bin EQ<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps the phase between channels flat across the band. Leave it on; a change recalibrates.</span></span></span>
                     <input type="checkbox" class="sw" id="perbin-chk" autocomplete="off" aria-label="Per-bin EQ">
                     <span id="perbin-status" class="st"><span id="perbin-txt">Off</span></span>
                 </div>
                 <div class="sep" id="recal-control-group">
                     <div class="row">
-                        <span class="lbl">Periodic check<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Pulses the noise source briefly at this interval to check the lag and phase coherence, and recalibrates if they drifted. Check Calibration runs the same check at once.</span></span></span>
+                        <span class="lbl">Periodic check<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Checks lag and phase at this interval and recalibrates if they drifted. Check Calibration does it now.</span></span></span>
                         <input type="checkbox" class="sw" id="recal-chk" autocomplete="off" aria-label="Periodic check">
                     </div>
                     <div class="row">
@@ -569,7 +570,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
         </section>
 
         <section class="card" id="elements-card">
-            <div class="card-h"><h2>Array Elements<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">The number of coherent channels in use. Changing it closes and reopens the RTL-SDR devices and runs a full recalibration (30-60 s). Devices beyond the count are released for other programs; choosing more channels than are attached fails and rolls back.<br><br>KrakenSDR: 5 elements. KerberosSDR (4 elements, no noise-source switch): run heimdall with <code>--kerberos</code>, or with <code>--kerberos_sw</code> when it has CKOVAL antenna switches.<span id="kerberos-sw-win" style="display:none"> On Windows <code>--kerberos_sw</code> isn't available (it drives a Raspberry Pi's GPIO pins): heimdall runs it as <code>--kerberos</code>, with manual calibration.</span></span></span></h2></div>
+            <div class="card-h"><h2>Array Elements<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">Coherent channels in use. A change reopens the dongles and recalibrates (30-60 s).<br>KrakenSDR: 5. KerberosSDR: 4, run with <code>--kerberos</code> (<code>--kerberos_sw</code> with antenna switches).<span id="kerberos-sw-win" style="display:none"> Windows runs <code>--kerberos_sw</code> as <code>--kerberos</code>.</span></span></span></h2></div>
             <div class="card-b">
                 <div class="row">
                     <span class="lbl">Elements</span>
@@ -577,14 +578,14 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                     <span id="num-elements-status" class="st warn"></span>
                 </div>
                 <div id="biastee-control-group">
-                    <div class="sub">Bias tees<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">DC power on each antenna port, for active antennas. Remembered across restarts. Not on the Wideband variant; with <code>--ext_noise</code> channel 0's bias tee powers the external noise source.</span></span></div>
+                    <div class="sub">Bias tees<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">DC power on each antenna port, for active antennas. Not on the Wideband variant; with <code>--ext_noise</code> channel 0's powers the noise source.</span></span></div>
                     <div id="biastee-checks" class="tees"></div>
                 </div>
             </div>
         </section>
 
         <section class="card" id="rtltcp-card">
-            <div class="card-h"><h2>RTL-TCP<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The channel streamed to RTL-TCP clients (SDR#, GQRX, ...) on port 1234. Read only: their tuning commands are ignored.</span></span></h2></div>
+            <div class="card-h"><h2>RTL-TCP<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The channel sent to RTL-TCP clients (SDR#, GQRX) on port 1234. Read only.</span></span></h2></div>
             <div class="card-b">
                 <div class="row">
                     <span class="lbl">Source</span>
@@ -599,7 +600,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
 
         <!-- KrakenSDR Wideband board (STATE.downconverter; hidden on the standard KrakenSDR) -->
         <section class="card" id="wb-card" style="display:none">
-            <div class="card-h"><h2>Wideband Board<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The downconverter's mixer and its board sensors: input voltage and current, temperature, humidity, firmware and board revision. An alarm is shown in red below.</span></span></h2></div>
+            <div class="card-h"><h2>Wideband Board<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The downconverter's mixer and board sensors. Alarms show in red.</span></span></h2></div>
             <div class="card-b">
                 <div class="kv stack"><span>Mixer</span><span id="wb-mixer" data-ro></span></div>
                 <div class="kv stack"><span>Board</span><span id="wb-board" data-ro></span></div>
@@ -609,7 +610,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
 
         <!-- Forward phase compensation from VNA-measured S2P files -->
         <section class="card" id="fwdcomp-card">
-            <div class="card-h"><h2>Forward Compensation<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">Corrects what is in front of the KrakenSDR (cables, filters, LNAs), which the noise-source calibration cannot see. Measure each antenna chain with a VNA as a 2-port Touchstone <code>.s2p</code> file, upload the files and pick one per channel. The forward transmission <b>S21</b> phase (and amplitude) is calibrated out relative to the reference channel at the tuned frequency, and interpolated again on every retune. The files are kept in the folder shown below, on the receiver.</span></span></h2></div>
+            <div class="card-h"><h2>Forward Compensation<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">Corrects cables, filters and LNAs in front of the KrakenSDR. Upload a VNA <code>.s2p</code> file per antenna chain and pick one per channel: its S21 phase is calibrated out.</span></span></h2></div>
             <div class="card-b">
                 <div class="row">
                     <span class="lbl">Enabled</span>
@@ -638,7 +639,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
     <div class="main">
 
         <section class="card" id="cal-card">
-            <div class="card-h"><h2>Calibration<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">Each channel against the reference: <b>Lag</b> in samples (0 = aligned), the lag servo's <b>State</b> and how many readings in a row were at zero lag (<b>Count</b>), the live measured <b>Phase</b> and <b>Amp</b> (gain vs the reference; measured, not corrected), and the phase <b>Correction</b> applied.<br><br><b>Check Calibration</b> pulses the noise source briefly, measures the residual lag and phase and recalibrates only if they drifted (a few seconds).<br><b>Full Recalibration</b> rebuilds the lag and phase compensation from scratch (30-60 s; the DoA is invalid meanwhile).</span></span></h2>
+            <div class="card-h"><h2>Calibration<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">Each channel against the reference: lag, servo state, phase, gain and correction.<br><b>Check Calibration</b>: a quick check, recalibrates if drifted. <b>Full Recalibration</b>: from scratch (30-60 s).</span></span></h2>
                 <span class="chip off" id="comp-status" title="Whether lag or phase compensation is running"><span id="comp-txt">Waiting</span></span>
             </div>
             <div class="card-b">
@@ -652,11 +653,16 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                     </div>
                     <div class="kv sep"><span>Last check</span><span id="cal-check-result" data-ro>None yet</span></div>
                 </div>
+                <!-- Restart heimdall (RESTART; STATE.restart_available): fresh sample lags -->
+                <div id="restart-row" class="btns sep">
+                    <button class="btn danger" id="restart-btn"><span class="ic" data-ico="recal"></span>Restart heimdall</button>
+                    <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Starts heimdall again and calibrates from scratch; the stream stops for about 10&nbsp;s. Needs heimdall started by run.sh, Docker or krakensdr.exe.</span></span>
+                </div>
             </div>
         </section>
 
         <section class="card">
-            <div class="card-h"><h2>Phase History<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The measured phase of each channel against the reference over the last 100 updates, in degrees. Recorded while the FFT graphs are on.</span></span></h2></div>
+            <div class="card-h"><h2>Phase History<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Each channel's phase against the reference, last 100 updates. Recorded while FFT graphs are on.</span></span></h2></div>
             <div class="card-b">
                 <div id="phase-plot"></div>
                 <div id="phase-info" class="note" data-ro>-</div>
@@ -664,8 +670,12 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
         </section>
 
         <section class="card">
-            <div class="card-h"><h2>Cross-Correlation<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The reference channel correlated with each other channel, live, against the lag in samples. Drag on a graph to zoom; double-click to reset the zoom.</span></span></h2></div>
+            <div class="card-h"><h2>Cross-Correlation<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The reference correlated with each channel, by lag; a peak at 0 = samples in sync. Drag to zoom; double-click to go back to Zoom.</span></span></h2></div>
             <div class="card-b">
+                <div class="row">
+                    <span class="lbl">Zoom<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Auto</b> keeps lag 0 and the peak in view. The others show a fixed range around lag 0; <b>Full</b> shows every lag.</span></span></span>
+                    <select id="xc-zoom" aria-label="Cross-correlation zoom"><option value="auto">Auto</option><option value="16">&#177;16 samples</option><option value="64">&#177;64 samples</option><option value="256">&#177;256 samples</option><option value="full">Full</option></select>
+                </div>
                 <div id="plots" class="plots"></div>
             </div>
         </section>
@@ -1567,6 +1577,68 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
             $('phase-info').textContent = `${nrp.join(', ')} · ${hl}/100${rt}`;
         };
 
+        // Cross-correlation zoom (#xc-zoom; remembered per browser): 'auto' |
+        // '16' | '64' | '256' (+-N samples around lag 0) | 'full'. A drag on a
+        // graph overrides it for that graph until a double-click.
+        let xcZoom = 'auto';
+        try { const z = localStorage.getItem('heimdall.xcZoom'); if (z) xcZoom = z; } catch (e) { /* no storage */ }
+        if (!['auto', '16', '64', '256', 'full'].includes(xcZoom)) xcZoom = 'auto';
+        // A user's drag zoom is told from ours by value, not by a flag: uPlot
+        // commits setScale later (its hooks run after the caller returned), so
+        // each graph remembers the window it was given (zs.applied) and the
+        // setScale hook takes only a different, non-full range as a drag.
+        // The peak of one frame: its lag, or null when nothing stands out.
+        // FFT off sends zeros; uncorrelated inputs give a maximum of only
+        // 2.0-2.6x the frame's mean (measured on the fake rig, noise source
+        // off), the noise source ~108x: XC_PEAK_RATIO 6 keeps a random maximum
+        // from moving the window and the readout.
+        const XC_PEAK_RATIO = 6;
+        const xcPeak = (idx, val) => {
+            let bi = -1, bv = 0, sum = 0;
+            for (let j = 0; j < val.length; j++) {
+                sum += val[j];
+                if (val[j] > bv) { bv = val[j]; bi = j; }
+            }
+            return bi >= 0 && val.length && bv >= XC_PEAK_RATIO * sum / val.length ? idx[bi] : null;
+        };
+        // The lag window to show for one graph ([min, max]), or null = every lag.
+        // Auto: lag 0 and the last peak plus a margin (16 samples or a quarter
+        // of the peak's distance); it widens at once and narrows by 15 % of
+        // the difference per frame (no jitter while the servo walks the peak).
+        const xcWindow = (zs, idx) => {
+            if (xcZoom === 'full' || !idx.length) return null;
+            const lo0 = idx[0], hi0 = idx[idx.length - 1];
+            const fit = (a, b) => [Math.max(lo0, a), Math.min(hi0, b)];
+            if (xcZoom !== 'auto') { const h = +xcZoom; return fit(-h, h); }
+            if (zs.peak === null) return null;   // no peak seen yet: everything
+            const p = zs.peak, m = Math.max(16, 0.25 * Math.abs(p));
+            const tLo = Math.min(p, 0) - m, tHi = Math.max(p, 0) + m;
+            if (zs.lo === null) { zs.lo = tLo; zs.hi = tHi; }
+            else {
+                zs.lo = tLo < zs.lo ? tLo : zs.lo + (tLo - zs.lo) * 0.15;
+                zs.hi = tHi > zs.hi ? tHi : zs.hi + (tHi - zs.hi) * 0.15;
+            }
+            return fit(zs.lo, zs.hi);
+        };
+        // Apply the zoom to one graph: the user's drag zoom, else the setting
+        const xcApply = (pi) => {
+            const zs = plotZoomStates[pi], u = cPlots[pi], idx = u && u.data[0];
+            if (!u || !idx || !idx.length) return;
+            const w = (zs.isZoomed && zs.xMin !== null ? [zs.xMin, zs.xMax] : xcWindow(zs, idx))
+                      || [idx[0], idx[idx.length - 1]];
+            zs.applied = w;
+            u.setScale('x', { min: w[0], max: w[1] });
+        };
+        $('xc-zoom').value = xcZoom;
+        $('xc-zoom').addEventListener('change', e => {
+            xcZoom = e.target.value;
+            try { localStorage.setItem('heimdall.xcZoom', xcZoom); } catch (err) { /* no storage */ }
+            plotZoomStates.forEach((zs, pi) => {
+                zs.isZoomed = false; zs.xMin = zs.xMax = null; zs.lo = zs.hi = null;
+                xcApply(pi);
+            });
+        });
+
         const initCorr = () => {
             // Clear existing plots
             $('plots').innerHTML = '';
@@ -1578,18 +1650,21 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                 if (ch === RC) continue;
                 const div = document.createElement('div');
                 div.className = 'plot';
-                div.innerHTML = `<div class="plot-title">Ch${RC} → Ch${ch}</div><div></div>`;
+                div.innerHTML = `<div class="plot-title">Ch${RC} → Ch${ch}<span class="xc-peak"></span></div><div></div>`;
                 $('plots').appendChild(div);
 
                 // Create initial empty data
                 const data = [[], []];
                 pData2.push(data);
 
-                // Initialize zoom state for this plot
+                // This graph's zoom: the user's drag (isZoomed, xMin, xMax),
+                // the peak's lag and Auto's current window (lo, hi)
                 plotZoomStates.push({
                     isZoomed: false,
                     xMin: null,
-                    xMax: null
+                    xMax: null,
+                    peak: null, lo: null, hi: null, applied: null,
+                    peakEl: div.querySelector('.xc-peak')
                 });
                 const plotIdx = plotZoomStates.length - 1;
 
@@ -1618,26 +1693,22 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                     hooks: {
                         ready: [
                             u => {
-                                // Add double-click to reset zoom
+                                // Double-click: back to the Zoom setting
                                 u.over.addEventListener('dblclick', e => {
                                     plotZoomStates[plotIdx].isZoomed = false;
                                     plotZoomStates[plotIdx].xMin = null;
                                     plotZoomStates[plotIdx].xMax = null;
-
-                                    const xData = u.data[0];
-                                    if (xData && xData.length > 0) {
-                                        u.setScale('x', {
-                                            min: Math.min(...xData),
-                                            max: Math.max(...xData)
-                                        });
-                                    }
+                                    xcApply(plotIdx);
                                 });
                             }
                         ],
                         setScale: [
                             (u, key) => {
-                                // Track zoom state when scale changes
-                                if (key === 'x') {
+                                // Track the user's drag zoom: a range that is neither the
+                                // window xcApply gave (zs.applied) nor the full lag axis
+                                const ap = plotZoomStates[plotIdx].applied;
+                                if (key === 'x' && !(ap && Math.abs(u.scales.x.min - ap[0]) < 1e-3 &&
+                                                     Math.abs(u.scales.x.max - ap[1]) < 1e-3)) {
                                     const scale = u.scales.x;
                                     const xData = u.data[0];
                                     if (xData && xData.length > 0) {
@@ -1706,6 +1777,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                 pending = pTO = null;
                 biasPending = biasTO = null;
                 initialStateReceived = false;  // Reset on new connection
+                restartPending = false;        // (a restarted heimdall answers here)
             };
             ws.onclose = () => {
                 setConn('Disconnected', 'bad');
@@ -1730,12 +1802,13 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                 Number.isFinite(st.periodic_recal_minutes) && st.periodic_recal_minutes > 0)
                 min.value = st.periodic_recal_minutes;
             if (Number.isFinite(st.recal_lag_fails)) $('recal-lag-fails').textContent = st.recal_lag_fails;
+            if (Number.isFinite(st.raw_sets_dropped)) $('raw-dropped').textContent = st.raw_sets_dropped;
             if (st.cal_check && typeof st.cal_check.result === 'string') {
                 const c = st.cal_check, el = $('cal-check-result');
                 const worst = ` · |lag| ${Number(c.lag).toFixed(3)} · |phase| ${Number(c.phase).toFixed(2)}°`;
                 el.textContent = c.running ? 'Running…'
                     : c.result === 'ok' ? 'OK' + worst
-                    : c.result === 'drifted' ? 'Drifted, recalibrating' + worst
+                    : c.result === 'drifted' ? (calMode === 'manual' ? 'Out of tolerance' : 'Drifted, recalibrating') + worst
                     : c.result === 'no_verdict' ? 'No result'
                     : 'None yet';
                 el.title = c.result === 'no_verdict' && !c.running
@@ -1755,7 +1828,10 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
             kerberosMode = st.kerberos_mode;
             kerberosSw = !!st.kerberos_sw;
             const banner = $('kerberos-banner');
-            if (!kerberosMode) { banner.style.display = 'none'; return; }
+            if (!kerberosMode) {
+                if (calMode !== 'manual') banner.style.display = 'none';   // (applyManualState owns it then)
+                return;
+            }
             const cal = st.calibration_state || 'uncalibrated';
             let text, tip, cls;
             if (kerberosSw) {
@@ -1806,6 +1882,88 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                     el.title = manualOnly ? 'Disabled in KerberosSDR mode (manual calibration only)' : '';
                 }
             });
+        };
+
+        // --- Manual calibration mode (STATE.calibration_mode / manual_calibration) ---
+        // Set and run from kraken_doa's Educational mode (its Calibration lab,
+        // over 8092): this page has no manual-mode controls (2026-12-22), it
+        // shows the state in the banner and locks what manual mode rules out.
+        // Plain --kerberos reports "manual" too: its own banner and workflow
+        // stay (applyKerberosState).
+        let calMode = 'auto', manualSteps = false, manualRunning = false;
+        const applyManualState = st => {
+            if (typeof st.calibration_mode !== 'string') return;
+            calMode = st.calibration_mode;
+            const m = st.manual_calibration || {};
+            manualSteps = calMode === 'manual' && m.steps_available === true;
+            manualRunning = manualSteps && m.step && m.step !== 'none';
+            $('full-recal-btn').style.display = manualSteps ? 'none' : '';
+            if (!manualSteps) {
+                if (!kerberosMode) $('kerberos-banner').style.display = 'none';
+                // Back from manual mode: the periodic check is the user's again
+                // (plain --kerberos keeps it locked: applyKerberosState)
+                if (!(kerberosMode && !kerberosSw))
+                    ['recal-chk', 'recal-min-input', 'recal-min-btn'].forEach(id => {
+                        if ($(id).title.startsWith('Manual calibration')) { $(id).disabled = false; $(id).title = ''; }
+                    });
+                return;
+            }
+            setLock = null;
+            if (!controlsEnabled) updateControls(true);
+            const bc = $('bias-chk');
+            bc.disabled = manualRunning;
+            bc.title = manualRunning ? 'A calibration step is running: it switches the noise source back when it ends' : '';
+            $('fft-chk').disabled = manualRunning;
+            ['recal-chk', 'recal-min-input', 'recal-min-btn'].forEach(id => {
+                $(id).disabled = true;
+                $(id).title = 'Manual calibration: no periodic check (Check Calibration reports only)';
+            });
+            const shifting = (st.lag_shift || {}).active === true;
+            $('check-cal-btn').disabled = manualRunning || shifting;
+            const state = m.state || st.calibration_state || 'uncalibrated';
+            const fmtAgo = s => s < 90 ? `${Math.round(s)} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : `${(s / 3600).toFixed(1)} h ago`;
+
+            // The banner (the KerberosSDR one keeps its own wording)
+            if (kerberosMode) return;
+            const banner = $('kerberos-banner');
+            const ev = m.event || {};
+            const evText = ev.count && ev.s_ago < 120 ? ` · ${ev.what} (${fmtAgo(ev.s_ago)})` : '';
+            let text, cls;
+            if (state === 'calibrated') { text = 'Manual calibration (Educational mode) · calibrated'; cls = 'bn-ok'; }
+            else if (state === 'calibrating') { text = 'Manual calibration (Educational mode) · calibrating'; cls = 'bn-ac'; }
+            else if (state === 'stale') { text = 'Manual calibration (Educational mode) · STALE - the settings changed since calibrating'; cls = 'bn-warn'; }
+            else { text = 'Manual calibration (Educational mode) · UNCALIBRATED - the stream is raw'; cls = 'bn-warn'; }
+            banner.textContent = text + evText;
+            banner.title = 'Set by kraken_doa\'s Educational mode, run from its Calibration lab. Leaving Educational mode returns heimdall to automatic calibration.';
+            banner.className = 'banner ' + cls;
+            banner.style.display = 'block';
+        };
+        // Restart heimdall (STATE.restart_available: a supervisor restarts it).
+        // An older heimdall sends no restart_available: the button stays hidden.
+        let restartAvailable = false, restartPending = false;
+        const applyRestartState = st => {
+            const known = typeof st.restart_available === 'boolean';
+            $('restart-row').style.display = known ? '' : 'none';
+            restartAvailable = st.restart_available === true;
+            const b = $('restart-btn');
+            b.disabled = !restartAvailable || restartPending;
+            b.title = restartAvailable ? 'Restart heimdall: the dongles reopen with new sample lags'
+                                       : 'Not available: heimdall was not started by run.sh, Docker or krakensdr.exe';
+        };
+        const handleRestartReply = r => {
+            if (r.ok) {
+                log('heimdall is restarting');
+                setConn('Restarting…', 'bad');
+                return;
+            }
+            restartPending = false;
+            $('restart-btn').disabled = !restartAvailable;
+            uiAlert({ title: 'Restart heimdall', kind: 'warn', text: `Refused: ${r.message}.` });
+        };
+        // A manual calibration command's answer to this page (CAL_REPLY:{ok, message})
+        const handleCalReply = r => {
+            if (r.ok) { log(`Manual calibration: ${r.message}`); return; }
+            uiAlert({ title: 'Manual calibration', kind: 'warn', text: `Refused: ${r.message}.` });
         };
 
         // --- Operating mode (STATE.operating_mode): no calibration outside coherent ---
@@ -1963,6 +2121,14 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
         };
 
         const handleTextMessage = msg => {
+            if (msg.startsWith('RESTART_REPLY:')) {
+                try { handleRestartReply(JSON.parse(msg.slice(14))); } catch (err) { console.error('Bad RESTART_REPLY', err); }
+                return;
+            }
+            if (msg.startsWith('CAL_REPLY:')) {
+                try { handleCalReply(JSON.parse(msg.slice(10))); } catch (err) { console.error('Bad CAL_REPLY', err); }
+                return;
+            }
             if (msg.startsWith('STATE:')) {
                 try {
                     const st = JSON.parse(msg.slice(6));
@@ -1970,6 +2136,8 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                     applyFwdCompState(st);
                     applyElementsState(st);
                     applyKerberosState(st);
+                    applyManualState(st);
+                    applyRestartState(st);
                     applyModeState(st);
                     applyWidebandState(st);
                     applyVersionState(st);
@@ -2209,22 +2377,18 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                 }
 
                 if (pi < cPlots.length) {
-                    // Save current zoom state before updating
-                    const zoomState = plotZoomStates[pi];
-
+                    const zs = plotZoomStates[pi];
                     pData2[pi][0] = indices;
                     pData2[pi][1] = corrData;
 
-                    // Update data
-                    cPlots[pi].setData(pData2[pi]);
+                    // The peak (kept from the last frame that had one) and its readout
+                    const pk = xcPeak(indices, corrData);
+                    if (pk !== null) zs.peak = pk;
+                    zs.peakEl.textContent = pk !== null ? ` · peak ${pk > 0 ? '+' : ''}${pk}` : '';
 
-                    // Restore zoom if it was zoomed
-                    if (zoomState.isZoomed && zoomState.xMin !== null && zoomState.xMax !== null) {
-                        cPlots[pi].setScale('x', {
-                            min: zoomState.xMin,
-                            max: zoomState.xMax
-                        });
-                    }
+                    // New data (its own full-range scale), then the zoom
+                    cPlots[pi].setData(pData2[pi]);
+                    xcApply(pi);
                 }
                 pi++;
             }
@@ -2452,9 +2616,10 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                 const freqHz = newFreq * 1e6;
                 if (ws?.readyState === 1) {
                     ws.send(`SDR_SETTINGS:{"frequency":${freqHz}}`);
-                    log(`Frequency change requested: ${newFreq} MHz - will trigger recalibration`);
+                    log(`Frequency change requested: ${newFreq} MHz` + (calMode === 'manual' ? '' : ' - will trigger recalibration'));
                     // Reset calibration tracking since we're triggering a recalibration
-                    lockForRecal();  // Disable controls during recalibration
+                    // (manual calibration: none runs, the calibration turns stale)
+                    if (calMode !== 'manual') lockForRecal();  // Disable controls during recalibration
                 }
             }
         };
@@ -2478,7 +2643,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                     }
                 }
                 // Reset calibration tracking since we're triggering a recalibration
-                lockForRecal();  // Disable controls during recalibration
+                if (calMode !== 'manual') lockForRecal();  // Disable controls during recalibration
             }
         };
 
@@ -2527,6 +2692,26 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                 log('Full recalibration requested');
                 lockForRecal();  // Disable controls during recalibration
             }
+        });
+
+        // Restart heimdall: fresh sample lags (RESTART -> RESTART_REPLY, then
+        // the socket closes and connect() retries until the new process answers)
+        $('restart-btn').addEventListener('click', async () => {
+            if (!restartAvailable || ws?.readyState !== 1) return;
+            const manual = calMode === 'manual';
+            const ok = await uiConfirm({
+                title: 'Restart heimdall', icon: 'warn', ok: 'Restart', danger: true,
+                text: 'Stop heimdall and start it again? The dongles reopen with new sample lags and the stream ' +
+                      'stops for about 10\u00a0s. ' + (manual
+                        ? 'Manual calibration: the array then starts uncalibrated - run Sync Samples to align it.'
+                        : 'heimdall then calibrates by itself (~30\u00a0s); DoA output is invalid meanwhile.'),
+                help: 'Clear removes the phase correction but keeps the sample sync; a restart removes both.'
+            });
+            if (!ok || ws?.readyState !== 1) return;
+            restartPending = true;
+            $('restart-btn').disabled = true;
+            ws.send('RESTART');
+            log('Restart requested');
         });
 
         // "Check Calibration": the periodic check, now (recalibrates only if drifted)

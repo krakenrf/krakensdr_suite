@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "utils/chunk_queue.hpp"
 #include "utils/process.hpp"
 
 namespace dig {
@@ -30,6 +31,11 @@ struct PluginOption {
     // kp::Option::secret: entries in the receiver's secret store
     // (decoder_secrets.hpp), never a value in the VFO's options
     bool secret = false;
+    // kp::Option group / advanced / when (the panel's layout; "" / false = none):
+    // passed to the page in the registry, nothing else in kraken_doa uses them
+    std::string group;
+    bool advanced = false;
+    std::string when;
 };
 // The plugin's option key is a secret option (the registry's word; false for
 // an unknown plugin or key)
@@ -64,6 +70,7 @@ struct PluginInfo {
     bool tunes = false;           // kp::Info::tunes: may ask for retunes (kp::Host::tune)
     double squelch_hold_s = 0;    // kp::Info::squelch_hold_s: the Digital squelch's hold (0 = the host's)
     bool trunking = false;        // kp::Info::trunking: reports a trunked system (grants / calls); older plugins: false
+    bool gaps = false;            // kp::Info::gaps: told of the samples the pipe dropped (W_GAP); older plugins: false
     // kp::Info::presence_only: valid() marks a signal's presence, not checked
     // frames - in Auto detect it yields to a checked plugin (auto_lead.hpp);
     // older plugins: false
@@ -155,7 +162,12 @@ public:
     // Queue a message. max_backlog > 0 (samples): dropped (false) while more
     // than max_backlog bytes are still unwritten - the plugin reads slower
     // than they come; 0 = always queued (control messages).
-    bool send(uint32_t type, const void* data, size_t len, size_t max_backlog);
+    bool send(uint32_t type, const void* data, size_t len, size_t max_backlog) {
+        return send(type, nullptr, 0, data, len, max_backlog);
+    }
+    // The same for a payload in two parts (head, then data): one message,
+    // without joining them in a buffer first
+    bool send(uint32_t type, const void* head, size_t head_len, const void* data, size_t len, size_t max_backlog);
     // Reads whatever the plugin sent; on_msg(type, payload, len) per message
     template <typename F>
     void poll(F&& on_msg) {
@@ -198,8 +210,7 @@ private:
     kproc::Process proc_;          // stdin / stdout / stderr pipes, non-blocking on our side
     bool reaped_ = false;
     kproc::ExitStatus exit_status_;   // once reaped
-    std::string wbuf_;
-    size_t wpos_ = 0;           // wbuf_[0, wpos_) is written (flush())
+    ChunkQueue wbuf_;           // not written yet
     std::vector<char> rbuf_;
     std::string ebuf_;
     mutable std::mutex tail_mu_;

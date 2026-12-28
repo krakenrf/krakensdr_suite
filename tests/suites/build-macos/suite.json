@@ -1,0 +1,1 @@
+{"title": "The macOS (Apple Silicon) build, cross-compiled: both apps, every plugin, the rtl_* tools", "tier": "final", "cmd": ["python3", "run.py"], "cores": "all", "timeout_s": 5400, "tools": ["ccache", "cmake", "pkg-config"]}

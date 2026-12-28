@@ -71,11 +71,9 @@ private:
 KRAKEN_PLUGIN(DmrPlugin, {.id = "dmr",
                           .name = "DMR",
                           .category = "Two-way radio",
-                          .description = "DMR Tier II / III (12.5 kHz, 2 timeslots). Colour code, talkgroups and radio IDs "
-                                         "per slot, CSBK control messages, privacy flags; Tier III control channels: the "
-                                         "system, channel grants and announcements for trunk following. Voice: AMBE+2 "
-                                         "(mbelib, README \"Digital voice codecs\"). Bandwidth 12-24 kHz. The colour code "
-                                         "filter is set by trunk following.",
+                          .description = "DMR Tier II / III: colour code, talkgroups and radio IDs per slot; Tier"
+                                         " III trunk following. Voice needs the AMBE+2 codec (README \"Digital "
+                                         "voice codecs\"). Bandwidth 12-24 kHz.",
                           .version = "2.4",
                           .sample_rate = 48000,
                           .min_vfo_rate = 12000,

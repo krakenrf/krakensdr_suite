@@ -118,7 +118,7 @@ TOOL = os.environ.get('KRAKEN_SIGCLASS_TOOL') or os.path.join(REPO, 'tools', 'bu
 FS = 2400000.0
 SNAP_S = 0.5
 WIN_ON_S = 2.0            # an intermittent row needs this much on-air time in a window (or a whole transmission)
-DEV = {'dstar': 1200, 'dmr': 1944, 'p25p1': 1800, 'nxdn': 2400, 'ysf': 2700, 'pocsag': 4500, 'flex': 4800, 'aprs': 3000,
+DEV = {'dstar': 1200, 'dmr': 1944, 'p25p1': 1800, 'nxdn': 2400, 'ysf': 2700, 'm17': 2400, 'pocsag': 4500, 'flex': 4800, 'aprs': 3000,
        'mpt1327': 2500, 'nfm_voice': 3000, 'v23': 3500}
 # the entry's verified text reports a positive decoder count ("1392 valid frames", "7 packets", "8 messages")
 POSITIVE = re.compile(r'\b([1-9][\d,]*)\s+(?:valid\s+)?(?:frames?|packets?|messages?|decodes?|grants?|interrogations)\b'
@@ -159,8 +159,8 @@ def coarse_family(fam):
 FAMILY = {c['id']: coarse_family(c.get('family', '')) for c in CLS.values()}
 # classes whose spectrum has no carrier line at the centre: a line there in a
 # narrow recording is the recording receiver's DC spike (notch_dc)
-NO_CARRIER = {'dstar', 'dmr', 'p25p1', 'p25p2', 'nxdn', 'ysf', 'tetra', 'pocsag', 'flex', 'ais', 'vdl2', 'radiosonde', 'lora',
-              'ism_fsk', 'flarm', 'uat', 'dab', 'dvbt', 'dtmb', 'atsc3', 'lte', 'nr'}
+NO_CARRIER = {'dstar', 'dmr', 'p25p1', 'p25p2', 'nxdn', 'ysf', 'm17', 'tetra', 'pocsag', 'flex', 'ais', 'vdl2', 'radiosonde', 'lora',
+              'ism_fsk', 'flarm', 'uat', 'dab', 'dvbt', 'dtmb', 'atsc3', 'lte', 'nr', 'inmarsat_c', 'inmarsat_aero', 'gnss'}
 
 
 # ------------------------------------------------------------------ groups, on air

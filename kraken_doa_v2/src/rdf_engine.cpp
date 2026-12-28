@@ -560,7 +560,9 @@ void Grid::add_rect(const Record& r, int i0, int i1, int j0, int j1, int sign) {
                 float x = xb + xoff[K - 1];
                 x -= BINS * std::floor(x / BINS);
                 int i = static_cast<int>(x);
-                i -= i >= BINS ? BINS : 0;
+                const int wrap = i >= BINS ? BINS : 0;   // (a hair under north rounds up to BINS: x goes round with i, or the fraction below is 720)
+                i -= wrap;
+                x -= static_cast<float>(wrap);
                 if (interp) {
                     const float f = x - static_cast<float>(i);
                     for (int k = 0, q = i + span; k < K; k++, q -= S) lp[k * cells] += sign * static_cast<int32_t>(std::lrint(el[q] + f * (el[q + 1] - el[q])));
@@ -573,7 +575,9 @@ void Grid::add_rect(const Record& r, int i0, int i1, int j0, int j1, int sign) {
                     float x = xb + xoff[k];
                     x -= BINS * std::floor(x / BINS);
                     int i = static_cast<int>(x);
-                    i -= i >= BINS ? BINS : 0;
+                    const int wrap = i >= BINS ? BINS : 0;   // (as above)
+                    i -= wrap;
+                    x -= static_cast<float>(wrap);
                     if (interp) {
                         const float f = x - static_cast<float>(i);
                         lp[k * cells] += sign * static_cast<int32_t>(std::lrint(el[i] + f * (el[i + 1] - el[i])));

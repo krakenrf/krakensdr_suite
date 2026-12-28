@@ -1,0 +1,40 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+#
+# krakensdr-wifi-country <CC> - sets a Raspberry Pi's WiFi country (NZ, US, ...),
+# now and for every start. install-pi-service.sh installs it as
+# /usr/local/sbin/krakensdr-wifi-country (root's own copy) with a sudo rule for
+# it: the web page's Setup Settings -> System uses it
+# (kraken_doa_v2/docs/dev/wifi-country.md).
+set -u
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH LC_ALL=C
+CONF=/boot/firmware/krakensdr.txt
+KEY='^(\xEF\xBB\xBF)?[[:space:]]*WIFI_COUNTRY[[:space:]]*='
+
+# (on stdout: the web page shows it)
+die() { echo "$*"; exit 1; }
+
+[[ $# -eq 1 && "$1" =~ ^[A-Z][A-Z]$ ]] || die "a two-letter country code is needed"
+cc="$1"
+
+# checks the code, writes the kernel command line, sets it in the running system
+raspi-config nonint do_wifi_country "$cc" >/dev/null 2>&1 || die "raspi-config did not take $cc"
+
+# Pis set up with Raspberry Pi Imager can have the country in netplan's files too,
+# which netplan would set again at the next start. Quoted: NO is "false" in YAML
+for f in /etc/netplan/*.yaml; do
+    [[ -f "$f" ]] && grep -qE '^[[:space:]]*regulatory-domain:' "$f" || continue
+    sed -i -E "s/^([[:space:]]*regulatory-domain:).*/\1 \"$cc\"/" "$f" || die "$f not written"
+done
+
+# the SD card image reads krakensdr.txt at every start
+if [[ -f "$CONF" ]]; then
+    if sed -nE "/$KEY/p" "$CONF" | grep -qa .; then
+        sed -i -E "s/($KEY)[^\r]*/\1$cc/" "$CONF"
+    else
+        printf '\nWIFI_COUNTRY=%s\n' "$cc" >> "$CONF"
+    fi || die "set until the next start only: krakensdr.txt not written"
+    sync -f "$CONF"
+fi
+exit 0

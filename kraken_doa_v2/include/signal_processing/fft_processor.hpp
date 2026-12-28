@@ -46,14 +46,11 @@ public:
     static void initialize();
     static void cleanup();
 
-    // buffer_generation: persistent_data_buffer generation the data was
-    // written under (0 = data not from the shared buffer). If the generation
-    // changes while reading, the frame is discarded as possibly overwritten.
     // freq_hz / seq: the channel's frequency in that packet's header and the
     // packet's number - in wideband scan mode a retuned tuner's average is
     // shifted with it (0 = not given)
     static void process_channel_fft(const std::complex<float>* iq_data, size_t num_samples, int channel,
-                                    uint32_t buffer_generation = 0, double freq_hz = 0.0, uint64_t seq = 0);
+                                    double freq_hz = 0.0, uint64_t seq = 0);
 
     // Dynamic FFT resizing
     static void resize(int new_fft_size);
@@ -147,6 +144,11 @@ public:
     // Check squelch on one decimator's beamformed FFT data.
     // Returns true if squelch is open (signal present above threshold).
     // Note: beamformed FFT is normalized to noise floor = 0dB inside.
+    // The 0 dB of a beam's averaged spectrum: its own 10th percentile, or the
+    // tuners' noise through the beam's weights where that is lower - a signal
+    // that fills its VFO left no noise in it to measure, and never opened the
+    // squelch. bf.mutex held
+    static float beam_floor_db(const BeamformedFFTData& bf);
     static bool check_squelch_beamformed(const BeamformedFFTData& bf, float squelch_threshold_db);
 
     // Process beamformed IQ data into a decimator's beamformed-FFT slice (out).
@@ -155,8 +157,9 @@ public:
     // rate): only the bins within the VFO's bandwidth are kept - a VFO
     // narrower than its rate has its filter's stopband in the rest, which
     // would pull the squelch's noise floor (10th percentile) down.
+    // noise_hz_db: the tuners' own noise in the beam, dB per Hz (NaN: unknown).
     static void process_beamformed_fft(BeamformedFFTData& out,
                                         const std::complex<float>* iq_data, size_t num_samples,
                                         float center_freq_hz, float sample_rate_hz,
-                                        float bandwidth_hz = 0.0f);
+                                        float bandwidth_hz, float noise_hz_db);
 };

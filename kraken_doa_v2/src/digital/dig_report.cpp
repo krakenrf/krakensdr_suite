@@ -249,6 +249,44 @@ std::string Report::choices_json() const {
     return o + "}";
 }
 
+void Report::opt_state_set(const std::string& plugin, const std::string& key, const std::string& state, const std::string& badge,
+                           const std::string& note) {
+    std::lock_guard<std::mutex> lk(mu_);
+    const std::string k = plugin + "." + key;
+    if (state.empty() && badge.empty() && note.empty()) opt_state_.erase(k);
+    else opt_state_[k] = {state, badge, note};
+}
+
+void Report::opt_state_clear(const std::string& plugin) {
+    std::lock_guard<std::mutex> lk(mu_);
+    const std::string pre = plugin + ".";
+    for (auto it = opt_state_.lower_bound(pre); it != opt_state_.end() && it->first.compare(0, pre.size(), pre) == 0;)
+        it = opt_state_.erase(it);
+}
+
+void Report::opt_state_clear_all() {
+    std::lock_guard<std::mutex> lk(mu_);
+    opt_state_.clear();
+}
+
+std::string Report::opt_state_json() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    std::string o = "{";
+    bool first = true;
+    for (const auto& [k, s] : opt_state_) {
+        o += std::string(first ? "" : ",") + "\"" + json_escape(k) + "\":{";
+        first = false;
+        bool f = true;
+        for (const auto& [name, val] : {std::pair<const char*, const std::string*>{"state", &s.state}, {"badge", &s.badge}, {"note", &s.note}}) {
+            if (val->empty()) continue;
+            o += std::string(f ? "" : ",") + "\"" + name + "\":\"" + json_escape(*val) + "\"";
+            f = false;
+        }
+        o += "}";
+    }
+    return o + "}";
+}
+
 void Report::set_label(const std::string& plugin, const std::string& name) {
     std::lock_guard<std::mutex> lk(mu_);
     labels_[plugin] = name;

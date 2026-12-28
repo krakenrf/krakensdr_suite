@@ -24,12 +24,17 @@
 //   --clock-ppm P (0.3)  --seed S  --format cu8|cf32
 //   --jammer cw|chirp|noise|pulse --jam-bearing B --jam-jnr DB --jam-at T0 --jam-until T1
 //            --jam-freq HZ (cw / pulse carrier, from the band's centre)  --jam-sweep-mhz W --jam-period-us P (chirp)
+//            --jam-fade PER:LO  its J/N swings LO..--jam-jnr dB (a cosine of period PER s from --jam-at), faded
+//            in / out over 10 s at --jam-at / --jam-until (a weak emitter coming and going)
 //   --spoofer --spoof-bearing B --spoof-db DB (over the genuine) --spoof-north M --spoof-east M
 //            --spoof-at T0 --spoof-sys SYS,... (the systems it fakes; default all) --no-genuine (the faked
 //            systems' genuine signals left out) --genuine-until T1 (... from T1 s on: a takeover - the
 //            receiver loses them and finds the spoofer's copies) --spoof-dt-us DT (the spoofer's clock:
 //            its copies' extra delay, us; default 1.234 + its 800 m distance = 3.9025) --spoof-no-add (its
 //            copies without the signals modules add - L1C: a C/A-only spoofer)
+//   --phase-step NAME:T,...  a half-cycle slip: that satellite's carrier turns by 180 deg at T s (file
+//            time) and stays so - every component, the data and the pilot alike (a receiver's PLL slips
+//            with it; its data reads inverted until it sees the turn)
 //   a module's own options: --<sys>-<name> (its header lists them)
 // The sidecar's "truth" lists each satellite (azimuth, elevation, array bearing, C/N0; "signal" unless GPS
 // L1 C/A, + what its module adds) and the jammer / spoofer.
@@ -254,7 +259,33 @@ int main(int argc, char** argv) {
     const double jam_b = arg_d(argc, argv, "--jam-bearing", 120), jam_jnr = arg_d(argc, argv, "--jam-jnr", 20);
     const double jam_at = arg_d(argc, argv, "--jam-at", 0), jam_until = arg_d(argc, argv, "--jam-until", 1e9);
     const double jam_f = arg_d(argc, argv, "--jam-freq", 150e3);
+    double fade_per = 0, fade_lo = 0;
+    {
+        const std::string a = arg_s(argc, argv, "--jam-fade", "");
+        if (!a.empty() && sscanf(a.c_str(), "%lf:%lf", &fade_per, &fade_lo) != 2) {
+            fprintf(stderr, "--jam-fade PER:LO\n");
+            return 1;
+        }
+    }
     const double jam_sweep = arg_d(argc, argv, "--jam-sweep-mhz", 16) * 1e6, jam_per = arg_d(argc, argv, "--jam-period-us", 9) * 1e-6;
+    // --phase-step: NAME:T,... (sat_name's names)
+    std::vector<std::pair<std::string, double>> psteps;
+    {
+        const std::string a = arg_s(argc, argv, "--phase-step", "");
+        size_t i = 0;
+        while (i < a.size()) {
+            size_t e = a.find(',', i);
+            if (e == std::string::npos) e = a.size();
+            const std::string w = a.substr(i, e - i);
+            const size_t c = w.find(':');
+            if (c == std::string::npos) {
+                fprintf(stderr, "--phase-step: NAME:T, not %s\n", w.c_str());
+                return 1;
+            }
+            psteps.push_back({w.substr(0, c), std::stod(w.substr(c + 1))});
+            i = e + 1;
+        }
+    }
     const bool spoofer = arg_f(argc, argv, "--spoofer");
     const double sp_b = arg_d(argc, argv, "--spoof-bearing", 300), sp_db = arg_d(argc, argv, "--spoof-db", 6);
     const double sp_n = arg_d(argc, argv, "--spoof-north", 3000), sp_e = arg_d(argc, argv, "--spoof-east", 0);
@@ -564,6 +595,10 @@ int main(int argc, char** argv) {
             // the band's centre) - ppm rf t (the oscillator's error), t from sample 0
             const double fcv = s->fc;
             const double kv = ppm * 1e-6 * rf - (s->fc - rf);
+            // (--phase-step: the file time its carrier turns by half a cycle)
+            double pst = INFINITY;
+            for (const auto& [nm, ts] : psteps)
+                if (nm == sat_name(s->key)) pst = ts;
             for (size_t k = 0; k + 1 < nms; k++) {
                 // the samples received in [t0 + k ms, t0 + (k + 1) ms): phase and
                 // satellite time linear in the sample index
@@ -611,7 +646,7 @@ int main(int argc, char** argv) {
                             continue;
                         }
                         const double cv = buf[i - i_from].real();
-                        const std::complex<double> v = (s->amp * cv) * z;
+                        const std::complex<double> v = (t_file0 + i / FS >= pst ? -s->amp : s->amp) * cv * z;
                         std::complex<double>* o = &acc[i * static_cast<size_t>(M)];
                         for (int a2 = 0; a2 < M; a2++) o[a2] += v * s->steer[static_cast<size_t>(a2)];
                         z = cmul_pinned(z, zs);
@@ -623,7 +658,8 @@ int main(int argc, char** argv) {
                             continue;
                         }
                         const cd c = buf[i - i_from];
-                        const cd v(s->amp * (c.real() * z.real() - c.imag() * z.imag()), s->amp * (c.real() * z.imag() + c.imag() * z.real()));
+                        const double am = t_file0 + i / FS >= pst ? -s->amp : s->amp;
+                        const cd v(am * (c.real() * z.real() - c.imag() * z.imag()), am * (c.real() * z.imag() + c.imag() * z.real()));
                         std::complex<double>* o = &acc[i * static_cast<size_t>(M)];
                         for (int a2 = 0; a2 < M; a2++) o[a2] += v * s->steer[static_cast<size_t>(a2)];
                         z = cmul_pinned(z, zs);
@@ -638,6 +674,11 @@ int main(int argc, char** argv) {
                 const double t = t_file0 + i / FS;
                 if (t < jam_at || t >= jam_until) continue;
                 std::complex<double> j;
+                double fade = 1;   // --jam-fade: the amplitude against --jam-jnr's
+                if (fade_per > 0) {
+                    const double u = t - jam_at, jn = fade_lo + (jam_jnr - fade_lo) * (0.5 - 0.5 * std::cos(2 * M_PI * u / fade_per));
+                    fade = std::pow(10.0, (jn - jam_jnr) / 20) * std::clamp(std::min(u, jam_until - t) / 10.0, 0.0, 1.0);
+                }
                 if (jam == "cw") {
                     j = std::sqrt(J) * std::polar(1.0, 2 * M_PI * std::fmod(jam_f * t, 1.0));
                 } else if (jam == "chirp") {
@@ -653,6 +694,7 @@ int main(int argc, char** argv) {
                 } else {   // noise
                     j = std::sqrt(J) * std::complex<double>(G(rng), G(rng)) / std::sqrt(sig2);
                 }
+                j *= fade;
                 std::complex<double>* o = &acc[i * static_cast<size_t>(M)];
                 for (int a2 = 0; a2 < M; a2++) o[a2] += j * jst[static_cast<size_t>(a2)];
             }

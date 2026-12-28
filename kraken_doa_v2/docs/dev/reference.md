@@ -93,11 +93,11 @@ the three loop shapes timed)
 
 ### 4. FM Demodulation
 
-**Hardware atan2f:** Uses ARM NEON internally, faster than any approximation
-```cpp
-float phase = std::atan2(q, i);  // float overload; hardware accelerated on ARM
-```
-Use the `std::` overloads, not the C names: libstdc++ before GCC 14 (Debian
+**Discriminator:** `fm::discriminate` (`include/signal_processing/fm_discriminator.hpp`),
+a polynomial atan2 in a plain loop the compiler vectorizes, within 3e-7 rad
+of `std::atan2` (a libm call per sample: ARM has no atan2 instruction). No
+AGC in front of it: a positive gain doesn't change an angle.
+Elsewhere use the `std::` overloads, not the C names: libstdc++ before GCC 14 (Debian
 12's GCC 12) has no `std::log10f` / `std::atan2f` / `std::sqrtf` ... (C89
 functions' `f` forms) - only the C99 ones (`std::log2f`, `std::lrintf`,
 `std::fmaf`).
@@ -105,7 +105,7 @@ functions' `f` forms) - only the C99 ones (`std::log2f`, `std::lrintf`,
 **Liquid-DSP Resampling:** Multi-stage decimation for 48kHz audio output
 
 **AM loops are set in seconds** (`recreateFilters`, re-run on every rate or
-mode change): RF AGC tau 50 ms, envelope AGC tau 0.5 s, DC blocker 30 Hz.
+mode change): RF AGC tau 50 ms (AM only), envelope AGC tau 0.5 s, DC blocker 30 Hz.
 Fixed per-sample constants put their corners at kHz at wide VFOs and stripped
 the AM audio's lows.
 
@@ -116,6 +116,60 @@ no decoder): nothing is decimated - until 2026-10-22 that empty list took
 the several-VFO branch of the pass (`reserve(size - 1)`: length_error) and
 kraken_doa terminated (found while profiling; the build from before
 arbitrary widths did the same).
+
+**DIGITAL VFOs** aren't FM-demodulated for audio: `clock_samples()` only counts
+how many audio samples a block is worth; the audio is the decoded voice.
+
+### Sample blocks and the covariance (2026-12-24)
+
+- `include/utils/sample_pool.hpp`: a packet's 128 KB per-antenna blocks are
+  recycled, last returned first (still in cache). Allocated afresh, each was
+  zero-filled on cold memory. `get(n)` holds OLD samples: overwrite all n.
+- The spectrum's FFT owns the packet's block (moved, not copied; a copy only
+  while the bearing spectrum is on). The 16 MB persistent buffer is gone.
+- `include/signal_processing/covariance.hpp`: lower triangle from one float
+  stream per antenna, summed over 256 samples in float, then in double.
+  MUSIC reads its snapshots in place from a ring per channel.
+
+- A block holding a full MUSIC frame (a wide VFO) skips the ring
+  (`planFrame()` / `frameFromBlock()`): the covariance is read from the block
+  itself, so its bearings come from the newest packet, not ~2 packets back.
+- The first VFO that takes the whole band (decimation 1, offset 0) borrows
+  the packet's blocks (`VfoBlock::own`, `DecimatedData::lender`) instead of
+  copying them. It only reads them and swaps them back when every consumer is
+  done; FM copies its one antenna. Others get a copy.
+
+Measured 2026-12-24. *Before* = 5d0164cb, *step 1* = the points above up to
+the covariance, *now* = everything. Pi 4 (1.8 GHz) with a calibrated KrakenSDR,
+2.4 MHz, % of one core, kraken_doa / heimdall, 0 sets dropped:
+
+| VFO | Before | Step 1 | Now, TCP | Now, shared memory |
+|---|---|---|---|---|
+| 2.4 MHz, narrow FM | 190 / 103 | 88 / 66 | 60 / 65 | 57 / 62 |
+| 2.4 MHz, DIGITAL, no decoder | 190 / 103 | 65 / 65 | 39 / 67 | 35 / 62 |
+| 2.4 MHz, ADS-B plugin (kraken_doa / the plugin; 2 runs of 20 s) | - | 122-187 / 46-69 | - | 75-76 / 31 |
+| narrow FM | 50 / 65 | 44 / 66 | 43 / 65 | 41 / 63 |
+| wideband FM | 69 / 65 | 50 / 64 | 51 / 65 | 48 / 64 |
+| three VFOs | - | 58 / 65 | 58 / 65 | 56 / 62 |
+
+Memory, wide VFO: 148 -> 34 MB (43 with the shared ring). heimdall gains
+because both apps share the Pi 4's memory bandwidth.
+
+Pi 5, fake heimdall over TCP, beside a live receiver, Mcycles (user) a packet:
+
+| VFO | Before | Step 1 | Now |
+|---|---|---|---|
+| 2.4 MHz, narrow FM | 12.9 | 8.9 | 6.6 |
+| 2.4 MHz, DIGITAL | 12.2 | 7.4 | 5.0 |
+| wideband FM / narrow FM (one run) | 7.9 / 5.6 | 5.6 / 5.1 | 5.3 / 5.0 |
+| three VFOs | 8.1 | 7.3 | 7.3 |
+
+Count a packet, not a second, there: the fake heimdall sends only 95-150
+packets a second on a busy Pi, which skews Mcycles/s either way.
+
+Output: FM within -120 dB of the old one, AM / SSB / CW bit-identical, MUSIC
+within 5.2e-7 (6420 frames, 48 setups; block against ring 3.2e-7). The ADS-B
+debug playback gives the same six aircraft at the same bearings.
 
 ### 5. MUSIC Algorithm
 
@@ -230,6 +284,51 @@ queue.push(std::move(data));  // No copy, transfer ownership
 mallopt(M_ARENA_MAX, 32);  // In main.cpp for 23-28 threads
 ```
 
+**Which blocks are used again** (2026-12-25): every allocation, copy and fill of
+8 KB or more was traced by call path in both apps and the ISM decoder, in nine
+setups (narrow / wide FM, decoder, three VFOs, each beamforming mode, bearing
+spectrum + Signal ID, IQ recording), over shared memory and TCP. heimdall, the
+receive path, the decimation, the FFTs and the plugin pipe allocate no block
+per packet. Two did, and since `M_MMAP_THRESHOLD` is fixed each cost page faults:
+
+- the beamformer's output (128 KB a packet at 2.4 MHz): now from `sample_pool`,
+  returned by the audio thread or at the end of the packet;
+- the recorder's chunk (160 KB a packet, full band, 5 antennas): the writer hands
+  up to 32 written ones back (`IqSession::spare`, 5 MB while recording).
+
+Percent of one core of kraken_doa, all / in the kernel, before -> after (page
+faults a second); Pi 4 with a KrakenSDR, 8 runs of 10 s each; Pi 5, simulated
+dongles beside a live receiver, 12 runs. Standard error of "all": 1.2 - 2.3:
+
+| 2.4 MHz | Pi 4 | Pi 5 |
+|---|---|---|
+| not beamformed (unchanged code) | 63 -> 64 / 5.2 -> 4.9 (0) | 37 -> 35 / 6.5 -> 5.5 (0) |
+| DAS | 75 -> 72 / 9.7 -> 5.2 (4835 -> 1) | 45 -> 41 / 9.5 -> 6.5 (1319 -> 0) |
+| MVDR | 77 -> 73 / 9.7 -> 5.3 (4834 -> 0) | 43 -> 43 / 8.5 -> 6.5 (1318 -> 1) |
+| FD-DAS | 126 -> 118 / 12.6 -> 6.8 (4836 -> 4) | 67 -> 63 / 9.7 -> 7.0 (1327 -> 17) |
+| recording IQ, narrow VFO | 72 -> 70 / 17.9 -> 14.4 (6007 -> 3083) | 43 -> 40 / 12.6 -> 9.8 (1612 -> 1) |
+
+The Pi 4 wrote to its SD card, the Pi 5 to memory: an SD card's pauses queue
+more than 32 chunks, those are still fresh ones.
+Bit-identical output in all four modes with junk in the reused blocks; a
+recording equals another client's capture byte for byte, also on a disk that
+stalls. `tests/suites/fresh-memory` watches both. What is left are copies with a
+purpose: the USB buffer (24 MB/s), FM's antenna and the decoder's 16-bit samples
+(19 and 48 MB/s at 2.4 MHz), a second full-rate VFO (19 MB/s an antenna), the
+spectrum's block while the bearing spectrum is on (19 MB/s).
+
+Measured and not done (2026-12-22, i7-11800H, 5 channels):
+- **A pool of IQ packet buffers** between the receiver and the decimation
+  thread: allocating per packet causes no page faults (the heap stays warm);
+  the pool saved the receiver ~40 us a packet and cost the consumer ~20 us
+  (the reused buffer sits in the other core's cache) - 0.2 % of a core net,
+  lost in the noise of a whole receiver, for the risk of old samples passing
+  as new. Pi 4 (benchmark of the two threads alone): 438 instead of 520 us a
+  packet, 1.2 % of a core.
+- **`decimate_fft_compressed` straight to bytes**: 20-30 us a frame at 20
+  frames/s, and only while a client without spectrum views (type 0 / 6) is
+  connected.
+
 ## Common Development Tasks
 
 ### Adding New Signal Processing Features
@@ -304,9 +403,8 @@ sudo perf top
 ## Key Files Reference
 
 **Entry Point:**
-- `src/main.cpp:75` - main() function, thread initialization
-- `src/main.cpp:70` - initialize_persistent_buffer()
-- `src/main.cpp:78` - mallopt() for multi-threaded malloc performance
+- `src/main.cpp` - main(): mallopt() for multi-threaded malloc performance, thread initialization
+  - Memory (2026-12-25): blocks of 128 KB and more get their own pages (`M_MMAP_THRESHOLD`, fixed). Left to glibc the limit rises with every big block freed, a decoder's backlog (at most a second: 67 MB at 2.4 MHz with five antennas) lands in the threads' arenas and stays there: 464 of 569 MB held were free after 6 h of changing setups on a 1 GB Pi 4, which swapped and dropped samples; `malloc_trim` gave little back (65 -> 56 MB on a PC). Every new block then costs page faults, so blocks made per packet must be reused: `sample_pool`, and `DigitalDecoder::take_block()` (without it a wide decoder VFO cost 13 points of a core more on a Pi 4; with it nothing measurable). PC, decoder thread starved, 32 setups: 154 MB before the Pi performance branch, 65-106 on it, 21 now.
 
 **Configuration:**
 - `include/config.hpp` - All compile-time constants
@@ -482,8 +580,7 @@ make deps  # Ubuntu/Debian
    - 6-7x thread oversubscription is intentional (I/O bound)
 
 4. **Hardware math functions on ARM**
-   - `atan2f` uses NEON internally
-   - Faster than approximations
+   - `std::atan2` is a libm call, not an instruction: per sample use `fm::atan2_fast`
    - `sincos()` faster than separate `sin()`/`cos()`
 
 5. **Power-of-2 buffer sizes**

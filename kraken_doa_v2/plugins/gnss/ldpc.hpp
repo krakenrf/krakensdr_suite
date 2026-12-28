@@ -80,6 +80,16 @@ public:
     // largest entry. Returns the iterations used (0 = the hard decisions were a code word -
     // an all-zero input is), -1 = not converged.
     int decode(const float* llr_bits, uint8_t* cw, int max_iter = 50) const;
+    // the same decode in slices (the decoder thread's budget: a call on the sample path may
+    // run only so many iterations): begin() sets the priors, each resume() runs at most
+    // `iters` more iterations; Run::result -2 = not decided yet, else decode()'s value
+    struct Run {
+        std::vector<float> prior, v2c, c2v;
+        std::vector<uint8_t> cw;
+        int it = 0, result = -2;
+    };
+    void begin(Run& r, const float* llr_bits) const;
+    int resume(Run& r, int iters, int max_iter = 50) const;
 
 private:
     int n_, m_;
@@ -140,5 +150,16 @@ void bcnav1_encode(int prn, int soh, const uint8_t* sf2_576, const uint8_t* sf3_
 // ~1 % word errors at Es/N0 -1 dB - prefer the known PRN); SOH decoded over 0..199
 FrameResult bcnav1_decode(const float* soft1800, uint8_t* sf2_600, uint8_t* sf3_264, int prn = 0,
                           float llr_scale = 0, int max_iter = 50);
+// ... in slices of LDPC iterations (subframe 2, then 3): bcnav1_begin, then bcnav1_resume
+// until it returns true - the same result as bcnav1_decode, `iters` iterations a call at most
+struct Bcnav1Run {
+    FrameResult r;
+    std::vector<float> d2, d3;
+    LdpcGf64::Run s2, s3;
+    int phase = 0;   // 0 subframe 2, 1 subframe 3, 2 done
+    uint8_t sf2[600] = {}, sf3[264] = {};
+};
+void bcnav1_begin(Bcnav1Run& b, const float* soft1800, int prn = 0, float llr_scale = 0);
+bool bcnav1_resume(Bcnav1Run& b, int iters, int max_iter = 50);
 
 }  // namespace gnss

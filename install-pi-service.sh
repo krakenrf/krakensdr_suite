@@ -19,6 +19,7 @@
 #   VARIANT_FLAGS=--ext_noise ./install-pi-service.sh   # add-on array noise source
 #   APP_DIR=/opt/krakensdr_suite ./install-pi-service.sh
 #   BOOT_MODE=console ./install-pi-service.sh   # auto|desktop|console|keep
+#   VNC=0 ./install-pi-service.sh               # desktop: leave VNC as it is
 #   POWER_BUTTONS=0 ./install-pi-service.sh     # no sudo rule for the web page's
 #                                               # Shut down / Reboot computer
 #   ./install-pi-service.sh --uninstall
@@ -26,6 +27,8 @@
 #   ./install-pi-service.sh --power-only              # ONLY that sudo rule (any Linux
 #   ./install-pi-service.sh --power-only --uninstall  # with systemd, no boot service);
 #                                                     # removes only the rule
+#   ./install-pi-service.sh --wifi-only [--uninstall] # ONLY what the web page's
+#                                                     # WiFi country needs (Raspberry Pi)
 #
 set -euo pipefail
 
@@ -33,6 +36,7 @@ SESSION="${TMUX_SESSION:-krakensdr}"
 BOOT_MODE="${BOOT_MODE:-auto}"
 VARIANT_FLAGS="${VARIANT_FLAGS:-}"
 KRAKEN_TUNERS="${KRAKEN_TUNERS:-5}"
+VNC="${VNC:-1}"
 WAIT_TIMEOUT="${WAIT_TIMEOUT:-600}"
 
 RUN_USER="${SUDO_USER:-$USER}"
@@ -43,6 +47,9 @@ SVC=/etc/systemd/system/krakensdr.service
 # The web page's ⏻ Shut down / Reboot computer (kraken_doa_v2/docs/dev/power.md)
 POWER_SUDOERS=/etc/sudoers.d/krakensdr-power
 POWER_BUTTONS="${POWER_BUTTONS:-1}"
+# The web page's WiFi country (kraken_doa_v2/docs/dev/wifi-country.md)
+WIFI_SUDOERS=/etc/sudoers.d/krakensdr-wifi-country
+WIFI_HELPER=/usr/local/sbin/krakensdr-wifi-country
 
 # A value for a systemd unit line, double-quoted: an APP_DIR with a space
 # split ExecStart into two words. '%' is a unit specifier and '$' an env
@@ -103,13 +110,43 @@ power_rule_remove() {
     ok "no sudo rule for the web page's Shut down / Reboot"
 }
 
+# -------------------------------------------- web page: WiFi country ---------
+# The page's Setup Settings -> System sets a Raspberry Pi's WiFi country with
+# this helper: root's own copy (the one in the user's folder could be changed by
+# the user), which takes a two-letter code and does nothing else.
+wifi_rule_install() {
+    local tmp_rule src
+    src="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/scripts/krakensdr-wifi-country"
+    [[ -f "$src" ]] || { warn "$src not found - the web page can't set the WiFi country"; return 0; }
+    tmp_rule="$(mktemp)"
+    cat >"$tmp_rule" <<EOF
+# KrakenSDR web page: WiFi country (install-pi-service.sh; remove with:
+# ./install-pi-service.sh --wifi-only --uninstall, or --uninstall)
+$RUN_USER ALL=(root) NOPASSWD: $WIFI_HELPER
+EOF
+    if sudo visudo -cf "$tmp_rule" >/dev/null; then
+        sudo install -m 0755 -o root -g root "$src" "$WIFI_HELPER"
+        sudo install -m 0440 -o root -g root "$tmp_rule" "$WIFI_SUDOERS"
+        ok "web page WiFi country allowed for $RUN_USER ($WIFI_SUDOERS)"
+    else
+        warn "sudo rule for the web page's WiFi country not valid - not installed"
+    fi
+    rm -f "$tmp_rule"
+}
+wifi_rule_remove() {
+    sudo rm -f "$WIFI_SUDOERS" "$WIFI_HELPER"
+    ok "no sudo rule for the web page's WiFi country"
+}
+
 UNINSTALL=0
 POWER_ONLY=0
+WIFI_ONLY=0
 for arg in "$@"; do
     case "$arg" in
         --uninstall)  UNINSTALL=1 ;;
         --power-only) POWER_ONLY=1 ;;
-        *) die "unknown option $arg (--uninstall, --power-only)" ;;
+        --wifi-only)  WIFI_ONLY=1 ;;
+        *) die "unknown option $arg (--uninstall, --power-only, --wifi-only)" ;;
     esac
 done
 
@@ -128,10 +165,23 @@ if [[ "$POWER_ONLY" == "1" ]]; then
     exit 0
 fi
 
+# the same for the WiFi country: a Pi installed before the page had it
+if [[ "$WIFI_ONLY" == "1" ]]; then
+    [[ "$RUN_USER" != "root" ]] || die "run it as the user that runs the KrakenSDR software (it asks for sudo itself)"
+    if [[ "$UNINSTALL" == "1" ]]; then
+        wifi_rule_remove
+    else
+        command -v raspi-config >/dev/null 2>&1 || die "only for Raspberry Pi OS (raspi-config not found)"
+        wifi_rule_install
+        echo "   Restart the software (the page's Restart, or ./run.sh) to set it from the page."
+    fi
+    exit 0
+fi
+
 # ---------------------------------------------------------------- uninstall --
 if [[ "$UNINSTALL" == "1" ]]; then
     sudo systemctl disable --now krakensdr.service 2>/dev/null || true
-    sudo rm -f "$SVC" /usr/local/bin/kraken-term /usr/local/bin/kraken-wait-usb "$POWER_SUDOERS"
+    sudo rm -f "$SVC" /usr/local/bin/kraken-term /usr/local/bin/kraken-wait-usb "$POWER_SUDOERS" "$WIFI_SUDOERS" "$WIFI_HELPER"
     # Only OUR drop-in: the directory may hold other packages' or the admin's
     # overrides, which an rm -rf of it used to delete too.
     sudo rm -f /etc/systemd/system/NetworkManager-wait-online.service.d/timeout.conf
@@ -240,6 +290,7 @@ if [[ "$POWER_BUTTONS" == "1" ]]; then
 else
     power_rule_remove
 fi
+if command -v raspi-config >/dev/null 2>&1; then wifi_rule_install; fi
 
 # ------------------------------------------------------- viewer (one only) ---
 # Persistent: retries for up to 10 min so a slow service start still gets a
@@ -285,7 +336,10 @@ sudo chmod +x /usr/local/bin/kraken-term
 # installing to every mechanism opens two windows on the same session.
 asuser mkdir -p "$RUN_HOME/.config"
 HAS_DESKTOP=0
-dpkg -s raspberrypi-ui-mods >/dev/null 2>&1 && HAS_DESKTOP=1
+# (the desktop's package: raspberrypi-ui-mods up to Bookworm, rpd-* since Trixie)
+for p in raspberrypi-ui-mods rpd-wayland-core rpd-x-core; do
+    dpkg -s "$p" >/dev/null 2>&1 && HAS_DESKTOP=1
+done
 [[ -d "$RUN_HOME/.config/labwc" || -f "$RUN_HOME/.config/wayfire.ini" ]] && HAS_DESKTOP=1
 
 rm -f "$RUN_HOME/.config/autostart/kraken-term.desktop"
@@ -381,7 +435,7 @@ if [[ -f "$CMD" ]] && ! grep -q 'video=HDMI-A-1' "$CMD"; then
 fi
 
 # Enable VNC so headless users can see the terminal (wayvnc on Bookworm).
-if [[ "$HAS_DESKTOP" == "1" ]]; then
+if [[ "$HAS_DESKTOP" == "1" && "$VNC" == "1" ]]; then
     sudo raspi-config nonint do_vnc 0 2>/dev/null && ok "VNC enabled" || warn "enable VNC manually if wanted"
 fi
 

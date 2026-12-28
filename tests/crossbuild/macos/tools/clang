@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Apple's cc / c++ (gcc and g++ are the same program there): zig's clang with
+# the macOS target. macos.sh links it into the build's PATH under those names
+# and sets KM_*. It refuses what an older Apple clang refuses, so that is
+# seen here too (docs/dev/macos.md).
+name=${0##*/}
+case $name in *++) cxx=1 zig=$KM_BIN/zig-c++ ;; *) cxx= zig=$KM_BIN/zig-cc ;; esac
+fail() { echo "clang: error: $*" >&2; exit 1; }
+compile='' link=1 out=a.out args=() prev=''
+for a in "$@"; do
+    case $a in
+        -dumpmachine) echo "arm64-apple-darwin21.6.0"; exit 0 ;;
+        -c) compile=1 link= ;;
+        -E|-S|-M|-MM|-fsyntax-only|--version|-v) link= ;;
+        -march=native|-mcpu=native|-mtune=native)
+            fail "the compiler does not support '$a' (older Apple clang on arm64)" ;;
+        -fcx-fortran-rules) fail "unknown argument: '$a' (Apple clang before 17)" ;;
+        -fallow-store-data-races|-fopenmp) fail "unsupported option '$a' (Apple clang)" ;;
+        # zig's Mach-O linker takes no LLVM bitcode (uSockets asks for LTO)
+        -flto*) continue ;;
+        # this PC's own headers and libraries: a Mac has nothing there
+        -I/usr/include*|-I/usr/local/*|-L/usr/lib*|-L/usr/local/*) continue ;;
+    esac
+    [ "$prev" = -o ] && out=$a
+    prev=$a
+    args+=("$a")
+done
+# for the oldest macOS the suite runs on: a call that is newer gives a warning
+# (run.py fails on it), what its libc++ lacks (std::to_chars of a double, ...)
+# an error
+flags=(-target "aarch64-macos.$KM_MACOS" -Wunguarded-availability -Wno-date-time -g0 -U_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS
+    -D_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS=1 -isystem "$KM_SDK/include" -isystem "$KM_SDKLIB/include")
+if [ -n "$compile" ]; then
+    # for a second look with other compilers (tests/suites/build-macos/run.py)
+    if [ -n "$KM_COMMANDS" ]; then
+        printf '%s\0' "${cxx:-0}" "$PWD" "${args[@]}" > "$KM_COMMANDS/$(printf '%s' "$PWD/$out" | md5sum | cut -c1-32)"
+    fi
+    ccache "$zig" "${flags[@]}" "${args[@]}" && exit
+    rc=$?
+    rm -f "$out"        # zig leaves an empty one, which make would take for done
+    exit $rc
+elif [ -n "$link" ]; then
+    exec "$zig" "${flags[@]}" "${args[@]}" -F"$KM_SDK/frameworks" -L"$KM_SDKLIB"
+fi
+exec "$zig" "${flags[@]}" "${args[@]}"

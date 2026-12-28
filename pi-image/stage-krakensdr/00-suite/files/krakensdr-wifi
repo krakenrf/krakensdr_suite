@@ -1,0 +1,79 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+#
+# krakensdr-wifi - a known WiFi network when there is one, else the
+# KrakenSDR's own hotspot (profile krakensdr-hotspot, made by
+# krakensdr-config).
+#   - NetworkManager joins known networks by itself; after BOOT_WAIT seconds
+#     without one, or DOWN_WAIT after losing one, the hotspot is started.
+#   - While the hotspot has no visitors it is stopped every RETRY seconds for
+#     up to JOIN_WAIT, so a phone hotspot switched on later is still found (one
+#     WiFi chip can't scan well while it is a hotspot). Never with a visitor.
+#   - READY is written once WiFi has settled: krakensdr-start waits for it, so
+#     the web page's certificate names the address people will use.
+set -u
+BOOT_WAIT="${BOOT_WAIT:-40}" DOWN_WAIT="${DOWN_WAIT:-30}" RETRY="${RETRY:-300}" JOIN_WAIT="${JOIN_WAIT:-25}"
+POLL="${POLL:-5}" READY="${READY:-/run/krakensdr/wifi-ready}"
+AP=krakensdr-hotspot
+export LC_ALL=C
+
+log() { echo "krakensdr-wifi: $*" >&2; }
+ready() { [[ -e "$READY" ]] || { mkdir -p "$(dirname "$READY")"; : > "$READY"; }; }
+
+wifi_dev() { nmcli -t -f DEVICE,TYPE device 2>/dev/null | sed -n 's/:wifi$//p' | head -n 1; }
+state() { nmcli -g GENERAL.STATE device show "$1" 2>/dev/null | sed 's/ .*//'; }
+active() { nmcli -g GENERAL.CONNECTION device show "$1" 2>/dev/null; }
+# a known network joined (100 = connected)
+joined() { [[ "$(state "$1")" == 100 && "$(active "$1")" != "$AP" ]]; }
+visitors() { iw dev "$1" station dump 2>/dev/null | grep -c '^Station'; }
+# a WiFi profile that NetworkManager would join by itself
+known_network() { nmcli -t -f TYPE,AUTOCONNECT connection show 2>/dev/null | grep -qx '802-11-wireless:yes'; }
+
+wait_joined() {   # wait_joined <dev> <seconds>
+    local end=$(( SECONDS + $2 ))
+    until joined "$1"; do
+        (( SECONDS < end )) || return 1
+        sleep 1
+    done
+}
+
+hotspot() {
+    if nmcli --wait 30 connection up "$AP" ifname "$1" >/dev/null 2>&1; then
+        log "hotspot on"
+    else
+        log "the hotspot did not start - trying again"
+    fi
+}
+
+nmcli -t -f NAME connection show 2>/dev/null | grep -qx "$AP" || { log "hotspot off (HOTSPOT=off)"; ready; exit 0; }
+
+end=$(( SECONDS + BOOT_WAIT ))
+until dev="$(wifi_dev)"; [[ -n "$dev" ]]; do
+    (( SECONDS < end )) || { log "no WiFi adapter"; ready; exit 0; }
+    sleep 1
+done
+
+known_network && wait_joined "$dev" $(( end - SECONDS )) && log "joined $(active "$dev")"
+joined "$dev" || hotspot "$dev"
+ready
+
+quiet=$SECONDS lost=''
+while sleep "$POLL"; do
+    if joined "$dev"; then
+        lost=''
+    elif [[ "$(state "$dev")" == 100 ]]; then
+        lost=''
+        if (( $(visitors "$dev") > 0 )) || ! known_network; then
+            quiet=$SECONDS
+        elif (( SECONDS - quiet >= RETRY )); then
+            # `connection down` leaves the adapter free to join a known network
+            nmcli --wait 10 connection down "$AP" >/dev/null 2>&1
+            nmcli device wifi rescan ifname "$dev" >/dev/null 2>&1
+            if wait_joined "$dev" "$JOIN_WAIT"; then log "joined $(active "$dev")"; else hotspot "$dev"; fi
+            quiet=$SECONDS
+        fi
+    else
+        lost="${lost:-$SECONDS}"
+        if (( SECONDS - lost >= DOWN_WAIT )); then hotspot "$dev"; lost='' quiet=$SECONDS; fi
+    fi
+done

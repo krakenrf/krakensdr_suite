@@ -79,6 +79,37 @@ bool str1_time_ok(const uint8_t* s) { return get(s, 76, 5) <= 23 && get(s, 71, 6
 // differ by <= ~25 ms, the satellites' clocks by ~1 ms, the host's blocks by a few ms
 constexpr double OTHERS_TOL_S = 0.15;
 
+// A string failing its Hamming check is a spoofing sign only where noise can't fail it: its own soft
+// bits' Eb/N0 (each relative bit's 20 ms: the C/N0 - 17 dB) at least GLO_HAM_EBN0_DB - there one
+// relative bit in ~1300 is wrong, a string with two of them (the code corrects one, Chase more) <1 in
+// 1000. The roof Pi's G1 band round (an L1 patch 26 MHz off the band: 3 satellites fading, C/N0
+// 20-29 dB-Hz while they failed, lost between) read "suspicious: R16: 6..11 of its last 20 strings
+// failed the Hamming check" for 25 s and R24's for 35 s - strings erased or cut by the fades, not
+// coded wrongly. Strings the receiver erased (more than 4 bits with under half their epochs locked)
+// aren't counted at all: nothing was received to be wrong
+constexpr double GLO_HAM_EBN0_DB = 7;
+
+// Eb/N0 (dB) of a string's 85 relative soft bits (s[2j] - s[2j+1]; 0 = erased, left out) from their
+// 2nd / 4th moments (A^4 = (3 M2^2 - M4) / 2, as nav_sbas' symbols); -99 under 40 bits
+double soft_ebn0_db(const float* soft170) {
+    double m2 = 0, m4 = 0;
+    int n = 0;
+    for (int j = 0; j < GLO_STRING_BITS; j++) {
+        const double v = static_cast<double>(soft170[2 * j]) - static_cast<double>(soft170[2 * j + 1]);
+        if (v == 0) continue;
+        m2 += v * v;
+        m4 += v * v * v * v;
+        n++;
+    }
+    if (n < 40) return -99;
+    m2 /= n;
+    m4 /= n;
+    const double a4 = (3 * m2 * m2 - m4) / 2;
+    if (!(a4 > 0)) return -99;
+    const double a2 = std::sqrt(a4), n2 = m2 - a2;
+    return n2 > 0 ? 10 * std::log10(a2 / (2 * n2)) : 40;
+}
+
 }  // namespace nav_glo_impl
 }  // namespace
 
@@ -415,6 +446,13 @@ public:
         const auto tm = glo_time_mark();
         for (int i = 0; i < GLO_TIME_MARK_SYMBOLS; i++) tm_[i] = tm[static_cast<size_t>(i)];
     }
+    // the median Eb/N0 of the last 40 strings (soft_ebn0_db; -99 none)
+    double ham_ebn0_med() const {
+        if (ebn0_seen_.empty()) return -99;
+        std::vector<double> v(ebn0_seen_.begin(), ebn0_seen_.end());
+        std::nth_element(v.begin(), v.begin() + static_cast<long>(v.size() / 2), v.end());
+        return v[v.size() / 2];
+    }
 
     void epoch(int64_t k, cf prompt, bool ok, int64_t locked_ms) override { tick(k, prompt, ok, locked_ms); }
     void gap(int64_t k) override { tick(k, cf(0, 0), false, 0); }
@@ -566,7 +604,10 @@ private:
     int alm1_m_ = 0;
     int64_t alm1_k_ = -1;
     int n_ok_ = 0, n_corr_ = 0;
-    std::deque<uint8_t> ham_;             // the last 20 strings: 1 = failed
+    std::deque<uint8_t> ham_;             // the last 20 strings: 1 = failed at GLO_HAM_EBN0_DB or more
+    int ham_pend_ = -1;                // ham_note: the latest string, until its time mark confirms it (-1 none)
+    double tm_ebn0_ = -99;                // the time mark's string's soft_ebn0_db
+    std::deque<double> ebn0_seen_;        // the last 40 strings' soft_ebn0_db (the self-test's view)
 
     // one epoch of the prompts (a gap: good false, p 0)
     void tick(int64_t k, cf p, bool ok, int64_t locked_ms) {
@@ -695,6 +736,7 @@ private:
             if (all) {
                 h = glo_string_decode(soft, str);
                 decoded = h != GloHam::ERASED && glo_string_m(str) >= 1 && glo_string_m(str) <= 15;
+                tm_ebn0_ = soft_ebn0_db(soft);
             }
         }
         if (!decoded && !(tm_cand_ >= 0 && tk0 == tm_cand_ + 2000)) {
@@ -713,7 +755,10 @@ private:
             // the strings moved against the time kept: the signal jumped (not by whole strings)
             int64_t d = ((ks - k_str_) % 2000 + 2000) % 2000;
             if (d > 1000) d -= 2000;
-            jump(static_cast<double>(d) * 1e-3, "the time mark moved");
+            // (the mark came d ms early on the receiver's clock: the signal's time at an epoch is d ms
+            // LATER than kept - a jump of the transmit time by -d, the sign every other jump has;
+            // samples lost read +)
+            jump(static_cast<double>(-d) * 1e-3, "the time mark moved");
             have_time_ = false;
         }
         k_str_ = ks;
@@ -721,7 +766,10 @@ private:
         tm_miss_ = 0;
         clear_string();
         ctx->log.push_back(sat_name(key) + ": time mark found (string sync)");
-        if (decoded) string_done(str, h, tk0 - 1700);
+        if (decoded) {
+            string_done(str, h, tk0 - 1700, tm_ebn0_, false);
+            ham_commit();   // (aligned by the mark that found it)
+        }
     }
 
     void clear_string() {
@@ -764,7 +812,7 @@ private:
             }
             uint8_t str[85];
             const GloHam h = weak > 4 ? GloHam::ERASED : glo_string_decode(soft, str);
-            string_done(str, h, k - 1699);
+            string_done(str, h, k - 1699, soft_ebn0_db(soft), weak > 4);
         } else if (o == 1999) {
             // the time mark, wiped: one sign throughout (the carrier's polarity)
             double s = 0;
@@ -775,6 +823,8 @@ private:
                     seen++;
                     agree += (tmc_[i] < 0) == (s < 0);
                 }
+            if (seen >= 20 && agree < seen - 4) ham_pend_ = -1;   // (the string before it wasn't aligned)
+            else ham_commit();
             if (seen >= 20 && agree < seen - 4 && locked_ms > 500) {
                 if (++tm_miss_ >= 3) lose_sync();
             } else if (seen >= 20) {
@@ -801,30 +851,45 @@ private:
         return glo_day_gps_s(day, tr.leap) + t;
     }
 
-    void ham_note(bool failed) {
+    // a string's Hamming result counts once its alignment is confirmed - by the time mark after it
+    // (o == 1999: agreeing) or the one that found it (time_mark). Strings cut out of a moved
+    // stream (samples lost: a 20 ms cut of the real G1 capture failed 6 of 20 strings before the
+    // time mark came back 8 s later, moved) fail without any fault of their coding
+    // (a failure counts where its string was clear: GLO_HAM_EBN0_DB)
+    void ham_note(bool failed, double ebn0) {
+        ebn0_seen_.push_back(ebn0);
+        if (ebn0_seen_.size() > 40) ebn0_seen_.pop_front();
+        ham_pend_ = failed && ebn0 >= GLO_HAM_EBN0_DB ? 1 : 0;
+    }
+    void ham_commit() {
+        if (ham_pend_ < 0) return;
+        const bool failed = ham_pend_ == 1;
+        ham_pend_ = -1;
         ham_.push_back(failed ? 1 : 0);
         while (ham_.size() > 20) ham_.pop_front();
         int bad = 0;
         for (uint8_t v : ham_) bad += v;
         // a string coded wrongly by a generator fails on a strong, locked signal (the
-        // research's check 6): 6+ of 20 here, where noise fails < 1 in 30 above ~27 dB-Hz
+        // research's check 6): 6+ of 20 failing clear
         if (ham_.size() == 20 && bad >= 6)
             ctx->hints.push_back({"glo_ham", key, 1, sat_name(key) + ": " + std::to_string(bad) + " of its last 20 strings failed the Hamming check"});
     }
 
-    void string_done(const uint8_t* str, GloHam h, int64_t ks) {
+    // ebn0: the string's soft bits' (soft_ebn0_db); rx_erased: the receiver erased it (not counted)
+    void string_done(const uint8_t* str, GloHam h, int64_t ks, double ebn0, bool rx_erased) {
         if (h == GloHam::ERASED) {
             frame_fail++;
-            ham_note(true);
+            if (rx_erased) ham_pend_ = -1;
+            else ham_note(true, ebn0);
             return;
         }
         const int m = glo_string_m(str);
         if (m < 1 || m > 15) {
             frame_fail++;
-            ham_note(true);
+            ham_note(true, ebn0);
             return;
         }
-        ham_note(false);
+        ham_note(false, ebn0);
         if (h == GloHam::OK) n_ok_++;
         else n_corr_++;
         frames++;
@@ -1372,15 +1437,98 @@ bool st_decoder(std::string* why, int* strings) {
     return true;
 }
 
+// the Hamming sign (GLO_HAM_EBN0_DB): 50 s of one satellite's strings at Eb/N0 ebn0_db (C/N0 - 17 dB),
+// every other string's check bits beta1 / beta2 wrong (a generator coding them wrongly) when bad, a
+// 300 ms fade (the lock lost) in every other string when fades; out: strings decoded, failed, the
+// glo_ham hints raised, the soft Eb/N0's median
+void st_ham_run(double ebn0_db, bool bad, bool fades, uint32_t seed, int* ok, int* failed, int* hints, double* ebn0_med) {
+    NavCtx ctx;
+    GloNav d(glo_fcn_key(3), &ctx);
+    d.sig = Sig::GLO_G1;
+    d.prn = 3;
+    GloImm imm;
+    imm.p1 = 1;
+    imm.x = 1.2e7;
+    imm.y = -1.9e7;
+    imm.z = 8.7e6;
+    imm.tb = 41;
+    imm.n = 7;
+    imm.nt = 1025;
+    GloStr5 s5{1025, 1.5e-8, 8, -2.8e-9, 0};
+    GloStr14 s14{0.0123, 0.000456, 0};
+    GloAlmSat alm[24];
+    for (int i = 1; i <= 24; i++) {
+        alm[i - 1].slot = i;
+        alm[i - 1].h = glo_k_to_h(glo_slot_k(i));
+    }
+    std::mt19937 rng(seed);
+    std::normal_distribution<float> G(0, 1);
+    // per epoch: amplitude a, noise 1 -> a relative bit (20 epochs) at Eb/N0 = 10 a^2
+    const float a = static_cast<float>(std::sqrt(std::pow(10.0, ebn0_db / 10) / 10));
+    const double tod0 = 37213.4;
+    int64_t si_last = -1;
+    uint8_t sym[200];
+    int64_t lock_k = 0;
+    for (int64_t k = 0; k < 50000; k++) {
+        ctx.host_t = static_cast<double>(k) * 1e-3;
+        const double tod = tod0 + static_cast<double>(k) * 1e-3;
+        const int64_t si = static_cast<int64_t>(std::floor(tod / 2 + 1e-9));
+        if (si != si_last) {
+            const double ts = 2.0 * static_cast<double>(si);
+            GloImm im = imm;
+            im.tk = static_cast<int>(ts - std::fmod(ts, 30.0));
+            uint8_t str[85];
+            glo_build_string(glo_frame_of(ts), glo_string_of(ts), im, s5, alm, s14, str);
+            if (bad && si % 2 == 0) {
+                str[84] ^= 1;
+                str[83] ^= 1;
+            }
+            glo_string_stream(str, sym);
+            si_last = si;
+        }
+        const uint8_t b = sym[std::min(199, static_cast<int>((tod - 2.0 * static_cast<double>(si)) * 100 + 1e-6))];
+        const double in = tod - 2.0 * static_cast<double>(si);
+        const bool fade = fades && si % 2 == 1 && in >= 0.5 && in < 0.8 && k > 20000;
+        cf p((fade ? 0.0f : (b ? -a : a)) + G(rng), G(rng));
+        if (fade) lock_k = k + 1;
+        if (d.wipe(k) < 0) p = -p;
+        d.epoch(k, p, !fade, fade ? 0 : 1000 + k - lock_k);
+    }
+    *ok = d.frames;
+    *failed = d.frame_fail;
+    *hints = 0;
+    for (const auto& h : ctx.hints) *hints += h.check == "glo_ham";
+    *ebn0_med = d.ham_ebn0_med();
+}
+
+bool st_ham(std::string* why, char* rep, size_t n) {
+    int ok1, f1, h1, ok2, f2, h2, ok3, f3, h3, ok4, f4, h4;
+    double e1, e2, e3, e4;
+    st_ham_run(13, true, false, 11, &ok1, &f1, &h1, &e1);    // a wrongly coding transmitter at 30 dB-Hz: flagged
+    st_ham_run(4, false, false, 12, &ok2, &f2, &h2, &e2);    // a weak satellite (21 dB-Hz): its failures are noise's
+    st_ham_run(13, false, false, 13, &ok3, &f3, &h3, &e3);   // a clean one
+    st_ham_run(13, false, true, 14, &ok4, &f4, &h4, &e4);    // a fading one: its strings erased, not wrong
+    snprintf(rep, n,
+             "Hamming sign: wrong check bits at 30 dB-Hz %d / %d failed, %d hints (Eb/N0 %.1f dB); 21 dB-Hz %d / %d failed, %d hints (%.1f dB); "
+             "fades %d / %d, %d; clean %d / %d, %d",
+             f1, ok1 + f1, h1, e1, f2, ok2 + f2, h2, e2, f4, ok4 + f4, h4, f3, ok3 + f3, h3);
+    if (h1 == 0 || h2 != 0 || h3 != 0 || h4 != 0 || f2 < 6 || f4 < 6) {
+        *why = std::string("decoder: ") + rep;
+        return false;
+    }
+    return true;
+}
+
 bool selftest(std::string* why) {
     double km = 0;
     int n = 0;
-    if (!st_strings(why) || !st_almanac(why, &km) || !st_decoder(why, &n)) return false;
-    char b[320];
+    char hrep[320];
+    if (!st_strings(why) || !st_almanac(why, &km) || !st_decoder(why, &n) || !st_ham(why, hrep, sizeof hrep)) return false;
+    char b[720];
     snprintf(b, sizeof b,
              "strings 1-15 round trip (300 x), t_k range, almanac %.2f km from the ICD example, decoder: %d strings at 30 dB-Hz, ephemeris = sent, "
-             "time (a lone wrong string 1 outvoted), date, R07, a second satellite timed by the first",
-             km, n);
+             "time (a lone wrong string 1 outvoted), date, R07, a second satellite timed by the first; %s",
+             km, n, hrep);
     *why = b;
     return true;
 }

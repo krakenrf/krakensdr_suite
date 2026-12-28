@@ -22,9 +22,10 @@
 #
 # A decoder plugin that fails to compile only warns in the normal build (the
 # others still build); here the last step fails the job for it
-# (scripts/check-plugins-built.sh).
+# (scripts/check-plugins-built.sh: built, up to date, and `--info` answers).
 #
-# Builds only - nothing is run, uploaded or published, and no secret is used.
+# Builds only - nothing else is run, nothing uploaded or published, and no
+# secret is used.
 # Pull requests run the contributor's code on GitHub's throwaway machines
 # with a read-only token (GitHub asks before running a first-time
 # contributor's); that is the pull_request event, NOT pull_request_target.
@@ -59,6 +60,12 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0         # the version stamp counts commits (scripts/version.sh)
+      # The runner image comes with GitHub's own apt sources (packages.microsoft.com),
+      # which nothing here needs; one that fails (403, unsigned: 2026-12) stops
+      # install.sh's apt-get update. Only the distro's sources stay, as on a user's PC.
+      - name: Only the distro's apt sources
+        run: |
+          { grep -lr 'packages\.microsoft\.com' /etc/apt/sources.list.d/ 2>/dev/null || true; } | xargs -r sudo rm -fv
       - name: install.sh
         run: ./install.sh
       - name: Every decoder plugin built

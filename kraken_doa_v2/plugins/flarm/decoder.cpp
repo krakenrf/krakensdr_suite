@@ -612,12 +612,9 @@ KRAKEN_PLUGIN(FlarmDecoder,
               {.id = "flarm",
                .name = "FLARM / OGN trackers (868 / 915 MHz)",
                .category = "Aviation",
-               .description = "Glider / light aircraft collision avoidance radios: FLARM (shown by its radio ID and "
-                              "bearing - its position is encrypted and not decoded) and OGN trackers (open protocol: "
-                              "position, altitude, climb, aircraft type, registration). The VFO sits on its tuner's "
-                              "centre with the full bandwidth and every channel of the band plans inside it is received "
-                              "(EU / NZ 868.2, 868.4, 869.25 MHz: tune to 868.8 MHz). Each aircraft gets its own DoA in "
-                              "the 🗺 Map's 📡 DF panel",
+               .description = "Glider and light aircraft radios: FLARM (ID and bearing; positions are encrypted) "
+                              "and OGN trackers (position, altitude, registration). Tune to the band's centre (EU"
+                              " / NZ: 868.8 MHz); each aircraft gets its own DoA",
                .version = "2.0",
                .sample_rate = FS,
                .min_vfo_rate = FS,

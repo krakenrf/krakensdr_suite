@@ -87,6 +87,18 @@ public:
     void inv_real(const float* in, float* out) {
         pffft_transform_ordered(s_, in, out, work_.data(), PFFFT_BACKWARD);
     }
+    void fwd_raw(const cf* in, cf* out) {
+        pffft_transform(s_, reinterpret_cast<const float*>(in), reinterpret_cast<float*>(out),
+                        work_.data(), PFFFT_FORWARD);
+    }
+    void inv_raw(const cf* in, cf* out) {
+        pffft_transform(s_, reinterpret_cast<const float*>(in), reinterpret_cast<float*>(out),
+                        work_.data(), PFFFT_BACKWARD);
+    }
+    void convolve_acc(const cf* a, const cf* b, cf* out, float scale) {
+        pffft_zconvolve_accumulate(s_, reinterpret_cast<const float*>(a), reinterpret_cast<const float*>(b),
+                                   reinterpret_cast<float*>(out), scale);
+    }
 
 private:
     void reset() {

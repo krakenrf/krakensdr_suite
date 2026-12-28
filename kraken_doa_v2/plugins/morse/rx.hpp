@@ -100,14 +100,20 @@ constexpr double BIN_HZ = static_cast<double>(FS) / NF;
 constexpr double SEARCH_HZ = 12000;  // carriers within +-this of the VFO centre
 constexpr int NS = 1024;             // channel spectrum (15.6 Hz bins, 64 ms)
 constexpr double SBIN_HZ = static_cast<double>(FS2) / NS;
-constexpr int WIN_TICKS = 1500;      // 6 s of key levels
+// the levels' statistics (the two levels, keyed or not) over the last 6 s;
+// the ticks kept (levels, carrier state) 10 s: a slow sender's transmission
+// is read again from its start when its tone or observable changes (at 3 WPM
+// the four marks a tone needs take 5 - 7 s; the 6 s kept lost the ID's first
+// letter - "E5WHV" for S5WHV at 4 WPM)
+constexpr int STAT_TICKS = 1500;
+constexpr int WIN_TICKS = 2500;
 constexpr int STATS_TICKS = 62;      // levels re-evaluated every 0.25 s
 constexpr int LA_TICKS = 64;         // decision lag (0.256 s)
 constexpr int MAX_CHANNELS = 8;
 constexpr double MIN_SEP_HZ = 400;   // carriers this close share a channel (its observables' filter: > 70 dB down from ~360 Hz)
 constexpr double BACKLOG_S = 1.0;
 constexpr double TONE_LO_HZ = 250, TONE_HI_HZ = 2700;
-constexpr int HIST_TICKS = 1000;     // the channel's kept samples: 4 s (rebuilding the observables at a new tone)
+constexpr int HIST_TICKS = 2250;     // the channel's kept samples: 9 s (rebuilding the observables at a new tone; a slow ID's first letters)
 constexpr double HIST_S = HIST_TICKS * TICK_S;
 
 using cf = std::complex<float>;
@@ -125,7 +131,7 @@ enum ModePick { PICK_AUTO = 0, PICK_CARRIER = 1, PICK_TONE = 2 };
 const char* morse_char(const std::string& code);   // ".-" -> "A", nullptr = not a character
 const char* morse_code(char c);                    // 'A' -> ".-", nullptr = none
 
-// the two levels of a key observable over the last WIN_TICKS
+// the two levels of a key observable over the last STAT_TICKS
 struct Levels {
     bool ok = false;                 // keyed: two levels far enough apart
     double hi = 0, lo = 0;           // dB
@@ -159,9 +165,10 @@ struct Word {
     // transmission, the detector's lengthening taken off): dash, the gaps in a
     // letter, between letters, between words (0 = none seen yet)
     double dash_u = 0, intra_u = 0, char_u = 0, word_u = 0;
-    bool cut = false;                // its first mark touched the start of what could be seen
-    bool edge = false;               // ... or a tune within a word gap: its edge uncertain (cut too)
-    bool pitch_known = false;        // its transmission began at a pitch already read clear (the lock)
+    // not whole: its first mark touched the start of what could be seen, it
+    // overlaps a tune, or a tune broke it off (its end may be lost). Names no
+    // station; the second look never clears it
+    bool cut = false;
 };
 
 struct MorseEvents {
@@ -182,6 +189,7 @@ public:
     // one tick of the (debounced) key; t = its tick index (increasing by 1)
     void push(bool key, int64_t t, MorseEvents& ev);
     double unit_ticks() const { return unit_; }
+    // the last transmission's speed: shown (the facts), never used to read the next one
     double prior_unit_ticks() const { return prior_; }
     bool in_tx() const { return in_tx_; }
     int64_t tx_start() const { return tx_a_; }
@@ -242,8 +250,7 @@ private:
     size_t next_ = 0;                // first run not decoded yet (until the unit is known)
     double unit_ = 0, bias_ = 0, prior_ = 0;
     double wcut_ = 5;                // letter / word gap cut, units
-    double prior_wcut_ = 0;          // ... of the last transmission
-    double char_ticks_ = 0, prior_char_ = 0;   // the letter gap (ticks) now / of the last transmission
+    double char_ticks_ = 0;          // the letter gap (ticks)
     double t_dash_ = 0, t_intra_ = 0, t_char_ = 0, t_word_ = 0;   // timing means, units
     static void mean_in(double& m, double v) { m = m > 0 ? 0.8 * m + 0.2 * v : v; }
     int gap_next_ = GAP_START;
@@ -253,6 +260,14 @@ private:
     int word_fit_ = 0, word_n_ = 0, word_unknown_ = 0;
 
     bool estimate();
+    // P1 for a word's speed: the transmission's runs read again at a measured unit
+    Run pend_{};                     // a mark long only at the ended transmission's unit: the next one's first
+    bool has_pend_ = false;
+    std::vector<std::pair<int64_t, std::string>> given_words_;   // this transmission's words given (a, text)
+    bool guessed_ = false;           // the unit came from one kind of mark (a guess: dots or dashes?)
+    int64_t given_mark_e_ = -1;      // the end of the last mark given (a re-read gives none twice)
+    bool reread_differs(double u, double b) const;
+    void reread();
     void decode_run(const Run& r, MorseEvents& ev);
     void ongoing_gap(MorseEvents& ev);
     void flush_char(MorseEvents& ev);
@@ -309,6 +324,21 @@ struct ChanInfo {
 
 class Channel;
 
+// what the second look (secondlook.hpp) reads of a channel: its kept samples
+// and its state now
+struct SlView {
+    int chan = 0;                    // channel serial
+    const kp::cf* kept = nullptr;    // the channel's kept samples: a ring of kept_n, sample n at n % kept_n
+    int64_t kept_n = 0;
+    int64_t n2 = 0;                  // the channel's samples so far
+    double tone = 0;                 // its tone (0 = none)
+    int src = -1;                    // its key observable
+    bool fm_read = false;            // the discriminator has read its keying
+    double ctcss = 0;                // its sub-tone (0 = none)
+    int smooth = 0;                  // the key's smoothing, ticks
+    double tick_origin = 0;          // stream tick -> input sample index
+};
+
 class Receiver {
 public:
     Receiver();
@@ -326,6 +356,8 @@ public:
     std::vector<ChanInfo> channels() const;
     // a channel's last segments (nullptr = no such channel)
     const std::vector<Segment>* segments(int chan) const;
+    // the i-th channel's view for the second look (false: no such channel)
+    bool sl_view(size_t i, SlView& v) const;
     double noise_db() const { return noise_db_; }
     double passband_hz() const { return passband_hz_; }   // the input's measured half-width (0 = not yet)
 
@@ -350,6 +382,9 @@ private:
     size_t backlog_pos_ = 0;
     double noise_db_ = 0;
     double noise_in_ = 0;            // the input's noise per sample (the passband's)
+    std::deque<double> noise_hist_;  // ... over the last spectra
+    struct CombLine { double f; float p; double c, sp; int64_t t; };
+    std::vector<CombLine> comb_mem_;  // the sub-tone combs' last lines: where, how strong, whose
     std::vector<std::pair<double, int64_t>> quiet_;   // replaced channels' frequencies (a spur doesn't come back at once)
 
     void finder();

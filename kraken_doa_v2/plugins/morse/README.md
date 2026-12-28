@@ -18,8 +18,8 @@ to the fox frequency; every carrier within +-12 kHz of the VFO centre (or the
 |---|---|
 | 1 - 2 kHz | one keyed carrier (A1A) on its own - neighbours 1 kHz away stay out of the VFO's audio, squelch and DoA plot. An MCW tone's sidebands (A2A, FM) are outside it: nothing decodes (the `VFO` fact says so) |
 | 2.5 - 3 kHz | also A2A with a 1 kHz tone (2 x the tone + 0.5 kHz) |
-| 6 - 12 kHz | FM MCW (its sidebands reach +-2 - 4 kHz); several foxes a few hundred Hz apart |
-| 25 - 32 kHz | every fox of a set even when their crystals are a few kHz apart |
+| 6 - 12 kHz | FM MCW at a small deviation (its sidebands reach +-2 - 4 kHz); several foxes a few hundred Hz apart. Both real recordings of a PicCon-style fox are named at 12 kHz too, but its tune notes reach past +-6 kHz: 24 kHz is the width for one |
+| 24 - 32 kHz | a PicCon-style FM fox (an ID tone at ~1.4 kHz deviation, a strong sub-tone, tune notes up to 4.5 kHz deviation); every fox of a set even when their crystals are a few kHz apart |
 
 To listen, set the VFO's Demod to **CW** (A1A: the carrier heard as a tone
 at the CW pitch through the CW filter, both on the VFO's card), **AM** (A2A)
@@ -39,16 +39,21 @@ ignores anything beyond it (the resampler's images of a strong carrier).
 | A2A | AM: a continuous carrier with the AF tone keyed, or the carrier keyed together with the tone (ARDF on 2 m) | the tone's sidebands, detected coherently against the carrier |
 | FM MCW | FM with a keyed AF tone (the CW ID of FM fox transmitters), also between the notes of a tune and over a CTCSS sub-tone | the discriminator's tone, or its sideband pair when too weak for the discriminator |
 
-Speed 4 - 50 WPM, found by itself from the marks (dot = u + b, dash = 3u +
+Speed 3 - 50 WPM, found by itself from the marks (dot = u + b, dash = 3u +
 b, the gap in a letter u - b: the detector's lengthening b cancels out), also
-for codes of one mark kind (MO is all dashes, MO5 has five dots). Letter and
+for codes of one mark kind (MO is all dashes, MO5 has five dots). Each
+transmission is read at its own speed: a fox that sends its next ID at
+another speed (a PicCon controller set anywhere from 3 to 31 WPM) is read
+as if heard for the first time, and the table shows the speed of the ID
+read last. Letter and
 word gaps follow the sender, including Farnsworth timing (letters fast,
 gaps stretched - tested from 18/8 to 20/5 WPM: the gaps are learned from the
 first word or two, and a word gap of several seconds doesn't end the
 transmission). Hand keying with +-12 % timing jitter reads cleanly. Repeater
 IDs (FM, once per ID, 10 - 20 WPM) and PicCon-style fox / beacon
-controllers (FM MCW, 5 - 20 WPM, with or without Farnsworth) are covered -
-results below.
+controllers (FM MCW, 3 - 31 WPM, with or without Farnsworth) are read, but
+not every transmission is named - how often, by speed and sub-tone, is in
+the results below.
 
 **FM foxes with a tune** (a PicCon-style controller keying a handheld FM
 radio: carrier up, a melody, the callsign once at ~20 WPM on an AF tone, a
@@ -58,17 +63,61 @@ after the tune: see below), with or without
 CTCSS. The tone is taken only on keying evidence - a pitch whose marks have
 Morse's lengths and whose gaps are quiet - so a tune's notes are never the
 tone, and the tone that read a clear word stays over the tune and the next
-bursts. The tune ends a transmission (no Morse is read in it). A word
-less than a word gap (7 dots at its own speed) from a tune has an
-uncertain edge - the tune's last note may be its first letter - unless
-its pitch settles it (the transmission began at the locked pitch and the
-tune does not touch the word): it is "cut", and so is a word the tune's
-start broke off (its last letters may be missing). A cut word, or one
-that is the start or end of a known callsign, never names a transmitter.
-The cost: a fox that sends its ID less than a word gap after its tune
-(10 - 15 WPM, a 0.45 s pause) is named mostly from its second burst on,
-once its pitch is locked (10 WPM: 26 % in the first cycle, 52 % by the
-second; before 50 / 63 %).
+bursts. The tune ends a transmission (no Morse is read in it). Where the
+tune ends is judged by sound runs: every 64 ms spectrum frame of the
+discriminator is quiet, sound at the ID's pitch or a line at another
+pitch - a note, held at one pitch through two frames (a mark's edge or a
+key click lasts one) - and frames with sound and no quiet frame between them are one run;
+a run with another pitch in it is the tune's, all of it - so a note at
+the ID's own pitch played right before or after the tune's other notes is
+the tune's last (or first) note, not a mark, at any speed. A word with the
+tune's notes in it is "cut", and so is a word the tune's start broke
+off. (Not on an AM tone or a carrier keyed with its marks: there the
+discriminator holds no tune.) A cut word never names
+a transmitter it has not named before; one that is the start or end of a
+known callsign names it only once read more often than that callsign (then
+the callsign, one letter longer, was the misreading and is forgotten).
+A sub-tone is no tune: no line of its comb, at any order, is taken for
+another note (94.8 Hz at 620 Hz deviation reaches past the ID's tone), the
+rest of the channel's spectrum is judged in a gap of the ID against the
+other gaps (a channel that moves onto a second fox 300 Hz away sees its
+comb's lines at new places, not a tune).
+The tune is looked for again whenever the keying's levels turn valid
+(a slow ID after its tune: the tune's last note at the pitch is not its
+first letter).
+Measured (results below): a fox whose ID follows its tune is named from
+the second burst on at 56 - 96 % depending on speed, its first burst at
+43 - 100 %; a tune's note close to the ID's pitch can still add or change
+a letter at 3 - 5 WPM.
+
+**A second look at each FM word.** The start of an ID is read while the
+decoder is still learning the signal (its levels turn valid about three
+marks in), so a slow ID's first letter could come out lost, cut or with a
+tune note in front of it (K1ABC read A1ABC, 1ABC or EK1ABC). Once a word of
+three letters or more from an FM transmitter is complete, the decoder reads
+its start again from the last 48 s of the channel's discriminator, with the
+word's own pitch, levels and speed: a mark counts as the word's only at its
+pitch (within 3 Hz), a dot or a dash long, with the carrier up, and with
+quiet on every pitch right before it and after it (a tune's note at the ID's
+pitch has another note next to it). Where that quiet cannot be measured -
+the word's marks too weak over its gaps for a level, or no room under the
+marks for a note to show - no mark is added in front of the word: the look
+can then only confirm the first reading (a mark the first reading has stays
+unless a test measures it as not the word's). The new reading replaces the
+first one only when the rest of the word reads the same, the look reached a
+word gap, the carrier's start or another sound before it, and every mark of
+it is the word's own; otherwise the word stays as read. A new reading takes
+no packets from the transmission around it. Words on a keyed carrier (A1A)
+or an AM tone (A2A) are left as read, unless the discriminator keys the tone
+too.
+
+Measured against the build before it on 1,500 FM foxes drawn for the check
+(three transmissions each, 3 - 31 WPM, with a tune or not): foxes that get
+a wrong ID at some time 22 -> 3, transmissions named 4,145 -> 4,216 of
+4,500, none lost, no named transmission with fewer bearing packets, packets
+sent to an ID not sent or outside its transmission 1,750 -> 93. It costs
+the decoder 7 - 9 % more CPU time and 1.6 MB per carrier followed. The
+tables and what is not met: *Results* below.
 
 ## ARDF
 
@@ -166,9 +215,11 @@ letters): foxes taking turns in one segment, or an earlier ID garbled, are
 not taken for this one. And only a confirmed callsign reaches back - read
 twice, or again within 30 minutes, and no callsign one letter from it named
 on the carrier or heard in those 30 minutes: a callsign read once may be a misreading (K1ABCE for K1ABC), so
-its first sighting gets the last 1.25 s, and the rest of that burst follows
-when a second sighting confirms the name while the receiver still keeps it
-(an ID, tune, ID fox: at its second ID). A receiver that keeps less
+its first sighting gets its carrier from the word's first mark on (at 3
+WPM a 6-letter ID is 25 - 30 s: what is older than the receiver keeps is
+left out), and the rest of that burst follows when a second sighting
+confirms the name while the receiver still keeps it (an ID, tune, ID fox:
+at its second ID). A receiver that keeps less
 (a wide VFO; an older kraken_doa: its default 1.5 s) gives as far back as it
 keeps - 1.25 s on an older one. No samples are sent twice for a transmitter
 (its marks first, then its carrier; a channel handing it to a clearer one). The transmitter is on the air from carrier-up (when its ID is
@@ -270,8 +321,13 @@ letters are not lost. Two pitches keyed alike (FM's sidebands at the tone
 +- the sub-tone, a tune's note keyed along): the one with the stronger
 discriminator line in the marks. The tone that read a clear word stays for
 its carrier's burst, and over the next bursts of the same carrier unless a
-pitch keys with Morse's two mark lengths. A tune is seen live, 64 ms
-spectrum frames one frame late: another note in a gap of the tone (the
+pitch keys with Morse's two mark lengths. On a carrier keyed with its
+marks (A1A / A2A keyed) a pitch must also show its sideband pair in its
+marks: in such a carrier's gaps the channel's discriminator hears whatever
+else is in its band (an FM fox 5.5 kHz away took an A2A beacon's tone
+every word gap). A tune is seen live, 64 ms spectrum frames one frame
+late, by the sound runs above (the noise per bin from the last 3 s of
+frames with the carrier up), and by another note in a gap of the tone (the
 discriminator's spectrum while the discriminator reads the keying and the
 carrier is up; the channel's in a whole gap, once the carrier's frequency
 is measured) for two frames in a row. Where a tune played is kept across
@@ -287,9 +343,26 @@ carrier has been up 1 s (its sub-tone measured), and a line inside a held
 FM carrier's occupied width is that carrier's sideband, not another
 transmitter - while that carrier's own line is there (a channel off the
 air, held up by the next fox's carrier next to it, hid two sprint foxes
-otherwise). The noise the carrier
-detectors work against is a low quantile of the finder's blocks inside the
-passband (a strong FM signal fills the blocks around it).
+otherwise). An FM carrier under a strong sub-tone is one carrier: its
+spectrum is a comb of lines a sub-tone apart (at 624 Hz deviation on 94.85
+Hz the carrier's own line is weak and the 5th pair the strongest), so the
+finder follows each comb out over gaps of up to 3 missing lines (Bessel
+zeros) and puts the channel at the comb's mirror centre; once the carrier's
+sub-tone is measured its occupied width (99 % of its power) is its own, a
+line whose mirror around it is as strong is its sideband, and its comb is
+remembered for 6 s (the lines fade for seconds after carrier-down and a
+squelch tail adds a pair). On such a carrier the tone is the
+discriminator's line - the AM search over the channel's spectrum is off
+there (the comb's pairs, and the tone's products with the sub-tone, key
+along with the ID) - and a tone that keys the discriminator is this
+carrier's when its sidebands rise with it or its carrier line drops with
+it (FM scales every line by J0). The noise the carrier detectors work
+against is a low quantile of the finder's blocks inside the passband (a
+strong FM signal fills the blocks around it); a channel learns its own
+ratio to it only while that noise has been steady for a second (within 1
+dB) - a strong FM fox coming up raises it 8 - 9 dB at 80 dBHz, a channel
+that learnt its ratio then sat ~1.8 dB under the real noise and its
+tracker went up in the pause after the fox.
 
 CPU (offline `decoder --file`, user + sys time, a desktop x86 core; not
 measured on a Pi): 0.4 - 0.7 % of real time with one keyed carrier, 2.2 %
@@ -309,246 +382,198 @@ plugins/morse/build/decoder --file fox.cf32
 # several foxes at known bearings: plugins/sdk/tools/uca_scene.py SCENE.json scene.cf32, then
 plugins/morse/build/decoder --file scene.cf32 --channels 5 --uca 0.12
 MORSE_DEBUG=1 plugins/morse/build/decoder --file fox.cf32   # per channel: levels, words, transmissions
+MORSE_FDEBUG=1 plugins/morse/build/decoder --file fox.cf32  # one SECOND line per FM word read again (MORSE_NOSECOND=1: the second look off)
 ```
 
 `tools/morse_gen.py` writes one transmitter per file: A1A, A2A (continuous or
 keyed carrier), FM (continuous or keyed carrier); any text, WPM, Farnsworth,
 word gap, hand-keying jitter, key edge shaping, drift; one on-air period or a
 cycle, `--ardf classic|sprint --fox N` for the IARU codes and timing (the
-`--slot` / `--period` override shortens a test loop).
+`--slot` / `--period` override shortens a test loop); `--piccon ORDER` for
+a PicCon-style FM fox (tune and ID, CTCSS), `--wpm-each 20,6,3` for a
+speed set anew between its transmissions.
 
 Debug playback (`tools/testsignals.json`): `morse-ardf-sprint` (five foxes
-in turn a few hundred Hz apart + a CW beacon, 60 s) and
+in turn a few hundred Hz apart + a CW beacon, 60 s),
 `morse-mixed-emissions` (an A1A beacon, an FM fox and an A2A finish beacon
-keying at once, 30 s).
+keying at once, 30 s), `morse-piccon` (two PicCon-style FM foxes taking
+turns, 60 s) and `morse-piccon-slow-subtone` (one such fox with a strong
+94.8 Hz sub-tone, its ID at 20, 6 and 3 WPM after its tune, 101 s).
 
-### Results: the tune / ID boundary (2026-12-06, round 3)
+### Results
 
-The reduced PicCon matrix: orders tune,id and id,tune,id x CTCSS 0 / 100 /
-162.2 Hz x tones 500 / 800 / 1000 / 1500 Hz x 10 / 15 / 21 / 25 WPM x
-deviation 0.5 / 0.85 / 3 kHz x 70 / 55 / 50 dBHz, 10 seeds, 3 cycles each
-(8,640 runs; a 0.45 s pause between the tune and the ID). Before = round
-2, after = now:
+The job's regression kit: 4,210 runs, every scene generated, decoded and
+scored against the generator's truth - pairs of transmissions at 3 - 31
+WPM (fresh and after another speed), sequences of 6 - 10 transmissions,
+CTCSS 67 - 254.1 Hz at 300 - 800 Hz deviation, random scenes over all of
+it (VFO 12 - 48 kHz, 50 - 80 dBHz), two real recordings of a PicCon-style
+fox (by file and through kraken_doa's decoder engine at VFO 12 / 24 / 48
+kHz), the claims below as a regression set (the playback entries, the
+ARDF codes, the PicCon matrix, two foxes taking turns), false alarms;
+development seeds and held-out seeds no rule was tuned on. The table: the
+held-out half (2,105 runs). Before = main (2ff11dea), merged = the strong
+sub-tone and the slow-speed work put together, round 1 = 6a3bd470, round 2
+= 8c09bf52, round 3 = c5d6b4c7 (its first build's column: the dev doc),
+round 4 = the final code (round 3 with the second look, b1317091);
+transmissions named, runs that published an ID not sent:
 
-| | Before | After |
-|---|---|---|
-| runs that published an ID not sent / still list it at the end | 195 (2.26 %) / 166 (1.92 %) | 87 (1.01 %) / 66 (0.76 %) |
-| ... ID after the tune (tune,id) | 143 / 120 | 55 / 40 |
-| ... 10 / 15 / 21 / 25 WPM (published) | 92 / 61 / 19 / 23 | 31 / 31 / 5 / 20 |
-| a letter in front (T, E) / first letter lost / first changed | 68 / 47 / 29 | 7 / 24 / 19 |
-| IDs read / runs that named the ID | 75.4 % / 84.8 % | 76.5 % / 83.8 % |
-| tune,id at 10 WPM: named in cycle 1 / by cycle 2 / at all | 50.1 / 62.8 / 69.7 % | 26.3 / 51.9 / 64.5 % |
-| tune,id at 15 WPM: named in cycle 1 / at all | 55.1 / 79.2 % | 39.5 / 78.5 % |
+| Held-out seeds | Before | Merged | Round 1 | Round 2 | Round 3 | Round 4 |
+|---|---|---|---|---|---|---|
+| pairs (2,552 transmissions) | 53.5 %, 21 wrong | 67.0 %, 24 wrong | 89.3 %, 44 wrong | 93.8 %, 42 wrong | 96.3 %, 3 wrong | 96.4 %, 1 wrong |
+| sequences (574) | 51.9 %, 0 wrong | 59.9 %, 2 wrong | 85.4 %, 3 wrong | 89.9 %, 2 wrong | 94.3 %, 2 wrong | 96.2 %, 0 wrong |
+| CTCSS cells (384) | 34.6 %, 1 wrong | 49.0 %, 7 wrong | 76.3 %, 7 wrong | 82.6 %, 4 wrong | 90.9 %, 1 wrong | 93.2 %, 0 wrong |
+| random scenes (288) | 53.8 %, 1 wrong | 73.6 %, 1 wrong | 87.8 %, 2 wrong | 91.7 %, 0 wrong | 95.5 %, 1 wrong | 96.2 %, 0 wrong |
+| real recordings (8 paths) | 5 | 6 | 8 | 8, every one "FM <tone>", its speed, on its carrier, no side text | 8, as round 2 | 8, as round 2 |
+| regression set (472) | 82.8 %, 5 wrong | 86.0 %, 2 wrong | 94.1 %, 3 wrong | 94.1 %, 4 wrong | 95.3 %, 5 wrong | 96.0 %, 3 wrong |
+| false alarms (63) | 0 | 0 | 0 | 0 | 0 | 0 |
+| a fresh ID, 3 / 4 / 5 / 6 / 8 WPM | 0 / 25 / 50 / 56 / 75 % | | 81 / 75 / 81 / 88 / 88 % | 88 / 88 / 94 / 88 / 94 % | 88 / 88 / 94 / 88 / 94 % | 88 / 88 / 94 / 88 / 94 % |
+| ... 10 / 13 / 16 / 20 / 25 / 31 WPM | 81 / 81 / 81 / 81 / 88 / 44 % | | 94 % each | 94 % each | 94 % each | 94 % each |
+| tune then ID at one speed, 2nd transmission on, 3 / 4 / 5 / 6 / 8 WPM | 0 / 32 / 35 / 64 / 64 % | | 56 / 60 / 84 / 64 / 96 % | 60 / 80 / 86 / 80 / 80 % | 86 / 100 / 95 / 100 / 100 % | 93 / 100 / 96 / 100 / 100 % |
+| ... 10 / 13 / 16 / 20 / 25 / 31 WPM | 68 / 53 / 72 / 67 / 80 / 51 % | | 96 / 86 / 88 / 74 / 84 / 65 % | 96 / 86 / 100 / 77 / 72 / 81 % | 84 / 98 / 100 / 95 / 80 / 89 % | 100 / 100 / 100 / 98 / 80 / 89 % |
+| the table's WPM is the speed just read, <= 8 / > 8 WPM | 83.9 / 99.5 % | | 99.4 / 100 % | 99.4 / 100 % | 100 / 100 % | 100 / 100 % |
+| talker packets more than 30 Hz off the carrier | 1,736 | | 30 | 19 | 57 (one run) | 57 (the same run) |
+| talker packets outside their carrier span or to an ID not sent | 510 | | 632 | 546 | 632 (in 9 runs; round 2 in 50, before in 27) | 31 |
+| CPU time, the kit's timing files (least of 3) | 1 | | 0.49 - 0.67 | 0.67 - 1.08 (the machine at a load of 17 on 16 cores during the run; median over all runs 0.94) | 0.46 - 0.58 (median over all runs 0.85) | 1.07 - 1.09 x round 3 (two kit scenes back to back on an idle machine, least of 5) |
 
-21 and 25 WPM and id,tune,id name as before (+-1 %). The pause after the
-tune at 0.2 / 0.45 / 0.85 / 1.5 s (a 10 % sample, 3,434 runs): wrong IDs
-still listed at the end 21 / 15 / 11 / 11 before, 11 / 8 / 4 / 9 now;
-runs named 85.5 / 83.4 / 87.7 / 88.3 % before, 81.1 / 83.2 / 87.2 / 88.2 %
-now (at 0.2 s the rule holds the most IDs back: tune,id 76.7 -> 67.7 %).
-The reviewer's sets: e1 48/48 bursts (44 before), no wrong packet; e3
-349/378, no wrong packet or name; e7 wrong names in 6 / 4 scenes of 160
-(ever / at the end; 9 / 7 before), 238 bursts named (241). The real
-recording and its rebuilds, the two- and three-fox scenes, the false
-alarms and the playback entries: as before or better (every fox in the
-turn-taking scenes named, none of the 4 packets that came while no fox was
-on, the morse-piccon entry through the decoder engine 6 of 6 seeds).
+The held-out half as a whole (4,270 transmissions in these five groups):
+named main 2,343, round 2 3,934, round 3 4,072, round 4 4,100; runs that
+published a wrong ID 28 / 52 / 12 / 4; talker packets 81,129 / 159,011 /
+217,885 / 219,552, of them outside their carrier span or to an ID not sent
+0.63 / 0.34 / 0.29 / 0.01 %. Round 4 against round 3: no transmission lost
+(28 gained), no named burst with fewer packets. (The development half was
+run on round 3's first build only: the dev doc.)
 
-Not reached: no wrong ID at the end and <= 0.2 % published. Of the 66
-runs still listing one, 51 listed one before too (49 the same reading):
-a tune note close to the ID's pitch (inside the key observable's +-125
-Hz) right before an ID whose pitch is already locked - a T or E in front,
-the first letter changed -, and misreadings at 50 - 55 dBHz with no right
-reading one letter away to set them right (44 of the 51 at 50 / 55 dBHz).
-15 are new (12 tune,id; 4 at 25 WPM losing a last letter). e7's are
-tunes at the ID's own pitch more than a word gap before it and single
-garbled readings (SL1XX, S4ZZZ, EK1ABC).
+Per fox - how often a transmitter gets a wrong ID - on two sets of 300
+foxes each (three transmissions each, 3 - 31 WPM, tune or not), drawn for
+round 3's final check; no rule was tuned on them (five foxes of the first set
+were traced while the last rules were written, the second set was decoded
+by no build before). First set / second set:
 
-Two foxes keying at once, 40 Hz apart, the second 6 dB under the first
-(h2's over_d40_g-6): the first is named, its bearing 2.3 deg off, 6 of its
-25 packets come while the other is on - one carrier to the tracker, with
-no step to split it. Not handled.
-
-### Results: after an independent review (2026-12-06)
-
-A reviewer's scenes, each packet sorted against the generator's truth
-(ok / wrong transmitter / mixed / nobody on the air / older than the host
-keeps / longer than allowed): bursts named, wrong + mixed packets, scenes
-with a wrong name ever published / still listed at the end. Before = the
-plugin before the PicCon work, then the first PicCon version, now:
-
-| Set (scenes) | Before | First PicCon version | Now |
+| Per fox, 2 x 300 foxes | Main | Round 2 | Round 3 |
 |---|---|---|---|
-| e1 ID at the end, carrier tail 0 - 1.5 s (12) | 0/48 named | 42/48, on the air through the gap with tails <= 0.5 s | 44/48, 0 wrong; the transmitter is never left on the air past its burst (before: 30 - 42 s with tails <= 0.5 s) |
-| e2 two foxes taking turns, offsets, gaps, sub-tones (100) | 0/400, 22 wrong, 6 wrong names | 234/400, 2013 wrong + 28 mixed, 8 wrong names | 253/400, 345 wrong + 11 mixed (of 15,063), no wrong name |
-| e3 one fox, CTCSS x C/N0 (126) | 99/378, 167 wrong, 28 wrong names | 298/378, 137 wrong, 4 wrong names | 349/378, 0 wrong, no wrong name |
-| e4 doubling, a voice on top (57) | 2/189, 54 wrong, 18 wrong names | 58/189, 188 wrong + 39 mixed, 2 wrong names | 112/189, 0 wrong + 157 mixed, no wrong name |
-| e5 presumption cases (54) | 0/270, 54 wrong, 18 wrong names | 179/270, 0 wrong | 197/270, 0 wrong (with presumption: 523 wrong - the alike-fox hole above) |
-| e6 handover to a fox 10 dB weaker (48) | 0/96 | 8/96, 579 wrong, 25 wrong names | 71/96, 0 wrong + 2 mixed, no wrong name |
-| e7 random single foxes (160) | 110/480, 222 wrong, 32 wrong names | 234/480, 104 wrong, 7 wrong names, 11 packets older than the host keeps | 241/480, 124 wrong, wrong names 9 ever / 7 at the end, none older than the host keeps |
+| foxes with a wrong ID at any time | 10 / 9 | 7 / 8 | 6 / 4 |
+| ... still listed under it at the end | 10 / 8 | 7 / 4 | 2 / 4 |
+| transmissions named (900 each) | 34.3 / 37.9 % | 86.7 / 88.4 % | 91.7 / 91.9 % |
+| foxes never named | 156 / 148 | 13 / 7 | 7 / 8 |
+| packets per first naming | 18.1 / 19.8 | 18.9 / 17.1 | 53.3 / 51.1 |
+| named transmissions with no packet | 0 / 0 | 2 / 1 | 0 / 1 |
+| packets to an ID not sent or outside its span | 103 / 93 | 267 / 296 | 325 / 441 |
+| ... as a share of all talker packets | 0.83 / 0.68 % | 0.59 / 0.68 % | 0.58 / 0.79 % |
+| packets more than 30 Hz off the carrier | 703 / 850 | 0 / 0 | 0 / 0 |
 
-What is left, explained: of e2's 356 wrong + mixed packets 342 are in 2
-scenes - a gap-0 handover between two foxes with the same sub-tone and
-level, 0 / 20 Hz apart (within the tracker's ~30 Hz: nothing in the
-signal changes) -, 5 at the same handover 40 Hz apart and 9 (2 - 4 a
-scene) around the split of the three gap-0 handovers to another sub-tone.
-e4's mixed: 142 of 157 are a second transmitter keying up 10 dB under the
-fox on its sub-tone, 0 or 300 Hz away (+0.4 dB of level, no step); the
-other 15 (5 a scene, 40 / 100 / 2000 Hz away) come before the mix step
-is seen. e6's 2 are at a 0.2 s overlap. e7's wrong names are single
-garbled readings with no right one on the carrier to set them right
-(SL1XX for DL1XX, EK1ABC, S1CD, ...): naming only after two sightings
-would remove most (3 of 160 left, measured on an earlier build) but name
-180 instead of 232 bursts of 480 and never a repeater that IDs once - not
-built. e1's 4 misses are the second burst of each 162.2 Hz scene: the
-ID's K right after the tune is lost ("1ABC", a cut word, names nothing).
+The same on the set of 150 foxes the rules were developed against (two of
+its foxes were traced and their causes cured in the last pass: its 0 is not
+what an unseen fox gets - the table above is):
 
-Also measured: the real recording and its rebuilds at 60 / 50 dBHz - its
-callsign, 87 / 88 packets, no other name; carrier and sub-tone tracking at
-80 / 70 / 55 dBHz with a 32 / 12.5 / 2 kHz VFO, CTCSS 0 / 100 Hz: the
-ID named in 3 of 3 runs in all 18 cells, no wrong name (the first PicCon
-version: 1 of 3 with CTCSS in a 2 kHz VFO at 80 / 70 dBHz, two wrong
-names);
-an hour of a two-fox CTCSS file (36 repeats of 99 s): 1.00 channel in
-every 100 s window after the first, 2.7 % CPU over the hour (the first
-PicCon version: 2.5 channels in the first 300 s, 8 - the maximum - from
-1500 s on, 28 % CPU); one CTCSS fox (101 s): 2.2 % (first version 2.1 %,
-before 0.5 %);
-the playback entries: every fox at its bearing (within 0.2 deg). In
-morse-ardf-sprint MOH and MO5 get 2 / 10 packets (16 / 25 before): MOH's
-first word starts at its carrier-up and is cut, MO5's channel is made 1.5
-s into its slot, so each is read clean once in its 12 s and named on its
-second ID.
+| Per fox | Main | Round 2 | Round 3 (c5d6b4c7) |
+|---|---|---|---|
+| foxes with a wrong ID, all / <= 6 WPM (70) / > 6 WPM (80) | 4 / 4 / 0 | 4 / 3 / 1 | 0 / 0 / 0 |
+| ... with a tune before the ID at <= 6 WPM (62) / no tune (21) | 4 / 0 | 3 / 0 | 0 / 0 |
+| transmissions named (450) | 35.1 % | 85.6 % | 93.3 % |
+| foxes with all three named / never named | 33 / 78 | 105 / 5 | 126 / 0 |
+| packets to an ID not sent or outside its span / off the carrier | 299 / 714 | 209 / 41 | 0 / 41 |
+| packets per first naming / later naming | 16.3 / 38.6 | 15.1 / 72.1 | 51.9 / 71.7 |
+| named transmissions with no packet | 0 | 3 | 0 |
 
-The PicCon matrix again (57,600 runs: ID order x CTCSS 0 / 100 / 162.2 Hz
-x tones 500 - 1500 Hz x 10 - 25 WPM x deviation 0.5 / 0.85 / 3 kHz x C/N0,
-20 seeds; 3 cycles each), IDs read at 70 / 55 / 50 / 45 / 40 dBHz:
+(Round 2's text from here.) The development half gives the same picture (pairs 51.5 -> 95.5 %, 8 -> 7
+wrong). Every CTCSS cell names more fresh IDs (now 4 - 6 of 6 per cell,
+before 0 - 4) and shows "FM <tone>" on its row in 168 of 173 named rows (before 26 of 79).
+The real recordings (a fox with a 94.85 Hz sub-tone at 624 Hz deviation, 9
+and 20 WPM): named, one channel on the carrier, no text from comb lines,
+at 2.4 MS/s, 48 / 24 kHz by file and at a 12 / 24 / 48 kHz VFO, each row
+"FM <tone>" and the speed read (before: 5 of these 8 paths named, none at
+12 kHz, the 9 WPM one shown as "A1A" or with no mode and with side text).
 
-| | 70 | 55 | 50 | 45 | 40 |
-|---|---|---|---|---|---|
-| all | 76.8 % | 82.0 % | 82.8 % | 66.6 % | 50.9 % |
-| the first PicCon version | 67 % | 74 % | 75 % | 50 % | 44 % |
-| no CTCSS | 84.3 % | 89.2 % | 95.5 % | 84.8 % | 84.3 % |
-| CTCSS 100 / 162.2 Hz | 75.7 / 70.4 % | 80.5 / 76.2 % | 78.3 / 74.5 % | 58.2 / 56.9 % | 30.4 / 38.1 % |
-| deviation 3 kHz | 60.8 % | 62.5 % | 60.2 % | 64.3 % | 57.6 % |
-| ID after the tune (tune,id) | 56.1 % | 70.4 % | 73.9 % | 55.2 % | 51.2 % |
+The `morse-piccon-slow-subtone` playback entry offline (its scene at six
+noise seeds, 5 antennas): the bearing 130.0 deg every time, the row's
+Mode "FM 790 Hz"; all three IDs (20, 6 and 3 WPM) named at five seeds
+(round 1: four), one at the sixth (seed 10: the tune read as text, the 20
+WPM ID as "?QRS" and the 3 WPM one as "A7QRS"; round 1 named two there);
+no text from the tune at three seeds (round 1: none; "D" at five). Round
+3: all three named at seeds 6, 7 and 11, two at 8, 9 and 10 (15 of 18
+IDs; round 2 16), no text from the tune at any seed. In the receiver's own
+debug playback (kraken_doa, real-time, 2 runs each): all three IDs named
+in every run; the morse-mixed-emissions beacon MO named in every run at 13
+- 18 s as "A2A keyed carrier 1020 Hz" (round 2: once of five by 20 s,
+its row flipping to the FM fox's 800 Hz next to it).
 
-Not solved: 751 runs (1.3 %; the first version 718) published an ID that
-was not sent, 620 still list it at the end - 403 of them with the ID
-right after the tune: the tune's last note at the ID's pitch joined to
-its first letter (a T in front, 135), the first letter lost (188) or
-changed (130). Such a reading comes back the same in every cycle, so it
-is sighted as often as the right one or more, and one transmitter per
-carrier keeps the wrong one. 70 dBHz still reads less than 55 in most
-rows (without CTCSS 84 against 89 %); a 3 kHz deviation with CTCSS is the
-weakest case (37 - 58 %).
+**Round 3 (c5d6b4c7).** After the first build: another pitch
+counts for the sound runs only once it holds through two frames (a
+mark's edge splatters the tone into a line at another pitch for one frame,
+and a run turned tune on it - the real recording's loss and the Farnsworth
+and 25 WPM losses); a word's speed comes from its own marks (a letter read
+at a unit guessed from one kind of mark is read again once the
+transmission has both, and a mark long only at a unit taken from a tune's
+notes starts a new transmission instead of ending one); a frame with the
+tone's own line at its marks' level is no gap for the tune detector; and a
+provisional name's packets start at its word's first mark on every path.
+Measured on that code: the tables above (the kit's held-out half,
+the per-fox sets); both real recordings named on every path with their
+mode, speed and carrier and no side text; the first namings whose packets
+cover under 80 % of their word 8 of 134 on the 150-fox set (round 2 109 of
+129, main 53 of 65); live in the receiver's own playback (4 runs per
+entry) every row PASS, the beacon MO "A2A keyed carrier 1020 Hz" and the
+slow sub-tone fox's three IDs in every run; the PicCon fox's first
+sighting 18 packets in 10 of 10 runs (round 2: 6 in 8 of 8), and once in
+those 10 the entry's second fox was named at its second ID only (20
+packets, not 107; round 2: never in 8).
 
-### Results: PicCon-style FM foxes (2026-12-05)
+**Round 4, final code (b1317091): the second look.** Round 3 with the
+second look at each FM word (*What it decodes*). Checked against round 3 on
+data the look was not developed on - five sets of 300 FM foxes (three
+transmissions each, 3 - 31 WPM, tune or not; no fox of sets 5 and 7 was
+shown to anyone working on the code, of sets 2, 4 and 6 a few, four and one
+were traced as cases):
 
-Generated foxes (`tools/morse_gen.py --piccon`: an ID once around a tune, FM
-MCW, with and without CTCSS), and a real recording of one such fox (not in
-the repo). Before = the plugin before this work, after = now:
+| Set | Foxes with a wrong ID, ever / at the end | Transmissions named (900) | Packets to an ID not sent or outside its span |
+|---|---|---|---|
+| 7 | 6 / 3 -> 1 / 1 | 833 -> 842 | 260 -> 18 |
+| 5 | 5 / 4 -> 2 / 1 | 828 -> 840 | 345 -> 75 |
+| 6 | 3 / 1 -> 0 / 0 | 828 -> 848 | 408 -> 0 |
+| 4 | 4 / 3 -> 0 / 0 | 829 -> 840 | 296 -> 0 |
+| 2 | 4 / 4 -> 0 / 0 | 827 -> 846 | 441 -> 0 |
+| all, 1,500 foxes | 22 / 15 -> 3 / 2 | 4,145 -> 4,216 (92.1 -> 93.7 %) | 1,750 -> 93 |
 
-| Test | Before | After |
-|---|---|---|
-| ID orders id / id,tune / id,tune,id / tune,id, CTCSS 0 / 100 / 162.2 Hz, tones 500 - 1500 Hz, 40 - 70 dBHz (57,600 runs) | IDs read 44 / 39 / 33 / 24 / 11 % at 70 / 55 / 50 / 45 / 40 dBHz; 7,677 runs named an ID that was not sent | IDs read 67 / 74 / 75 / 50 / 44 % (without CTCSS 84 / 91 / 95 / 80 / 79 %, with a 100 Hz sub-tone 51 / 56 / 57 / 28 / 12 %); 718 runs named an ID that was not sent (a letter added, lost or wrong at an end: TK1ABC, E1ABC, K1ABK) - not solved |
-| the real recording | a wrong ID named, 9 packets | its callsign named, 87 packets from 0.73 s before the first ID's end to carrier-down |
-| reconstructions of it at 60 / 50 dBHz (3 seeds each) | nothing named | named, 88 packets, no other event |
-| the same at 45 / 40 dBHz | nothing named | named in 1 and 2 of 3 runs (a few packets), never a wrong ID |
-| one fox, 30 s bursts (15 s tune, then the ID), 60 / 50 dBHz | nothing named | named in the first cycle (11 of 12 runs; the 12th in cycle 3) |
-| the same at 45 dBHz | nothing named | without CTCSS named (cycle 1 - 2); with CTCSS 162.2 Hz not named (letters lost) |
-| 2 - 3 foxes taking turns on one frequency (0 / 40 / 300 Hz apart, same or different CTCSS), and overlapping | over-scenes pulled to 26.8 deg off, packets while the other fox was on | every bearing within 0.3 deg, no packet while another fox's carrier is on |
-| false alarms: noise, carriers, AM tone, ELT, swept beacon, FM with CTCSS only, FM tune only, AM / NFM voice | 0 | 0 events, 0 packets |
-| the `morse-piccon` playback entry offline / through the decoder engine (6 noise seeds) | nothing named | both named at 59.9 / 200.0 deg, both named in 6 of 6 |
+No transmission round 3 names is lost and no named transmission gets fewer
+packets, in any set; the same gains with the input in 10 ms blocks (sets 5,
+6, 7), close to what the receiver hands a plugin live. With the look
+switched off (`MORSE_NOSECOND=1`) set 7 reads as round 3 in every run. FM
+IDs keyed 0 - 0.35 s after carrier-up (1,296 files, 5 - 22 WPM, 40 - 50
+dBHz): none worse, 16 better. A tune whose last note is at the ID's pitch,
+a dot long, 0.45 - 1.2 s before a 3 - 6 WPM ID (432 scenes): none worse, 17
+better (right namings 553 -> 576, wrong ones 99 -> 86). The kit's held-out
+half: the table above. Live in the receiver's own playback (2 runs per
+entry): every row PASS, the PicCon fox's first sighting 18 packets, the
+slow sub-tone fox's three IDs in both runs. The two real recordings: named
+on every path as before.
 
-With "Whole carrier" a fox gets its bearing from the burst its ID is in,
-from carrier-up to carrier-down (up to ~28 s back from the ID, what the
-receiver keeps for the plugin): 99.9 % of a 20 s burst with the ID at the
-end and of W2XYZ's burst with the ID at the start (the `morse-piccon`
-entry through a test kraken_doa; before the longer stream 7 % and 85 %).
-The bearing then appears when the ID is read (~20 s after the burst began
-for an ID at the end), its DF list times are the samples' own. "Whole carrier + next
-bursts" carries the fox into its next bursts (99.9 % of 9 of
-10 bursts from the third cycle in those tests) only when its CTCSS is measured: two foxes alike in frequency,
-level and CTCSS are indistinguishable, and the presumption then gives the
-second fox's tune the first one's bearing.
-
-### Results (2026-11-27)
-
-Decode matrix, 24 s files at 45 dBHz unless noted - the right fox named
-every time:
-
-| Signal | Words right | Notes |
-|---|---|---|
-| A1A 12 / 25 / 40 WPM | 6/6, 11/12, 22/22 | the miss is the last word, cut by the file end |
-| A1A 5 WPM | 2/3 | |
-| A2A MOE 10 WPM, MO 8 WPM, MO5 15 WPM | 5/6, 5/5, 6/7 | |
-| A2A keyed carrier MOI 12 WPM | 6/7 | |
-| FM 3 kHz dev, FM 5 kHz dev (800 Hz tone), FM keyed carrier | 5/5, 7/7, 4/5 | |
-| hand keying +-12 % (A1A, A2A) | 7/7, 4/5 | |
-| drift 10 Hz/s; 8 kHz off the VFO centre | 5/6, 5/5 | |
-| Farnsworth 18/10 WPM | after the first word | the gaps are learned from the first few |
-| A1A 30 dBHz | 4/6 | ID confirmed |
-| A1A 27 dBHz | 2/5 | ID confirmed, some letters wrong |
-| A2A 33 dBHz / 30 dBHz | 2/4 / none | |
-| narrow FM 33 dBHz | 4/6 | |
-
-Repeater IDs and PicCon-style controllers (FM MCW at 42 - 45 dBHz):
-
-| Signal | Result |
-|---|---|
-| repeater ID once, carrier up around it: W1XYZ/R 20 WPM, DE K2ABC/R 15 WPM, VE3XYZ 10 WPM | each decoded at 100 % fit, a talker with a bearing from its last letters |
-| "DE K1ABC FOX" FM, 1 kHz-class tone: 5 / 13 / 20 WPM | read right, K1ABC a talker |
-| the same, 800 Hz tone at 3 kHz deviation (its first sidebands nearly vanish), 8 WPM | the speed right, 2 letters wrong in 40 s (fit 95 %) |
-| Farnsworth 18/8, 15/10 | right from the second letter |
-| Farnsworth 13/5, 20/5, MOE 15/5 (A2A) | the first word or two in single letters, then right |
-
-Narrow VFOs through the real decoder engine (`digi_test --vfo-rate`), a fox
-on the VFO centre with CW beacons 1.2 and 2 kHz away: A1A named at 1, 2, 3, 6
-and 12 kHz (the neighbours from the width that holds them); A2A with a 1 kHz
-tone from 3 kHz, nothing at 1 - 2 kHz (with the `VFO` hint). The same test
-found two foxes muting each other: a carrier exactly two tones below an A2A
-fox and that fox's carrier made an equal-power "pair" around its lower
-sideband - fixed (a centre with one pair must be about as strong as the pair).
-
-Options: Passband +-1 kHz keeps one of two transmitters 2.4 kHz apart; Signal
-gate 12 dB removes all text from AM voice and still decodes a 30 dBHz fox (20
-dB gates it off); Tone 1500 on a 1500 Hz A2A fox gives 3 dB more S/N than
-Auto, a wrong tone decodes nothing.
-
-False alarms, 120 s each: noise, AM voice, a bare carrier, a steady AM tone,
-a swept-tone ELT, a keyed swept-tone beacon (periodic pulses) - 0 events, 0
-valid frames, 0 talker packets.
-
-Bearings (`uca_scene.py`, 5-element UCA r = 0.12 m, scene SNR 8 dB):
-
-| Scene | Truth | Decoded |
-|---|---|---|
-| sprint: MOE, MOI, MOS, MOH (-6 dB), MO5 + CW beacon | 30, 100, 170, 240, 310, 200 | 29.9, 100.0, 169.8, 240.3, 309.9, 200.1 |
-| mixed: A1A beacon, FM fox, A2A keyed-carrier finish beacon (-4 dB) | 60, 150, 290 | 59.9, 149.9, 289.8 |
-
-The `morse-ardf-sprint` playback entry as `make_testsignal.py` builds it,
-with the noise the playback adds (its `noise_rms`): 29.9, 100.0, 170.1,
-239.8, 310.0, 199.9; without noise 30.0, 100.0, 170.0, 240.0, 310.0, 200.0.
-
-The sprint scene through kraken_doa's real decoder engine (`tools/digi_test`,
-a 48 kHz VFO resampled to the plugin's 32 kHz over the plugin pipe): the
-same six transmitters, the same table and `sprint, 12 s per fox, cycle
-1:00`. Classic timing, A1A at 36 dBHz with hand keying, 330 s: each fox on
-for 58 - 60 s, `classic, 60 s per fox, cycle 5:00`, every next slot
-predicted to the second.
-
-Real recordings: an SDRplay demo of the 40 m CW band (125 kS/s) - readable
-QSO text from several stations at 13 - 26 WPM, each on its own carrier; a
-KiwiSDR recording (12 kS/s, receiver AGC) and a PI4 beacon (4-tone FSK) -
-garbled text, no events or talkers.
-
-Not done: a Pi CPU measurement, a live debug playback in the browser (the
-`morse-piccon` entry was played through a TEST kraken_doa and read over its
-API: both foxes at their bearings in 3 runs of 3 minutes after the last
-fixes, one fox missed in a run before them), the
-Windows (MinGW) and glibc (zig) syntax checks (neither compiler on the
-development machine), a real ARDF fox recording (none at hand - one would
-be the next test).
+**Not met (final code).** Wrong IDs are fewer, not gone: of the 1,500
+foxes of the round-4 check 3 get a wrong ID at some time and 2 keep it to
+the end (round 3: 22 and 15). Two of the three are misread inside the word
+(22 and 25 WPM) and one is a 5.7 WPM ID keyed at carrier-up; in all three
+the second look read the sent ID and did not take it - it decides a word's
+start only (a reading that differs in the word's body is left alone), and
+within 5 dots of the carrier's rise it can only confirm the first
+reading. It also only confirms where it cannot measure quiet around a
+mark: a signal whose marks are not 6 dB over its gaps in the audio band,
+or with under 8 dB between them (the 20 WPM real recording is one: named
+as before, by the first reading alone). In the scenes with a tune's last
+note at the ID's pitch 86 of 662 namings are still wrong (EK1ABC, A1ABC:
+the first reading's, round 3 99 of 652). At the receiver's live block
+sizes fewer words get a second look than in the test files' long blocks
+(never more); the gains above were the same at 10 ms blocks. Against main
+the held-out half loses 29 transmissions main named (pairs 10, sequences
+8, CTCSS cells 2, random scenes 2, the regression set 7; 1,786 gained) and
+69 named bursts get fewer packets than from main (round 3: 35 and 72). The
+orchestrator's mix_real sequence: its 5 WPM transmission is not named
+(round 3: nor its 6 WPM one; the cause found in round 3: its first mark
+cut by a replay after a tone change). Fresh IDs are named 88 - 94 % per speed, not 95 %; tune then
+ID at 25 and 31 WPM 80 and 89 %. Not run: a Pi (the look's cost and the
+decoder's timing there), the MinGW and zig compile checks (neither tool on
+the dev machine; the look's code is standard C++), the kit's development
+half in full on the final code (its sub-tone, sequence, random-scene and
+regression groups were: the dev doc). The details and the causes:
+`docs/dev/plugin-morse.md`.
 
 ## Sources
 

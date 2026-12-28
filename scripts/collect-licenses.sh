@@ -11,7 +11,8 @@
 #                         decoder plugin under a licence of its own
 #   DEST/third-party/<component>/
 #                         the licence files of what the binaries contain:
-#                         pffft, concurrentqueue, minimp3 (the dab plugin)
+#                         pffft, concurrentqueue, minimp3 (the dab plugin),
+#                         the page's libraries in kraken_doa_v2/web_vendor/
 #                         and - where their source trees are found - the
 #                         librtlsdr fork, uWebSockets / uSockets, liquid-dsp,
 #                         whisper.cpp; in MSYS2
@@ -94,6 +95,12 @@ if [[ -f $UWS_DIR/src/MoveOnlyFunction.h ]]; then   # MIT, its notice is the fil
     sed -n '1,/\*\//p' "$UWS_DIR/src/MoveOnlyFunction.h" > "$DEST/third-party/uWebSockets/MoveOnlyFunction-LICENSE.txt"
 fi
 put liquid-dsp "$LIQUID_DIR/LICENSE"
+# WebRTC (rtc.mk): libdatachannel and libjuice (MPL-2.0), usrsctp (BSD-3-Clause), plog (MIT)
+RTC_DIR="$ROOT/kraken_doa_v2/libdatachannel"
+put libdatachannel "$RTC_DIR/LICENSE"
+put libjuice "$RTC_DIR/deps/libjuice/LICENSE"
+put usrsctp "$RTC_DIR/deps/usrsctp/LICENSE.md"
+put plog "$RTC_DIR/deps/plog/LICENSE"
 # minimp3 (CC0, vendored in the dab plugin for DAB's Layer II audio): its
 # dedication is the header's first comment
 if [[ -f $ROOT/kraken_doa_v2/plugins/dab/minimp3.h ]]; then
@@ -101,6 +108,17 @@ if [[ -f $ROOT/kraken_doa_v2/plugins/dab/minimp3.h ]]; then
     awk '/^\/\*/ { f = 1 } f { print } f && /\*\// { exit }' "$ROOT/kraken_doa_v2/plugins/dab/minimp3.h" \
         > "$DEST/third-party/minimp3/LICENSE.txt"
 fi
+# the browser libraries kraken_doa serves to its page as /vendor/ (web_vendor/):
+# MapLibre GL JS (BSD-3-Clause; the packages bundled in its files: texts O1 -
+# O18 of kraken_doa_v2/THIRD_PARTY_NOTICES.md, the code copied into them from
+# other projects: texts S1 - S9), its right-to-left text plugin (BSD-2-Clause,
+# with ICU code under the Unicode licence), VersaTiles Style (MIT; its sprites
+# CC0), the Brotli decoder (MIT)
+put maplibre-gl-js "$ROOT/kraken_doa_v2/web_vendor/maplibre/LICENSE.txt"
+put mapbox-gl-rtl-text "$ROOT/kraken_doa_v2/web_vendor/rtl-text/LICENSE.md"
+put versatiles-style "$ROOT/kraken_doa_v2/web_vendor/versatiles-style/LICENSE.md" \
+    "$ROOT/kraken_doa_v2/web_vendor/versatiles-style/LICENSE-icons.md"
+put brotli "$ROOT/kraken_doa_v2/web_vendor/brotli/LICENSE"
 put whisper.cpp "$WHISPER_DIR/LICENSE"
 # KleidiAI (Apache-2.0; its LICENSES/BSD-3-Clause.txt is for a bundled
 # googletest that isn't built): compiled into kraken_whisper on 64-bit Arm
@@ -180,6 +198,15 @@ complete source code:
 $GPL_PLUGINS
 EOF
 fi
+cat >> "$DEST/SOURCE.txt" <<EOF
+
+kraken_doa also contains these, unmodified, under the Mozilla Public License
+2.0 (third-party/libdatachannel, third-party/libjuice). Their source code:
+
+  libdatachannel   https://github.com/paullouisageneau/libdatachannel
+                   commit $(sed -n 's/^RTC_COMMIT[ ?]*= *//p' "$ROOT/kraken_doa_v2/rtc.mk" 2>/dev/null)
+  libjuice         the deps/libjuice submodule of that commit
+EOF
 cat >> "$DEST/SOURCE.txt" <<EOF
 
 If you cannot get it there, ask KrakenRF Inc.: thekraken@krakenrf.com.

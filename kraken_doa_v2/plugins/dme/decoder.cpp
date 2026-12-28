@@ -997,11 +997,9 @@ private:
 KRAKEN_PLUGIN(Dme, {.id = "dme",
                     .name = "DME / TACAN",
                     .category = "Aviation",
-                    .description = "DME and TACAN beacons (962-1213 MHz): every DME channel in the VFO's band - "
-                                   "Morse ident, channel and its VOR / ILS pairing, X / Y mode, pulse spacing / width, "
-                                   "pairs per second, the carrier's exact frequency, TACAN bearing; aircraft "
-                                   "interrogations on 1025-1150 MHz. Each beacon gets its own DoA on the 🗺 Map. A 2.4 MHz "
-                                   "VFO covers up to three channels",
+                    .description = "DME and TACAN beacons (962-1213 MHz): ident, channel and pairing, TACAN "
+                                   "bearing, aircraft interrogations; a DoA per beacon on the map. A 2.4 MHz VFO "
+                                   "covers up to three channels",
                     .version = "1.0",
                     .sample_rate = FS,
                     .min_vfo_rate = 600000,

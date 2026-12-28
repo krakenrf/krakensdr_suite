@@ -127,7 +127,7 @@ TCP servers for remote control and IQ data streaming.
 
 **Key Files:**
 - `tcp_common.{hpp,cpp}`: Shared TCP utilities and client management
-- `tcp_data_server.{hpp,cpp}`: Multi-channel IQ streaming on port 8091 (for FFT viewers)
+- `tcp_data_server.{hpp,cpp}`: Multi-channel IQ streaming on port 8091 (for FFT viewers); a kraken_doa on the same machine reads the samples from shared memory (`core/iq_shm.{hpp,cpp}`, *Shared memory to kraken_doa* below)
 - `tcp_control_server.{hpp,cpp}`: JSON command interface on port 8092
 - `rtl_tcp_server.{hpp,cpp}`: RTL-TCP compatible server on port 1234 with selectable source channel
 
@@ -172,7 +172,7 @@ loss under high CPU load.
    - Consumes `l2_raw_buffer` **in order**; converts uint8 IQ → complex with phase/lag/EQ compensation (`samples_to_complex_with_compensation`, per channel, written in place into a recycled `l2_buffer_pool` set). A set's channels run in parallel on `ConvertPool` (the worker plus helper threads `convert1`..; `CONVERT_THREADS` / `HEIMDALL_CONVERT_THREADS`, *Parallel conversion* below) and are joined before the next set. Everything applied set-wide (phase vector × forward comp, noise-source state, per-bin EQ, spectral inversion) is read ONCE per set (`SetConversionState`), so a set straddling a change is converted the same way on every channel.
    - Broadcasts **every** set to the TCP servers (tcp_data_server, rtl_tcp_server), then pushes the converted set to the L2 global queue (`l2_buffer`).
    - **Flush epoch**: every flush (`clear_l1_buffer` / `clear_l2_buffer` → `flush_downstream()`) empties L2-raw and L2 and THEN bumps `l2_flush_epoch`, under `l2_flush_mutex`. The worker reads the epoch BEFORE dequeuing a set; the TCP broadcast and the L2 push happen under the mutex after re-checking it, so no pre-flush set reaches L2 (calibration) or the 8091/1234 taps after a recovery/retune flush. Broadcasting under it is safe because the data server reads the phase state with a try_lock (`get_phase_compensation_state_nonblocking`) - `check_phase_convergence` flushes while holding `state_mutex`. `clear_l1_buffer()` empties the downstream queues AFTER the drain has served the L1 flush (a set completed just before it went into L2-raw).
-   - Runs at **normal** priority on purpose: it may fall behind safely (whole sets drop upstream at L2-raw) and at realtime priority its malloc/mutex use would priority-invert against the web/correlation threads.
+   - Runs at **normal** priority on purpose, except in bursts of at most 200 ms while sets pile up in L2-raw (`CatchUp`, 2026-12-25; `kraken_doa_v2/docs/dev/load-saving.md`): it may fall behind safely (whole sets drop upstream at L2-raw) and at realtime priority its malloc/mutex use would priority-invert against the web/correlation threads.
 
 4. **Correlation Processor** (`correlation_processor` in correlation.cpp):
    - Consumes L2 (drain-to-newest); FFTs all channels; cross-correlates vs the reference.
@@ -195,7 +195,13 @@ loss under high CPU load.
 - **Per-Channel Compensation Threads**: One per non-reference channel, runs state machines
 - **Coherence Watchdog Thread**: Runs `recover_coherence()` (full recalibration) after a detected desync
 - **TCP Status Broadcaster Thread**: Broadcasts status at 2 Hz
-- **TCP Server Threads**: One each for data server, control server, and RTL-TCP server
+- **TCP Server Threads**: One each for data server, control server, and RTL-TCP server.
+  The RTL-TCP thread serves its single client itself (no worker thread since
+  2026-12-22): it owns the client socket (non-blocking, sends with a 10 s
+  no-progress deadline) and closes it once; `stop()` only `shutdown()`s it
+  under `client_mu` and closes the listener after the join (the accept is a
+  200 ms poll). Before, `stop()` closed both sockets under the threads using
+  them and a blocking `send()` after `select()` could outlast the deadline.
 
 **Synchronization:**
 - L1 / L2 / L2-raw queues: lock-free `moodycamel` queues, each paired with an atomic size counter
@@ -209,7 +215,13 @@ loss under high CPU load.
 
 ### Pipeline Decoupling (L1 → L2-raw → L2)
 
-The time-critical L1 drain (`sample_processor`) is separated from the heavy IQ conversion / compensation / TCP serialization (`conversion_worker`) by the `l2_raw_buffer` staging queue, so USB keep-up is independent of DSP load. Overflow drops whole aligned sets at L2-raw (coherence-safe), latency-bounded by `L2_RAW_MAX`. Per-device `sample_pool` is sized `MAX_BUFFER_SIZE + L2_RAW_MAX + 4` to cover both in-flight stages. The per-channel FIR state (`frac_tail`/`eq_tail`) stays correct because the worker processes sets in order: a set's channels are handed to the pool's threads one channel each and joined (mutex + condition variable, which also orders one set's state writes before the next set's reads on any thread) before the next set is dequeued.
+The time-critical L1 drain (`sample_processor`) is separated from the heavy IQ conversion / compensation / TCP serialization (`conversion_worker`) by the `l2_raw_buffer` staging queue, so USB keep-up is independent of DSP load. Overflow drops whole aligned sets at L2-raw (coherence-safe), latency-bounded by `L2_RAW_MAX`.
+
+**Dropped sets are counted and told** (2026-12-16). Every set the drain hands off carries a sequence number (`RawSet::seq`, +1 per set, never reused). A drop at the cap is counted (`l2_raw_dropped_sets`: 8092 status / web STATE `raw_sets_dropped`, the page's Status card, the terminal dashboard's BUFFERS line) and logged by the conversion worker (not the realtime drain) at most every 5 s: "Sample pipeline: conversion fell behind, dropped N set(s) ...". The worker compares each set's seq with the last set it SENT; the difference minus one goes to `TcpDataServer::broadcast_data` and into that packet's `phase_state` bits 16-31 - so a hole is told exactly once, with the set that follows it, and no shared counter can attach it to the wrong packet. (The proposal of a counter set by the drain was wrong: the drain drops the OLDEST queued set, so the hole sits before the second-oldest one, not before the set it is enqueuing.) Sets a downstream flush empties from L2-raw or catches mid-conversion are holes in seq too and are told the same way - a first variant that told nothing across a flush epoch hid overflow drops that came just before a calibration step's flush (a 102-set untold hole in the stall test). Across an L1 flush the count is a lower bound (packets emptied from L1 never got a seq). The data server adds per client the packets it skipped for that client (a slow reader) to its next packet, so the field means "sets missing before this packet on this connection". A client's first packet tells 0 (`TcpClient::sent_any`, 2026-12-17): before, a hole just before it connected went out in its first header - the client logged a drop and advanced over samples it never had. The RTL-TCP tap cannot tell a hole. Check: the fake-librtlsdr rig with `HEIMDALL_TEST_CONVERT_STALL` (configuration.md) and a CW whose phase is a closed-form function of the sample index - 3133 of 3133 packet pairs advanced by exactly 1 + the told count (3050 sets told in 74 holes, start-up to CONVERGED), 1779 of 1779 with a slow client as well; a client ignoring the bits saw 24 of 1200 pairs off by 43-44 sets. A periodic calibration check loses no sets (4 checks: 0 told, the CW phase continuous across each burst, 29296 packets in 200 s against 29295.7 by the clock).
+
+**The noise flag travels with the set** (2026-12-16). The 8091 header's `noise_source` used to be `bias_tee_enabled` read when the worker SENT a set; that flag is stored after the GPIO writes, and the sets taken before the switch-off but still in USB / L1 / L2-raw / the conversion went out flagged 0 holding noise-source samples (rig, CH0 power per packet, a calibration check every 6 s: 6 such packets in 27 bursts on an idle pipeline, 29 with 6 ms USB jitter, 212 with L2-raw at its cap). Now the drain stamps `RawSet::noise` when it collects a set (`NoiseStamp`, sdr_pipeline.cpp) and the data server writes that. Rise: `noise_switching_on` is set in `set_bias_tee_all_devices()` before the writes (cleared once `bias_tee_enabled` is stored) - a packet holding a noise sample arrives after the write began, so its set is stamped after the flag rose. Fall: when the drain sees both off (T) it holds the flag until the reference channel's packet s before the set has its earliest-arrival line (`line_at`, the sweep gate's bound `E_s >= f(s) - L* - d`) at T + 4 packet periods (27 ms: covers L* - a USB floor of ~1 ms, a reader running up to ~20 ms behind - and the noise source's decay); without a line (incomplete window, a stream restart) after the deepest L1 at T + `RTL_USB_BUF_COUNT` + 1 + 2 sets. The rule is asymmetric on purpose: early and late are harmless to clients (they hold on the flag), early-clean is not. Only what the header says changed - `bias_tee_enabled`, the switching, the calibration (which reads `bias_tee_enabled`, never the header) and the forward compensation's noise gate (conversion-time `bias_tee_enabled`) are as before. Rig, 27 bursts each: 0 noise packets flagged 0 on an idle pipeline, with L2-raw at its cap (`HEIMDALL_TEST_CONVERT_STALL=1:8`), deep (`50:300`), 6 ms USB jitter, 15 ms constant USB latency; the flag rises 0-1 packets early and falls 4-7 packets after the last noise packet (~30-50 ms of clean signal per check). The fake switches whole packets, so the real partly-noisy packet at each edge and the real USB latency are not modelled: that needs a hardware check (an 8091 client logging the flag and CH0's power per packet around a few calibration checks, counting burst-level packets flagged 0).
+
+Per-device `sample_pool` is sized `MAX_BUFFER_SIZE + L2_RAW_MAX + 4` to cover both in-flight stages. The per-channel FIR state (`frac_tail`/`eq_tail`) stays correct because the worker processes sets in order: a set's channels are handed to the pool's threads one channel each and joined (mutex + condition variable, which also orders one set's state writes before the next set's reads on any thread) before the next set is dequeued.
 
 ### Parallel conversion (2026-11-27)
 
@@ -227,6 +239,23 @@ double-precision reference within 3.5e-7 of full scale; passes on x86, a Pi
 4 and a Pi 5). Default (automatic): CPUs - 1 threads, at most 3 - on a Pi, 3.
 `HEIMDALL_CONVERT_THREADS` / `HEIMDALL_CONVERT_BLOCK` override at startup
 (`configuration.md`).
+
+**Packing the samples to uint8** (`pack_iq_u8`, `net/tcp_common.hpp`; 8091 and
+RTL-TCP, 2026-12-22): rounded in integers, because GCC doesn't vectorize a
+float select in that loop. The std::trunc + compare form before it vectorized
+only with clang; with GCC 11 on x86 it ran scalar, 294 us per 16384-sample
+channel against 8.6 us now. With an 8091 client on the fake-dongle rig (5
+channels, i7-11800H) the `convert` thread went from 26.6 to 6.0 % of a core.
+The same byte as clamp(roundf(v), 0, 255) for every float up to 1e6, at both
+scales. Pi 4 (GCC 14, 1.8 GHz, the loop alone, a 5-channel packet): roundf +
+push_back (before 2026-10-24) 980 us, trunc + compare 2420 us, now 315 us =
+14.4 / 35.5 / 4.6 % of a core; the same bytes there too. Pi 5 not timed (GCC
+14 vectorizes it for the Cortex-A76, the trunc form not). After a change here
+check `-fopt-info-vec-optimized`.
+
+A packet's unsent tail stays put while it goes out (`TcpClient::tx_sent`);
+erasing the sent bytes moved up to 164 KB, 3 us (Pi 4: 15 us) a packet, for
+a client that is behind.
 
 **Measured** on a Pi 4 (Cortex-A72, 1.8 GHz, 1 GB) and a Pi 5 (Cortex-A76,
 2.4 GHz), each with a KrakenSDR, 100 MHz, gain 49.6, cpufreq governor at
@@ -270,7 +299,9 @@ one core. Final code (blocks of 2048):
   busiest by 25-65 % at an unchanged sum.
 - **With one client the worker stays busy** sending: the 8091 packet and
   send add ~36 points of a Pi 4 core and ~18 of a Pi 5 core to it (one
-  client minus none, EQ off, 1 thread) and do not split by channel.
+  client minus none, EQ off, 1 thread) and do not split by channel. (Nearly
+  all of that was the scalar uint8 packing of that day, 35.5 points alone; now
+  4.6, *Packing the samples to uint8* above.)
 - Why automatic = always 3 threads on a Pi: with blocks, the threads cost
   0.9-1.6 points with the EQ off and 2.5-7.3 with the faster EQs, and take
   14-66 % off the busiest thread; with today's EQ they are what keeps a Pi 4
@@ -311,6 +342,47 @@ Data: job scratch 14951841 `pi/` (`*_PAR.txt`, `*_AUTO.txt`, `*_BLK.txt`,
 `*_FIX.txt`, `run_*.sh`, `ab_cpu_t.py`, `par_report.py`, `mt_test.cpp`,
 `conv_ab*.out`), `blk/` (`conv_ab.cpp`, `stage_ab.cpp`, `eq_ab.cpp`,
 `mk_mtree.py`, `acc/`) and `tsan/`.
+
+### Shared memory to kraken_doa (2026-12-24)
+
+A kraken_doa on the same machine gets its samples through a ring in shared
+memory instead of the TCP payload; everything else - GNU Radio, other
+machines, older clients - stays on plain TCP. Wire contract:
+`../../../gr-krakensdr_v2/docs/heimdall_v2_data_protocol.md` section 1.7.
+
+- **Why**: measured on a Pi 4 with a prototype (real heimdall, 5 channels, a
+  client that converts every sample; heimdall + client, % of one core): TCP
+  68.0, ring 58.2. With the real kraken_doa and DoA beside it the saving was
+  6-14 points. Floats through the ring (no uint8 packing) cost more than uint8:
+  61.6. On an x86 PC the difference is within the noise.
+- **The product on a Pi 4** (its header over TCP costs a small send and
+  receive a packet; heimdall + kraken_doa, TCP -> ring): 2.4 MHz VFO
+  125 -> 119, in DIGITAL 106 -> 97, one narrow VFO 108 -> 104. kraken_doa's
+  resident memory +9 MB (the mapped ring). 9 minutes with 5 retunes and 8
+  element-count changes: one hand-over, never out of step.
+- **Why the connection stays**: it is the wake-up, the packet order, the gap
+  count, the client's 500 ms timeout and the sign that the other app is gone,
+  on every platform. The header packets need `TCP_NODELAY` (Nagle would hold
+  each for the ACK of the last).
+- **One ring per client, never overwritten while read**: the recorder, Signal
+  ID and the sweep read the slot in place, so a torn packet can't be taken
+  back afterwards. A client that stops reading fills only its own ring (it
+  loses whole packets, told in the header). Nothing is sent to it then, so
+  `broadcast_data()` looks at the socket itself for its end.
+- The samples are packed once, into the first client's ring or the TCP
+  packet; others get a copy.
+- The handshake runs on the accept thread; reserving the ring (16 MB,
+  `posix_fallocate`: a full `/dev/shm` must fail there, not as a SIGBUS) is
+  done without `clients_mutex`. The ring goes with its client.
+- `KRAKEN_IQ_SHM=0` (either app) turns it off. Both terminal
+  dashboards say on their NETWORK line `shared memory` or `TCP` after the data
+  port; both apps log the change once.
+- Tested on the fake-dongle rig: a shared-memory and a TCP client side by
+  side get bit-identical packets; a reader paused 2 s is told exactly what it
+  missed; frozen and killed clients, clients killed during the handshake, a
+  declined and an unanswered offer, 5 -> 4 -> 5 elements, heimdall stopped and
+  killed (-9): nothing left in `/dev/shm`; ThreadSanitizer: no report in this
+  code. Random commands to both real apps at once (TSan, ASan + UBSan): no report.
 
 ## Common Development Tasks
 
@@ -392,7 +464,7 @@ other setup calls only warn.
 - `libusb-1.0-0-dev`, `cmake`: build and link the librtlsdr fork
 - (no FFT library: pffft is vendored in `external/pffft` - see *FFT (pffft)*)
 - `libeigen3-dev`: Eigenvalue decomposition for phase calibration
-- `libssl-dev`, `libcrypto++-dev`: SSL/TLS for uWebSockets (optional)
+- (no OpenSSL / zlib: uSockets is built without SSL, uWebSockets with `UWS_NO_ZLIB`)
 - `build-essential`, `git`, `pkg-config`: Build tools
 
 **Vendored Dependencies:**

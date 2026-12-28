@@ -2,6 +2,9 @@
 // docs/dev/bearing-spectrum.md (design, estimator, limits, measurements).
 
 #include "signal_processing/bin_doa.hpp"
+#include "signal_processing/cross_spectra.hpp"
+#include "load_guard.hpp"
+#include "utils/sample_pool.hpp"
 
 #include "config.hpp"
 #include "globals.hpp"
@@ -254,9 +257,8 @@ private:
     // accumulation state
     int nb_ = 0, M_ = 0;
     double center_hz_ = 0;
-    std::vector<float> rows_;
+    CrossSpectra sums_;                    // the cross-spectra (cross_spectra.hpp)
     double s1_ = 0, s2_ = 0;               // the average's weights: sum w, sum w^2
-    std::vector<float> pow_;               // each bin's power (all antennas, not normalised)
     double tau_ = 0.1;                     // the average's time constant (s)
     std::vector<std::vector<cf>> stash_;   // samples not yet in a block
     std::deque<Job> delay_;                // the newest packets, not used yet (handle)
@@ -269,7 +271,6 @@ private:
     kfft_complex* in_ = nullptr;
     kfft_complex* out_ = nullptr;
     std::vector<float> win_;
-    std::vector<float> re_, im_;           // M x nb, DC-centred
     // CPU budget (token bucket, seconds) and coverage
     double credit_s_ = 0;
     int blocks_done_ = 0, blocks_all_ = 0;
@@ -289,10 +290,7 @@ private:
         publish(nullptr);
         if (!g_on.load() && M_) {
             // off: give the memory back (M^2 x nb floats, the snapshots)
-            std::vector<float>().swap(rows_);
-            std::vector<float>().swap(pow_);
-            std::vector<float>().swap(re_);
-            std::vector<float>().swap(im_);
+            sums_.release();
             stash_.clear();
             pool_.clear();
             steer_.reset();
@@ -303,8 +301,7 @@ private:
 
     // drop everything accumulated (a retune, a park, other dimensions)
     void clear() {
-        std::fill(rows_.begin(), rows_.end(), 0.0f);
-        std::fill(pow_.begin(), pow_.end(), 0.0f);
+        sums_.clear();
         s1_ = s2_ = 0;
         for (auto& s : stash_) s.clear();
         since_tick_ = 0;
@@ -325,10 +322,7 @@ private:
         }
         nb_ = nb;
         M_ = M;
-        rows_.assign(static_cast<size_t>(M) * M * nb, 0.0f);
-        pow_.assign(static_cast<size_t>(nb), 0.0f);
-        re_.assign(static_cast<size_t>(M) * nb, 0.0f);
-        im_.assign(static_cast<size_t>(M) * nb, 0.0f);
+        sums_.setup(nb, M);
         stash_.assign(static_cast<size_t>(M), {});
         pool_.clear();
         steer_.reset();
@@ -353,6 +347,7 @@ private:
         Job j = std::move(delay_.front());
         delay_.pop_front();
         process(j);
+        for (auto& c : j.iq) sample_pool::put(std::move(c));
     }
 
     void process(Job& job) {
@@ -388,7 +383,7 @@ private:
         tau_ = std::clamp((S / static_cast<double>(SAMPLE_RATE)) / alpha, TAU_MIN_S, TAU_MAX_S);
         while (avail - pos >= static_cast<size_t>(nb)) {
             blocks_all_++;
-            credit_s_ = std::min(credit_s_ + CPU_SHARE * block_s, 0.05);
+            credit_s_ = std::min(credit_s_ + loadguard::pick(CPU_SHARE, CPU_SHARE / 2, CPU_SHARE / 5, CPU_SHARE / 5) * block_s, 0.05);
             if (credit_s_ >= 0) {
                 const auto t0 = std::chrono::steady_clock::now();
                 // exponential average without a pass over the sums per block:
@@ -426,64 +421,20 @@ private:
 
     // one block (samples [pos, pos + nb) of every antenna), weight wgt
     void block(const cf* const* src, size_t pos, double wgt) {
-        const int nb = nb_, M = M_, half = nb / 2;
-        for (int m = 0; m < M; m++) {
+        for (int m = 0; m < M_; m++) {
             const cf* x = src[m] + pos;
-            for (int i = 0; i < nb; i++) {
+            for (int i = 0; i < nb_; i++) {
                 in_[i][0] = x[i].real() * win_[i];
                 in_[i][1] = x[i].imag() * win_[i];
             }
             kfft_execute(plan_);
-            // DC-centred, as the spectrum: bin k = FFT bin k + nb / 2 (mod nb)
-            float* re = re_.data() + static_cast<size_t>(m) * nb;
-            float* im = im_.data() + static_cast<size_t>(m) * nb;
-            for (int k = 0; k < half; k++) { re[k] = out_[k + half][0]; im[k] = out_[k + half][1]; }
-            for (int k = 0; k < half; k++) { re[k + half] = out_[k][0]; im[k + half] = out_[k][1]; }
+            sums_.load(m, out_);   // (DC-centred, as the spectrum)
         }
-        // the cross-spectra x_a conj(x_b), in chunks that stay in L1. Each
-        // bin's snapshot (its M antennas) is first normalised to power wgt:
-        // the average then weighs every block alike, however strong, and
-        // forgets a burst at the trace's pace; the bin's own power goes to
-        // pow_ (for the choice of a point's bins)
-        constexpr int CH = 512;
-        const float fw = static_cast<float>(wgt);
-        float sc[CH];
-        for (int k0 = 0; k0 < nb; k0 += CH) {
-            const int n = std::min(CH, nb - k0);
-            for (int k = 0; k < n; k++) sc[k] = 0.0f;
-            for (int a = 0; a < M; a++) {
-                const float* ra = re_.data() + static_cast<size_t>(a) * nb + k0;
-                const float* ia = im_.data() + static_cast<size_t>(a) * nb + k0;
-                for (int k = 0; k < n; k++) sc[k] += ra[k] * ra[k] + ia[k] * ia[k];
-            }
-            float* pw = pow_.data() + k0;
-            for (int k = 0; k < n; k++) {
-                pw[k] += fw * sc[k];
-                sc[k] = sc[k] > 0.0f ? std::sqrt(fw / sc[k]) : 0.0f;
-            }
-            for (int a = 0; a < M; a++) {
-                float* ra = re_.data() + static_cast<size_t>(a) * nb + k0;
-                float* ia = im_.data() + static_cast<size_t>(a) * nb + k0;
-                for (int k = 0; k < n; k++) { ra[k] *= sc[k]; ia[k] *= sc[k]; }
-            }
-            int row = M;
-            for (int a = 0; a < M; a++) {
-                const float* ra = re_.data() + static_cast<size_t>(a) * nb + k0;
-                const float* ia = im_.data() + static_cast<size_t>(a) * nb + k0;
-                float* p = rows_.data() + static_cast<size_t>(a) * nb + k0;
-                for (int k = 0; k < n; k++) p[k] += ra[k] * ra[k] + ia[k] * ia[k];
-                for (int b = a + 1; b < M; b++, row += 2) {
-                    const float* rb = re_.data() + static_cast<size_t>(b) * nb + k0;
-                    const float* ib = im_.data() + static_cast<size_t>(b) * nb + k0;
-                    float* cr = rows_.data() + static_cast<size_t>(row) * nb + k0;
-                    float* ci = rows_.data() + static_cast<size_t>(row + 1) * nb + k0;
-                    for (int k = 0; k < n; k++) {
-                        cr[k] += ra[k] * rb[k] + ia[k] * ib[k];
-                        ci[k] += ia[k] * rb[k] - ra[k] * ib[k];
-                    }
-                }
-            }
-        }
+        // each bin's snapshot normalised to power wgt: the average weighs
+        // every block alike, however strong, and forgets a burst at the
+        // trace's pace; the bin's own power is kept for the choice of a
+        // point's bins
+        sums_.add(static_cast<float>(wgt));
         s1_ += wgt;
         s2_ += wgt * wgt;
     }
@@ -510,16 +461,16 @@ private:
                 g->step_hz = static_cast<double>(SAMPLE_RATE) / nb_;
                 g->f0_hz = center_hz_ - static_cast<double>(SAMPLE_RATE) / 2.0;
                 g->k_time = s1_ * s1_ / std::max(s2_, 1e-9);
-                g->rows = rows_;
-                g->pow = pow_;
+                sums_.rows(g->rows);
+                sums_.power(g->pow);
                 g->steer = steer_;
                 g->gen = ++gen_;
                 // each antenna's noise: the 20th percentile of its bins'
                 // power over the middle 80 % (the tuner's roll-off aside)
                 const int lo = nb_ / 10, n = nb_ - 2 * lo;
                 for (int m = 0; m < M_; m++) {
-                    scratch_.assign(rows_.begin() + static_cast<std::ptrdiff_t>(m) * nb_ + lo,
-                                    rows_.begin() + static_cast<std::ptrdiff_t>(m) * nb_ + lo + n);
+                    scratch_.assign(g->rows.begin() + static_cast<std::ptrdiff_t>(m) * nb_ + lo,
+                                    g->rows.begin() + static_cast<std::ptrdiff_t>(m) * nb_ + lo + n);
                     auto nth = scratch_.begin() + n / 5;
                     std::nth_element(scratch_.begin(), nth, scratch_.end());
                     g->w[m] = *nth > 0 ? static_cast<float>(1.0 / std::sqrt(static_cast<double>(*nth))) : 0.0f;
@@ -528,9 +479,7 @@ private:
                 set_state("running", "", nb_, M_, coverage_);
             }
         }
-        const float df = static_cast<float>(d);
-        for (float& v : rows_) v *= df;
-        for (float& v : pow_) v *= df;
+        sums_.scale(static_cast<float>(d));
         s1_ *= d;
         s2_ *= d * d;
     }
@@ -838,9 +787,11 @@ std::string build_frame(const SpectrumDisplay& d, const SpectrumViewCut& cut, ui
     return out;
 }
 
-std::string state_json() {
+std::string state_json(bool view) {
     std::lock_guard<std::mutex> lk(g_state_mu);
-    return state_json_locked();
+    std::string s = state_json_locked();
+    if (view) s.insert(s.size() - 2, ",\"view\":true");
+    return s;
 }
 
 void shutdown() {

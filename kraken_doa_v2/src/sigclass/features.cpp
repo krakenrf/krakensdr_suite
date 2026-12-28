@@ -268,6 +268,7 @@ struct Features::Impl {
     avec<float> a, b, p, q;
     std::vector<double> Re, Rf;
     std::vector<cf> Rcc;
+    avec<float> acf_c_acc, acf_e_acc, acf_f_acc;
     std::vector<float> spec, eB, fB;
     std::vector<float> S, S2, tmpv, scratch, mscratch, seqv, seqp, ffil, efil;
     avec<cf> yfil, dprod;
@@ -326,23 +327,29 @@ void Features::Impl::welch_c(const cf* x, int seg, int K, std::vector<float>& ou
     Fft& f = plan(seg, false);
     ca.resize(size_t(seg));
     cb.resize(size_t(seg));
+    const std::vector<float>& wf = win(seg);
+    double wfull = 0.0;
+    for (int i = 0; i < seg; i++) wfull += double(wf[size_t(i)]) * double(wf[size_t(i)]);
     std::vector<float> wl;
     double wsum = 0.0;
+    const int half = seg / 2;
     for (const auto& sg : segs) {
-        const std::vector<float>* w = &win(seg);
+        const float* w = wf.data();
         if (sg.second != seg) {
             hann(sg.second, wl);
-            w = &wl;
+            w = wl.data();
+            double e = 0.0;
+            for (int i = 0; i < sg.second; i++) e += double(w[i]) * double(w[i]);
+            wsum += e;
+        } else {
+            wsum += wfull;
         }
-        std::fill(ca.begin(), ca.end(), cf(0.0f, 0.0f));
-        double e = 0.0;
-        for (int i = 0; i < sg.second; i++) {
-            ca[size_t(i)] = x[sg.first + i] * (*w)[size_t(i)];
-            e += double((*w)[size_t(i)]) * (*w)[size_t(i)];
-        }
-        wsum += e;
+        const cf* xs = x + sg.first;
+        for (int i = 0; i < sg.second; i++) ca[size_t(i)] = xs[i] * w[i];
+        if (sg.second < seg) std::fill(ca.begin() + sg.second, ca.end(), cf(0.0f, 0.0f));
         f.fwd(ca.data(), cb.data());
-        for (int k = 0; k < seg; k++) out[size_t((k + seg / 2) % seg)] += std::norm(cb[size_t(k)]);
+        for (int k = 0; k < half; k++) out[size_t(k + half)] += std::norm(cb[size_t(k)]);
+        for (int k = half; k < seg; k++) out[size_t(k - half)] += std::norm(cb[size_t(k)]);
     }
     const float inv = wsum > 0.0 ? float(1.0 / wsum) : 0.0f;
     for (float& v : out) v *= inv;
@@ -355,25 +362,30 @@ void Features::Impl::welch_r(const float* x, int seg, int K, std::vector<float>&
     Fft& f = plan(seg, true);
     ra.resize(size_t(seg));
     rb.resize(size_t(seg));
+    const std::vector<float>& wf = win(seg);
+    double wfull = 0.0;
+    for (int i = 0; i < seg; i++) wfull += double(wf[size_t(i)]) * double(wf[size_t(i)]);
     std::vector<float> wl;
     double wsum = 0.0;
+    const int half = seg / 2;
     for (const auto& sg : segs) {
-        const std::vector<float>* w = &win(seg);
+        const float* w = wf.data();
         if (sg.second != seg) {
             hann(sg.second, wl);
-            w = &wl;
+            w = wl.data();
+            double e = 0.0;
+            for (int i = 0; i < sg.second; i++) e += double(w[i]) * double(w[i]);
+            wsum += e;
+        } else {
+            wsum += wfull;
         }
-        std::fill(ra.begin(), ra.end(), 0.0f);
-        double e = 0.0;
-        for (int i = 0; i < sg.second; i++) {
-            ra[size_t(i)] = x[sg.first + i] * (*w)[size_t(i)];
-            e += double((*w)[size_t(i)]) * (*w)[size_t(i)];
-        }
-        wsum += e;
+        const float* xs = x + sg.first;
+        for (int i = 0; i < sg.second; i++) ra[size_t(i)] = xs[i] * w[i];
+        if (sg.second < seg) std::fill(ra.begin() + sg.second, ra.end(), 0.0f);
         f.fwd_real(ra.data(), rb.data());
         out[0] += rb[0] * rb[0];
-        out[size_t(seg / 2)] += rb[1] * rb[1];
-        for (int k = 1; k < seg / 2; k++) out[size_t(k)] += rb[size_t(2 * k)] * rb[size_t(2 * k)] + rb[size_t(2 * k + 1)] * rb[size_t(2 * k + 1)];
+        out[size_t(half)] += rb[1] * rb[1];
+        for (int k = 1; k < half; k++) out[size_t(k)] += rb[size_t(2 * k)] * rb[size_t(2 * k)] + rb[size_t(2 * k + 1)] * rb[size_t(2 * k + 1)];
     }
     const float inv = wsum > 0.0 ? float(1.0 / wsum) : 0.0f;
     for (float& v : out) v *= inv;
@@ -852,21 +864,57 @@ void Features::Impl::compute(const cf* y, size_t n_in, const ViewInfo& vi, float
             for (int b = 0; b < 128; b++) g[b] = clampf(db10(vals[size_t(b)] / med) / 20.0f, -1.0f, 3.0f);
     }
 
-    // ---- carrier lines: spectra of x^2 and x^4
+    // ---- carrier lines: spectra of x^2 and x^4 (fused over selected Welch segments only)
     FEAT_PHASE(P_SQ);
     {
-        for (int pass = 0; pass < 2; pass++) {
-            // p = x^2 or x^4 (scaled by the on power so values stay moderate)
-            pw.resize(size_t(N));
-            const float sc = m2 > 0.0 ? float(1.0 / m2) : 1.0f;
-            for (int i = 0; i < N; i++) {
-                cf v = yc[size_t(i)] * yc[size_t(i)] * sc;
-                if (pass == 1) v = v * v;
-                pw[size_t(i)] = v;
+        const int seg = seg_for(SQ_SEG, N, 64);
+        pick_segments(seg, SQ_K);
+        const float sc = m2 > 0.0 ? float(1.0 / m2) : 1.0f;
+        std::vector<float> Sq0(size_t(seg), 0.0f), Sq1(size_t(seg), 0.0f);
+        if (!segs.empty()) {
+            Fft& f = plan(seg, false);
+            ca.resize(size_t(seg));
+            cb.resize(size_t(seg));
+            const std::vector<float>& wf = win(seg);
+            double wfull = 0.0;
+            for (int i = 0; i < seg; i++) wfull += double(wf[size_t(i)]) * double(wf[size_t(i)]);
+            std::vector<float> wl;
+            double wsum = 0.0;
+            const int half = seg / 2;
+            for (const auto& sg : segs) {
+                const float* w = wf.data();
+                if (sg.second != seg) {
+                    hann(sg.second, wl);
+                    w = wl.data();
+                    double e = 0.0;
+                    for (int i = 0; i < sg.second; i++) e += double(w[i]) * double(w[i]);
+                    wsum += e;
+                } else {
+                    wsum += wfull;
+                }
+                const cf* xs = yc.data() + sg.first;
+                // pass 0: x^2 * sc * w
+                for (int i = 0; i < sg.second; i++) ca[size_t(i)] = (xs[i] * xs[i]) * (sc * w[i]);
+                if (sg.second < seg) std::fill(ca.begin() + sg.second, ca.end(), cf(0.0f, 0.0f));
+                f.fwd(ca.data(), cb.data());
+                for (int k = 0; k < half; k++) Sq0[size_t(k + half)] += std::norm(cb[size_t(k)]);
+                for (int k = half; k < seg; k++) Sq0[size_t(k - half)] += std::norm(cb[size_t(k)]);
+                // pass 1: (x^2 * sc)^2 * w
+                for (int i = 0; i < sg.second; i++) {
+                    const cf v2 = xs[i] * xs[i] * sc;
+                    ca[size_t(i)] = (v2 * v2) * w[i];
+                }
+                if (sg.second < seg) std::fill(ca.begin() + sg.second, ca.end(), cf(0.0f, 0.0f));
+                f.fwd(ca.data(), cb.data());
+                for (int k = 0; k < half; k++) Sq1[size_t(k + half)] += std::norm(cb[size_t(k)]);
+                for (int k = half; k < seg; k++) Sq1[size_t(k - half)] += std::norm(cb[size_t(k)]);
             }
-            const int seg = seg_for(SQ_SEG, N, 64);
-            std::vector<float> Sq;
-            welch_c(pw.data(), seg, SQ_K, Sq);
+            const float inv = wsum > 0.0 ? float(1.0 / wsum) : 0.0f;
+            for (float& v : Sq0) v *= inv;
+            for (float& v : Sq1) v *= inv;
+        }
+        for (int pass = 0; pass < 2; pass++) {
+            const std::vector<float>& Sq = pass == 0 ? Sq0 : Sq1;
             float* g = out + group_offset(pass == 0 ? "sq" : "quad");
             const float med = std::max(median_of(Sq, mscratch), 1e-30f);
             const int per = seg / 32;
@@ -920,34 +968,43 @@ void Features::Impl::compute(const cf* y, size_t n_in, const ViewInfo& vi, float
         B.resize(size_t(nfft));
         a.resize(size_t(nfft));
         b.resize(size_t(nfft));
+        acf_c_acc.assign(size_t(nfft), 0.0f);
+        acf_e_acc.assign(size_t(nfft), 0.0f);
+        acf_f_acc.assign(size_t(nfft), 0.0f);
         const std::vector<std::pair<int, int>> my = segs;
+        // Linearity of IFFT: sum_sg IFFT(|FFT(sg)|^2) == IFFT(sum_sg |FFT(sg)|^2)
+        // Saves 15 of 18 inverse 4096-pt FFTs per signal with mathematical exactness.
         for (const auto& sg : my) {
-            // complex: |FFT|^2 -> inverse = the (circular-free) autocorrelation
-            std::fill(A.begin(), A.end(), cf(0.0f, 0.0f));
-            for (int i = 0; i < sg.second; i++) A[size_t(i)] = yc[size_t(sg.first + i)];
+            std::memcpy(A.data(), yc.data() + sg.first, size_t(sg.second) * sizeof(cf));
+            std::fill(A.begin() + sg.second, A.end(), cf(0.0f, 0.0f));
             fc_.fwd(A.data(), B.data());
-            for (int k = 0; k < nfft; k++) B[size_t(k)] = cf(std::norm(B[size_t(k)]), 0.0f);
-            fc_.inv(B.data(), A.data());
-            for (int l = 0; l < sa; l++) Rcc[size_t(l)] += A[size_t(l)];
-            // real sequences: envelope and gated IF, segment mean removed
+            for (int k = 0; k < nfft; k++) acf_c_acc[size_t(k)] += std::norm(B[size_t(k)]);
             for (int which = 0; which < 2; which++) {
                 const float* src = which == 0 ? ec.data() : fg.data();
                 double mu = 0.0;
                 for (int i = 0; i < sg.second; i++) mu += src[sg.first + i];
                 mu /= std::max(1, sg.second);
-                std::fill(a.begin(), a.end(), 0.0f);
-                for (int i = 0; i < sg.second; i++) a[size_t(i)] = float(src[sg.first + i] - mu);
+                const float muf = float(mu);
+                for (int i = 0; i < sg.second; i++) a[size_t(i)] = src[sg.first + i] - muf;
+                std::fill(a.begin() + sg.second, a.end(), 0.0f);
                 fr_.fwd_real(a.data(), b.data());
-                b[0] = b[0] * b[0];
-                b[1] = b[1] * b[1];
+                avec<float>& acc = which == 0 ? acf_e_acc : acf_f_acc;
+                acc[0] += b[0] * b[0];
+                acc[1] += b[1] * b[1];
                 for (int k = 1; k < nfft / 2; k++) {
-                    b[size_t(2 * k)] = b[size_t(2 * k)] * b[size_t(2 * k)] + b[size_t(2 * k + 1)] * b[size_t(2 * k + 1)];
-                    b[size_t(2 * k + 1)] = 0.0f;
+                    const float br = b[size_t(2 * k)], bi = b[size_t(2 * k + 1)];
+                    acc[size_t(2 * k)] += br * br + bi * bi;
                 }
-                fr_.inv_real(b.data(), a.data());
-                std::vector<double>& R = which == 0 ? Re : Rf;
-                for (int l = 0; l < sa; l++) R[size_t(l)] += a[size_t(l)];
             }
+        }
+        if (!my.empty()) {
+            for (int k = 0; k < nfft; k++) B[size_t(k)] = cf(acf_c_acc[size_t(k)], 0.0f);
+            fc_.inv(B.data(), A.data());
+            for (int l = 0; l < sa; l++) Rcc[size_t(l)] = A[size_t(l)];
+            fr_.inv_real(acf_e_acc.data(), a.data());
+            for (int l = 0; l < sa; l++) Re[size_t(l)] = a[size_t(l)];
+            fr_.inv_real(acf_f_acc.data(), a.data());
+            for (int l = 0; l < sa; l++) Rf[size_t(l)] = a[size_t(l)];
         }
         const int la_max = std::max(1, int(0.625 * seg));
         std::vector<float> rhoA[3];
@@ -1102,23 +1159,44 @@ void Features::Impl::compute(const cf* y, size_t n_in, const ViewInfo& vi, float
             ffil.assign(size_t(N), 0.0f);
             efil.resize(size_t(N));
             const float k2 = float(fs_v / (2.0 * PI));
+            // Unordered PFFFT overlap-save for the symmetric channel FIR (nt <= 63):
+            // zero-phase kernel h[0..nt-1] placed cyclically at [0..hh] and [nfft-hh..nfft-1]
+            constexpr int FIR_NFFT = 1024;
+            const int hop = FIR_NFFT - 2 * hh;
+            Fft& ffir = plan(FIR_NFFT, false);
+            ca.assign(FIR_NFFT, cf(0.0f, 0.0f));
+            for (int k = 0; k <= hh; k++) ca[size_t(k)] = cf(h[size_t(hh + k)], 0.0f);
+            for (int k = 1; k <= hh; k++) ca[size_t(FIR_NFFT - k)] = cf(h[size_t(hh - k)], 0.0f);
+            cb.resize(FIR_NFFT);
+            ffir.fwd_raw(ca.data(), cb.data());  // cb = unordered H(f)
+            A.resize(FIR_NFFT);
+            B.resize(FIR_NFFT);
+            P.resize(FIR_NFFT);
+            const float inv_n = 1.0f / float(FIR_NFFT);
             for (const Span& s : spans) {
                 const cf* x = yc.data() + s.start;
                 cf* y = yfil.data() + s.start;
-                for (int i = 0; i < s.len; i++) {
-                    float re = 0.0f, im = 0.0f;
-                    if (i >= hh && i + hh < s.len) {
-                        const cf* q = x + (i - hh);
-                        for (int k = 0; k < nt; k++) { re += h[size_t(k)] * q[k].real(); im += h[size_t(k)] * q[k].imag(); }
+                for (int pos = 0; pos < s.len; pos += hop) {
+                    const int out_n = std::min(hop, s.len - pos);
+                    // fill [0..FIR_NFFT) with input indices [pos - hh .. pos - hh + FIR_NFFT - 1] (clamped edges)
+                    const int in0 = pos - hh;
+                    const int in1 = in0 + FIR_NFFT;
+                    if (in0 >= 0 && in1 <= s.len) {
+                        std::memcpy(A.data(), x + in0, size_t(FIR_NFFT) * sizeof(cf));
                     } else {
-                        for (int k = 0; k < nt; k++) {
-                            const cf v = x[std::clamp(i + k - hh, 0, s.len - 1)];
-                            re += h[size_t(k)] * v.real();
-                            im += h[size_t(k)] * v.imag();
-                        }
+                        for (int j = 0; j < FIR_NFFT; j++)
+                            A[size_t(j)] = x[std::clamp(in0 + j, 0, s.len - 1)];
                     }
-                    y[i] = cf(re, im);
-                    efil[size_t(s.start + i)] = re * re + im * im;
+                    ffir.fwd_raw(A.data(), B.data());
+                    std::fill(P.begin(), P.end(), cf(0.0f, 0.0f));
+                    ffir.convolve_acc(B.data(), cb.data(), P.data(), inv_n);
+                    ffir.inv_raw(P.data(), A.data());
+                    // valid outputs sit at indices [hh .. hh + out_n - 1]
+                    for (int j = 0; j < out_n; j++) {
+                        const cf v = A[size_t(hh + j)];
+                        y[pos + j] = v;
+                        efil[size_t(s.start + pos + j)] = std::norm(v);
+                    }
                 }
                 discriminator(y, s.len, k2, ffil.data() + s.start, dprod);
             }
@@ -1353,22 +1431,61 @@ void Features::Impl::compute(const cf* y, size_t n_in, const ViewInfo& vi, float
         }
     }
 
-    // ---- lag products (chirps)
+    // ---- lag products (chirps) — computed directly on selected Welch segments only
     FEAT_PHASE(P_LAG);
     {
         float* g = out + group_offset("lagprod");
         static const int lags[3] = {4, 16, 64};
-        pw.resize(size_t(N));
         const float sc = m2 > 0.0 ? float(1.0 / m2) : 1.0f;
+        const int seg = seg_for(LP_SEG, N, 64);
+        pick_segments(seg, LP_K);
+        // map each segment start to its enclosing span's start so indices < span.start + dl stay 0
+        std::vector<int> seg_span_start(segs.size(), 0);
+        for (size_t si = 0; si < segs.size(); si++) {
+            const int p0 = segs[si].first;
+            for (const Span& s : spans) {
+                if (p0 >= s.start && p0 < s.start + s.len) { seg_span_start[si] = s.start; break; }
+            }
+        }
+        Fft& f = plan(seg, false);
+        ca.resize(size_t(seg));
+        cb.resize(size_t(seg));
+        const std::vector<float>& wf = win(seg);
+        double wfull = 0.0;
+        for (int i = 0; i < seg; i++) wfull += double(wf[size_t(i)]) * double(wf[size_t(i)]);
+        std::vector<float> wl;
+        std::vector<float> Sl(size_t(seg), 0.0f);
+        const int half = seg / 2;
         for (int q = 0; q < 3; q++) {
             const int dl = lags[q];
-            std::fill(pw.begin(), pw.end(), cf(0.0f, 0.0f));
-            for (const Span& s : spans)
-                for (int i = s.start + dl; i < s.start + s.len; i++)
-                    pw[size_t(i)] = yc[size_t(i)] * std::conj(yc[size_t(i - dl)]) * sc;
-            const int seg = seg_for(LP_SEG, N, 64);
-            std::vector<float> Sl;
-            welch_c(pw.data(), seg, LP_K, Sl);
+            std::fill(Sl.begin(), Sl.end(), 0.0f);
+            if (!segs.empty()) {
+                double wsum = 0.0;
+                for (size_t si = 0; si < segs.size(); si++) {
+                    const auto& sg = segs[si];
+                    const float* w = wf.data();
+                    if (sg.second != seg) {
+                        hann(sg.second, wl);
+                        w = wl.data();
+                        double e = 0.0;
+                        for (int i = 0; i < sg.second; i++) e += double(w[i]) * double(w[i]);
+                        wsum += e;
+                    } else {
+                        wsum += wfull;
+                    }
+                    const int valid_from = std::max(0, seg_span_start[si] + dl - sg.first);
+                    const int zend = std::min(valid_from, sg.second);
+                    for (int i = 0; i < zend; i++) ca[size_t(i)] = cf(0.0f, 0.0f);
+                    const cf* xs = yc.data() + sg.first;
+                    for (int i = zend; i < sg.second; i++) ca[size_t(i)] = (xs[i] * std::conj(xs[i - dl])) * (sc * w[i]);
+                    if (sg.second < seg) std::fill(ca.begin() + sg.second, ca.end(), cf(0.0f, 0.0f));
+                    f.fwd(ca.data(), cb.data());
+                    for (int k = 0; k < half; k++) Sl[size_t(k + half)] += std::norm(cb[size_t(k)]);
+                    for (int k = half; k < seg; k++) Sl[size_t(k - half)] += std::norm(cb[size_t(k)]);
+                }
+                const float inv = wsum > 0.0 ? float(1.0 / wsum) : 0.0f;
+                for (float& v : Sl) v *= inv;
+            }
             const float med = std::max(median_of(Sl, mscratch), 1e-30f);
             int k1 = 0;
             double tot = 0.0;

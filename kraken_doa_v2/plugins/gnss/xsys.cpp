@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <random>
 
 namespace gnss {
 
@@ -38,6 +39,14 @@ constexpr int TIME_RUN = 10;            // ... in this many fixes in a row (GPS 
                                         // the generator's BOC vs C/A +2..+4)
 constexpr double STEP_MIN_S = 150e-9;   // a step of a system's offset: at least this and 8 MAD of its last fixes
 constexpr double STEP_HOLD_S = 120;     // its finding held this long
+// ... and only between estimates of comparable quality: an offset's standard error = SIG_RANGE_M (or
+// the fix's residual rms, if larger) x its DOP from the solution's covariance (pvt isb_dop); a step
+// needs STEP_SIG x the two levels' errors combined, the new fixes' errors at most STEP_WORSE x the
+// level's, and the level is made of fixes as good as the new ones (the Pi after a gap train: Galileo
+// on 1-2 satellites at HDOP 4 read "stepped -211 ns" for 150 s)
+constexpr double SIG_RANGE_M = 5;
+constexpr double STEP_SIG = 5;
+constexpr double STEP_WORSE = 2;
 constexpr int POS_RUN = 3;              // a system's own position far this many seconds in a row: flagged, left out
 constexpr int POS_CLEAR = 5;            // ... near again this many: back
 constexpr double TM_TOL_M = 300;        // the station's ranges: a residual this far (no height in H_MIN..H_MAX explains)
@@ -114,7 +123,33 @@ void fit_group(const std::vector<double>& r, const std::vector<double>& se, cons
 }  // namespace xsys_impl
 }  // namespace
 
+void XCheck::input_gap(double t, bool told, unsigned coast_groups) {
+    gaps_.push_back({t, told, coast_groups});
+    while (!gaps_.empty() && t - gaps_.front().t > 180) gaps_.pop_front();
+    if (!told) reanchored_ = false;
+    // (what was measured since that straddles it: out)
+    for (int g = 0; g < NUM_CLK; g++) {
+        GroupTime& G = gt_[static_cast<size_t>(g)];
+        while (!G.hist.empty() && straddle(g, G.hist.back().first)) G.hist.pop_back();
+        if (straddle(g, G.step_t)) G.step_txt.clear();
+    }
+}
+
+bool XCheck::straddle(int g, double t) const {
+    static const double settle[NUM_CLK] = {8, 32, 20, 4, 14};
+    for (const XGap& x : gaps_) {
+        const double s = g < 0 ? 32 : settle[static_cast<size_t>(g)];
+        const bool coast = g < 0 ? x.groups != 0 : ((x.groups >> g) & 1u) != 0;
+        if (x.told ? (t >= x.t && t <= x.t + 2) : (t >= x.t - 3 && t <= x.t + (coast ? s : 0))) return true;
+    }
+    return false;
+}
+
 void XCheck::reset() {
+    gaps_.clear();
+    reanchored_ = false;
+    anchor_ = NAN;
+    anchor_t_ = -1e9;
     sf_ = {};
     out_.fill(false);
     tried_.fill(false);
@@ -367,7 +402,7 @@ void XCheck::position_hints(const double* st, const std::vector<Meas>& fix_meas,
 
 // ---- TIME ----
 
-void XCheck::offset(int g, int ref, double off, double t, std::vector<SpoofHint>* out) {
+void XCheck::offset(int g, int ref, double off, double sig, double t, std::vector<SpoofHint>* out) {
     using namespace xsys_impl;
     GroupTime& G = gt_[static_cast<size_t>(g)];
     if (G.ref != ref) {
@@ -376,7 +411,8 @@ void XCheck::offset(int g, int ref, double off, double t, std::vector<SpoofHint>
         G.bad_n = 0;
     }
     G.last = off;
-    G.hist.push_back({t, off});
+    if (straddle(g, t)) return;   // (measured while a gap's times settle)
+    G.hist.push_back({t, off, sig});
     while (G.hist.size() > 60 || (!G.hist.empty() && t - G.hist.front().first > 120)) G.hist.pop_front();
     const double bg = bcast[static_cast<size_t>(g)], br = ref == 0 ? 0.0 : bcast[static_cast<size_t>(ref)];
     G.diff = NAN;
@@ -407,14 +443,39 @@ void XCheck::steps(double t) {
         if (G.hist.empty() || t - G.hist.back().first > 2) continue;
         present++;
         ref = G.ref;
+        if (G.hist.size() < 3) continue;
+        // the new fixes (the last 3) and the level before them - of fixes as good as the new ones
+        double sl = 0;
+        for (size_t i = G.hist.size() - 3; i < G.hist.size(); i++) sl = std::max(sl, G.hist[i].sig);
+        // a remark from fixes worse than the level's: back at that level (as good an estimate), it ends
+        if (!G.step_txt.empty() && std::isfinite(G.pre) && G.step_sig > G.pre_sig && sl <= G.pre_sig * 1.25) {
+            bool back = true;
+            for (size_t i = G.hist.size() - 3; i < G.hist.size(); i++)
+                back = back && std::fabs(G.hist[i].second - G.pre) <= std::max(STEP_MIN_S, STEP_SIG * std::hypot(sl, G.pre_sig)) / 2;
+            if (back) {
+                G.step_txt.clear();
+                G.step_t = -1e9;
+            }
+        }
         if (G.hist.size() < 13) continue;
-        std::vector<double> base, last;
-        for (size_t i = 0; i < G.hist.size(); i++) (i + 3 < G.hist.size() ? base : last).push_back(G.hist[i].second);
-        if (base.size() > 30) base.erase(base.begin(), base.end() - 30);
-        const double b = median(base);
+        std::vector<double> base, last, bsig;
+        for (size_t i = 0; i < G.hist.size(); i++) {
+            if (i + 3 >= G.hist.size()) last.push_back(G.hist[i].second);
+            else if (G.hist[i].sig <= STEP_WORSE * sl) {
+                base.push_back(G.hist[i].second);
+                bsig.push_back(G.hist[i].sig);
+            }
+        }
+        if (base.size() > 30) {
+            base.erase(base.begin(), base.end() - 30);
+            bsig.erase(bsig.begin(), bsig.end() - 30);
+        }
+        if (base.size() < 10) continue;
+        const double b = median(base), sb = median(bsig);
+        if (sl > STEP_WORSE * sb) continue;   // (the new fixes worse than the level's: no verdict)
         std::vector<double> dev;
         for (double x : base) dev.push_back(std::fabs(x - b));
-        const double thr = std::max(STEP_MIN_S, 8 * 1.4826 * median(dev));
+        const double thr = std::max({STEP_MIN_S, 8 * 1.4826 * median(dev), STEP_SIG * std::hypot(sl, sb)});
         bool all = true;
         int sgn = 0;
         double lo = 1e30, hi = -1e30;
@@ -426,6 +487,9 @@ void XCheck::steps(double t) {
             hi = std::max(hi, x);
         }
         if (!all || hi - lo > thr / 2) continue;
+        G.pre = b;
+        G.pre_sig = sb;
+        G.step_sig = sl;
         stepped[static_cast<size_t>(g)] = true;
         step[static_cast<size_t>(g)] = median(last) - b;
     }
@@ -505,14 +569,16 @@ void XCheck::times(const Fix& f, const std::vector<Meas>& meas, const std::vecto
     for (int g = 0; g < NUM_CLK; g++) {
         if (g == ref) continue;
         if (f.group_on[static_cast<size_t>(g)]) {
-            offset(g, ref, -f.isb_s[static_cast<size_t>(g)], t, out);
+            offset(g, ref, -f.isb_s[static_cast<size_t>(g)], std::max(SIG_RANGE_M, f.rms) * f.isb_dop[static_cast<size_t>(g)] / C, t, out);
             continue;
         }
         // a system not in the fix (left out: its position, its PRNs from one direction or with
         // second signals): its own fix's time against the fix's
         for (int s = 0; s < NUM_SYS; s++)
             if (clock_group(static_cast<Sys>(s)) == g && sf_[static_cast<size_t>(s)].ok) {
-                offset(g, ref, wrap_week(sf_[static_cast<size_t>(s)].t_rx - f.t_rx), t, out);
+                // (its own fix's clock: an error as its position's - its HDOP, at least 1)
+                offset(g, ref, wrap_week(sf_[static_cast<size_t>(s)].t_rx - f.t_rx),
+                       std::max(SIG_RANGE_M, f.rms) * std::max(1.0, sf_[static_cast<size_t>(s)].hdop) / C, t, out);
                 break;
             }
     }
@@ -700,7 +766,9 @@ void XCheck::timing(std::vector<Meas>& meas, const IonoUtc& iu, const double* st
     }
     // the other groups' offsets to the reference (against the broadcast ones, steps)
     for (int g = 0; g < NUM_CLK; g++)
-        if (g != ref && ng[static_cast<size_t>(g)]) offset(g, ref, -(b[static_cast<size_t>(g)] - b[static_cast<size_t>(ref)]) / C, t, out);
+        if (g != ref && ng[static_cast<size_t>(g)])   // (each clock a mean of its group's ranges: 1 / n each)
+            offset(g, ref, -(b[static_cast<size_t>(g)] - b[static_cast<size_t>(ref)]) / C,
+                   std::max(SIG_RANGE_M, tm_.rms) * std::sqrt(1.0 / ng[static_cast<size_t>(g)] + 1.0 / std::max(1, ng[static_cast<size_t>(ref)])) / C, t, out);
     steps(t);
     step_hints(t, out);
     // the time against the sample clock: a step of it (the signals' time changed). Each satellite's
@@ -733,21 +801,46 @@ void XCheck::timing(std::vector<Meas>& meas, const IonoUtc& iu, const double* st
             if (std::fabs(jump) > lim) {
                 pend_jump_ = jump;
                 pend_t_ = t;
+                pend_common_ = jumps.size() >= 3;
+                for (size_t i = 0; i < jumps.size(); i++) pend_common_ = pend_common_ && std::fabs(jumps[i] - jump) <= 2 * lims[i];
             } else if (t - pend_t_ < 3) {
-                // (the step held: the next second follows from the new time)
-                jump_ = pend_jump_;
-                jump_t_ = t;
+                // (the step held: the next second follows from the new time; the first one ahead
+                // in an inferred gap's window: its re-anchor - a told gap's count is in the clock)
+                bool gaps = false;
+                for (const XGap& x : gaps_) gaps = gaps || (!x.told && t >= x.t - 3 && t <= x.t + 32);
+                // (a step equal to the latest gap's anchor - a channel that re-timed late: GLONASS's
+                // string 1 comes every 30 s, after its time mark is found again)
+                const bool same = std::isfinite(anchor_) && t - anchor_t_ <= ANCHOR_S && pend_jump_ > 0 &&
+                                  std::fabs(pend_jump_ - anchor_) <= 2e-3 + 0.02 * anchor_;
+                if (pend_jump_ > 0 && gaps && !reanchored_) {
+                    reanchored_ = true;
+                    anchor_ = pend_jump_;
+                    anchor_t_ = t;
+                } else if (same) {
+                } else if (pend_jump_ > 0 && pend_jump_ < 1 && pend_common_) {
+                    // (ahead alike on every satellite: samples lost upstream - Spoof::lost_samples)
+                    lost_t_ = t;
+                    lost_s_ = pend_jump_;
+                    anchor_ = pend_jump_;
+                    anchor_t_ = t;
+                } else {
+                    jump_ = pend_jump_;
+                    jump_t_ = t;
+                }
                 pend_t_ = -1e9;
             }
         }
     }
     if (t - jump_t_ < STEP_HOLD_S) {
         const std::string who = clock_group_name(ref);
+        // (back in time: "xkp_back" - no gap in the input makes that, the spoofing checks keep it
+        // near one; ahead: what samples lost make - Spoof::input_gap)
+        const char* id = jump_ < 0 ? "xkp_back" : "xkp_jump";
         if (std::fabs(jump_) >= 1)
-            out->push_back({"xkp_jump", 0, 2, who + " time jumped " + fmt("%+.1f s", jump_) +
+            out->push_back({id, 0, 2, who + " time jumped " + fmt("%+.1f s", jump_) +
                                                   " (at the station's location, no fix) - the signal starts over in time: replayed (meaconing), or a recording looping"});
         else
-            out->push_back({"xkp_jump", 0, 2, who + " time jumped " + dt_txt(jump_) +
+            out->push_back({id, 0, 2, who + " time jumped " + dt_txt(jump_) +
                                                   " between seconds (at the station's location, no fix) - its signals' time changed (faked?)"});
     }
 }
@@ -798,15 +891,19 @@ void XCheck::signals(const Receiver& rx, const Spoof& sp, double t, std::vector<
                 wcode = std::max(wcode, std::fabs(f));
                 if (p.code_n >= SIG_RUN) why += (why.empty() ? "" : ", ") + std::string("code ") + dt_txt(f) + " apart";
             }
-            // Doppler (one carrier: both read the same within a Hz)
+            // Doppler (one carrier: both read the same within a Hz) - once the second signal's
+            // carrier is proven: its secondary code found (an L1C pilot false-locked 50 Hz off
+            // fits no secondary code; on the Pi it read "-50 Hz apart" for 5 s until the receiver
+            // moved it). Settled, the roof tap's 931 C/A-L1C pairs stayed within 0.13 Hz.
             p.dop_hz = A.doppler_avg() - B->doppler_avg();
-            p.dop_n = std::fabs(p.dop_hz) > DOP_TOL_HZ ? p.dop_n + 1 : 0;
-            wdop = std::max(wdop, std::fabs(p.dop_hz));
+            const bool proven = B->sec.code.empty() || B->sec.synced;
+            p.dop_n = !proven ? 0 : std::fabs(p.dop_hz) > DOP_TOL_HZ ? p.dop_n + 1 : 0;
+            if (proven) wdop = std::max(wdop, std::fabs(p.dop_hz));
             if (p.dop_n >= SIG_RUN) why += (why.empty() ? "" : ", ") + fmt("Doppler %+.0f Hz apart", p.dop_hz);
             // the spatial signatures (the array): one antenna sends both
             p.rho = -1;
             const SatInfo* si = sp.sat(key);
-            if (si && si->sig_n >= 5 && si->sig2_n >= 5 && si->sig_q >= 0.6 && si->sig2_q >= 0.6 && si->u.size() == si->u2.size() &&
+            if (si && sp.array_on && si->sig_n >= 5 && si->sig2_n >= 5 && si->sig_q >= 0.6 && si->sig2_q >= 0.6 && si->u.size() == si->u2.size() &&
                 !si->u.empty() && t - si->sig_t < 10 && t - si->sig2_t < 10) {
                 cd d = 0;
                 for (size_t k = 0; k < si->u.size(); k++) d += std::conj(si->u[k]) * si->u2[k];
@@ -841,7 +938,9 @@ void XCheck::signals(const Receiver& rx, const Spoof& sp, double t, std::vector<
         const auto& sl = rx.signals();
         const bool on = !rx.sig_off[static_cast<size_t>(sig_index(l1c))] && std::find(sl.begin(), sl.end(), l1c) != sl.end();
         const bool sends = s == Sys::QZSS || l1c_seen_.count(key);
-        if (!on || !sends || !l1c_now || has_l1c.count(key) || A->cn0 < 40 || tracked >= rx.max_ch) {
+        // (nor while the CPU governor sheds second signals: it dropped the L1C - decoder.cpp; the
+        // 20-minute capture on a loaded machine read "J02: no L1C though its C/A is at 42 dB-Hz")
+        if (!on || !sends || !l1c_now || has_l1c.count(key) || A->cn0 < 40 || tracked >= rx.max_ch || rx.shed_second) {
             l1c_miss_.erase(key);
             continue;
         }
@@ -904,5 +1003,93 @@ std::vector<std::pair<std::string, std::string>> XCheck::facts() const {
     f.push_back({"Satellites on two signals", sig_fact_});
     return f;
 }
+
+// ---- the offset-step rule's self-test (GNSS_SELFTEST=1): randomized offset series ----
+// A level of good fixes (standard error 8-16 ns, scatter 2-6 ns - the roof tap's: 12 ns, ~3 ns),
+// then one of: A degraded fixes (2.5-12x the error) biased 150-500 ns - never a step remark (the
+// Pi's "-211 ns" after a gap train); B a step of 200-3000 ns on good fixes - a remark within 4 fixes;
+// C the same step after a degraded stretch - a remark within 4 good fixes; D a remark from fixes
+// up to 2x worse, the offset back at its level on good fixes - the remark ends within 4 fixes; E a
+// level of a poorer steady geometry (30-50 ns), fixes 1.3-1.9x worse off by 170 ns .. 0.8 x their
+// STEP_SIG sigma - no remark (over 150 ns and the MAD's, under the errors')
+bool XCheck::steps_selftest(std::string* why) {
+    std::mt19937 rng(20261216);
+    auto U = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); };
+    auto Nn = [&](double s) { return std::normal_distribution<double>(0, s)(rng); };
+    char b[200];
+    for (int trial = 0; trial < 400; trial++) {
+        const int kind = trial % 5;
+        XCheck x;
+        x.bcast.fill(NAN);
+        std::vector<SpoofHint> out;
+        const double sg = (kind == 4 ? U(30, 50) : U(8, 16)) * 1e-9, sc = U(2, 6) * 1e-9, l0 = U(-60, 60) * 1e-9;
+        const double sgn = U(0, 1) < 0.5 ? -1 : 1;
+        double t = 0;
+        auto fix = [&](double off, double sig) {
+            t += 1;
+            out.clear();
+            x.offset(1, 0, off, sig, t, &out);
+            x.steps(t);
+            x.step_hints(t, &out);
+            for (const auto& h : out)
+                if (h.check.rfind("xstep|", 0) == 0) return true;
+            return false;
+        };
+        for (int i = 0; i < 40; i++)
+            if (fix(l0 + Nn(sc), sg)) {
+                snprintf(b, sizeof b, "trial %d: a step remark on the steady level", trial);
+                return *why = b, false;
+            }
+        if (kind == 0) {
+            const double sd = sg * U(2.5, 12), bias = sgn * U(150, 500) * 1e-9;
+            for (int i = 0; i < 30; i++)
+                if (fix(l0 + bias + Nn(10e-9), sd)) {
+                    snprintf(b, sizeof b, "trial %d: a step remark from degraded fixes (error %.0f ns vs %.0f, bias %+.0f ns)", trial, sd * 1e9, sg * 1e9,
+                             bias * 1e9);
+                    return *why = b, false;
+                }
+            for (int i = 0; i < 20; i++)
+                if (fix(l0 + Nn(sc), sg)) {
+                    snprintf(b, sizeof b, "trial %d: a step remark back on the level after degraded fixes", trial);
+                    return *why = b, false;
+                }
+        } else if (kind == 1 || kind == 2) {
+            if (kind == 2)
+                for (int i = 0; i < 15; i++) fix(l0 + sgn * U(0, 400) * 1e-9, sg * U(2.5, 12));
+            const double step = sgn * U(200, 3000) * 1e-9;
+            int got = -1;
+            for (int i = 0; i < 4 && got < 0; i++)
+                if (fix(l0 + step + Nn(sc), sg)) got = i;
+            if (got < 0) {
+                snprintf(b, sizeof b, "trial %d: a %+.0f ns step on good fixes not remarked in 4 fixes%s", trial, step * 1e9,
+                         kind == 2 ? " (after a degraded stretch)" : "");
+                return *why = b, false;
+            }
+        } else if (kind == 4) {
+            const double sd = sg * U(1.3, 1.9), lim = 0.8 * xsys_impl::STEP_SIG * std::hypot(sd, sg);
+            const double bias = sgn * U(170e-9, std::max(171e-9, lim));
+            for (int i = 0; i < 20; i++)
+                if (fix(l0 + bias + Nn(3e-9), sd)) {
+                    snprintf(b, sizeof b, "trial %d: a remark from a %+.0f ns offset on fixes of %.0f ns error (level's %.0f)", trial, bias * 1e9,
+                             sd * 1e9, sg * 1e9);
+                    return *why = b, false;
+                }
+        } else {
+            // a remark from fixes up to 2x worse (a step of 300-600 ns: over its 5 sigma), then back
+            const double sd = sg * U(1.3, 1.9), step = sgn * U(300, 600) * 1e-9;
+            bool rem = false;
+            for (int i = 0; i < 6 && !rem; i++) rem = fix(l0 + step + Nn(sc), sd);
+            if (!rem) continue;   // (not every such stretch makes one)
+            bool still = true;
+            for (int i = 0; i < 4 && still; i++) still = fix(l0 + Nn(sc), sg);
+            if (still) {
+                snprintf(b, sizeof b, "trial %d: a remark from fixes %.1fx worse held with the offset back at its level", trial, sd / sg);
+                return *why = b, false;
+            }
+        }
+    }
+    return true;
+}
+const SelftestReg xstep_test("xsys: the offset-step rule (randomized series: degraded, real steps, back)", &XCheck::steps_selftest);
 
 }  // namespace gnss

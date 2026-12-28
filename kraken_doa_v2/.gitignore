@@ -12,12 +12,15 @@ tools/**/__pycache__/
 uWebSockets/
 # liquid-dsp checkout + its static build (liquid.mk, fetched by make)
 liquid-dsp/
+# libdatachannel checkout + its static build (rtc.mk, fetched by make)
+libdatachannel/
 
 # Runtime files
 fingerprints.db
 fftw_wisdom*
 doa_settings.json
 doa_settings.json.tmp
+doa_settings.json.bad
 # the decoders' secret options' entries (private-channel keys; docs/dev/decoder-secrets.md)
 secrets/
 *[Dd]ecoder_[Ss]ecrets*.[Jj][Ss][Oo][Nn]*
@@ -142,6 +145,10 @@ bearing_recordings.json.bad
 bearing_recordings.reserve
 # its archives (bearing_archive.cpp: the oldest data, compressed, one file per day)
 bearing_archive/
+# Offline maps (offline_maps.cpp, docs/dev/offline-maps.md): saved map areas and MBTiles files
+offline_maps/
+# Navigation (roads_store.cpp, docs/dev/navigation.md): extracts and compiled road files
+roads/
 # this receiver's own noise floors per tuner and gain (noise_floor.cpp)
 noise_floors.json
 noise_floors.json.tmp

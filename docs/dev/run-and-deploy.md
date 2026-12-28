@@ -50,6 +50,23 @@ network access checks, git secret guards.
 - Headless mode has no supervisor: when heimdall ends on its own, run.sh
   exits with heimdall's status (1 = startup failure, 128+N = killed by signal
   N, e.g. 139 for a crash); a stop it was asked for (Ctrl+C / TERM) exits 0.
+- **A silent dongle** (2026-12-23, `scripts/usb_watch.py`, Linux): a dongle can
+  stop sending samples while its USB link stays up. heimdall waits for that
+  channel, so the others report "L1 overflow: sample drain fell behind" with
+  the silent one's L1 at 0; restarting heimdall doesn't help, a USB reset
+  does (seen on serial 1004: `urbnum` frozen, the others at 148/s). run.sh runs
+  `usb_watch.py watch` beside heimdall (`--usb-watch` of the supervisor, and
+  headless mode). A dongle heimdall has open whose kernel transfer count
+  (sysfs `urbnum`) stays under a tenth of the busiest one's for 10 s is
+  silent; all of them silent is not (starting, reopening). Then: SIGTERM to
+  heimdall (SIGKILL after 15 s), `USBDEVFS_RESET` on that dongle only, exit 3,
+  and heimdall is started again (headless: the client too, `USB_RESET_EXIT`).
+  Two resets in a row at most, then heimdall runs unwatched until the next
+  start (10 minutes of running starts the count anew). Log:
+  `logs/usb_reset.log`. `USB_RESET=0` turns it off; `usb_watch.py check PID`
+  prints the rates and touches nothing. Not covered: Docker, Windows, macOS,
+  a dongle heimdall can't open at all, one that needs its power cut. Tested
+  with stub programs and fake counters, not on a dongle that hung by itself
 - Testing a COPY of run.sh still stops the live stack: before starting it
   replaces any tmux session named `$TMUX_SESSION` (default `krakensdr`) and
   sweeps stale heimdall/kraken_doa processes - give the copy its own
@@ -91,6 +108,10 @@ network access checks, git secret guards.
   is for the user that runs the apps); an unknown option is refused before
   anything runs (it used to be ignored). The page shows the command when the
   receiver reports `not_permitted`.
+- The page's WiFi country (`kraken_doa_v2/docs/dev/wifi-country.md`,
+  2026-12-23): where `raspi-config` exists, `install-pi-service.sh` also
+  installs `scripts/krakensdr-wifi-country` to `/usr/local/sbin` (root's copy)
+  and a sudo rule for it; `--wifi-only [--uninstall]` does only that.
 
 - Restart software from the page builds a changed tree first (2026-11-28,
   `kraken_doa_v2/docs/dev/update.md`, for Setup Settings → Update): with
@@ -263,7 +284,8 @@ JSON by Python's `json.dump(ensure_ascii=True)`. run.sh writes the first
 ### Progress: how percent is computed
 
 autobuild.sh's build mode is an embedded Python program that runs `make
--j$JOBS` per app (exactly install.sh's invocation and JOBS-by-RAM rule,
+-j$JOBS` per app (exactly install.sh's invocation and JOBS rule - cores - 1,
+capped by RAM: 1-3 on a Pi -,
 `JOBS` env override; `LC_MESSAGES=C` so the parsed messages are English,
 LC_CTYPE untouched) and reads its output.
 1. Plan: before make starts it lists the steps the build will run, each with
@@ -272,17 +294,24 @@ LC_CTYPE untouched) and reads its output.
    stamp doesn't match), pffft objects, the links, the uWebSockets clone +
    uSockets, the librtlsdr clone + cmake build, liquid-dsp, every
    plugins/lib object, the plugin host, the codec check and every plugin
-   decoder that is missing or older than its files / the shared headers.
+   decoder that is missing or older than its files / the shared headers
+   (one step per plugin; plugins/Makefile compiles each .cpp to its own
+   `build/obj/<name>.o`, so a plugin whose headers, CXXFLAGS, LICENSE and
+   the shared headers are unchanged plans only its stale .cpp files, or a
+   bare relink after a libkrakendig change).
 2. Weights, in units of one kraken_doa object, measured in a fresh build
    on the x86_64 dev box at -j3 (one kraken_doa object = 3.2 s of one job
    slot): heimdall object 0.55, pffft 0.2, plugins/lib object 0.6, a plugin
-   0.3 + 0.021 per KB of its .cpp/.hpp (its single g++ run measured 1 s +
-   0.065 s/KB across the 28 plugins, ism 310 KB = 22 s, v23_telemetry 18 KB
-   = 1.2 s), liquid-dsp 7 (fetch + configure + 159 C files), a git clone
+   0.3 + 0.021 per KB of its .cpp/.hpp, or of its stale .cpp only (measured
+   when a plugin was one g++ run: 1 s + 0.065 s/KB across the 28 plugins,
+   ism 310 KB = 22 s, v23_telemetry 18 KB = 1.2 s), liquid-dsp 7 (fetch + configure + 159 C files), a git clone
    1.5 (network bound, so worth relatively less on a slow CPU), uSockets
    0.5, librtlsdr 2, a link 0.5. A fresh build plans ~134 steps.
-3. Live: "Compiling X..." / the plugin g++ lines (`-o <id>/build/decoder.tmp`,
-   `-o lib/build/x.o`) start a step. Make prints at the start of a job, so
+3. Live: "Compiling X..." / the plugin g++ lines (`-o <id>/build/obj/x.o`,
+   `-o <id>/build/decoder.tmp`, `-o lib/build/x.o`) start a step. A plugin's
+   step is explicit (its objects run in many job slots at once): each of its
+   object lines moves it on by one of its planned objects, `built plugin X`
+   ends it. Make prints at the start of a job, so
    finishing is inferred: with all JOBS slots busy, a new start means the
    oldest running step ended (FIFO); explicit end markers override that
    (`Linking heimdall/kraken_doa` = all its objects, `ar rcs ...libkrakendig.a`

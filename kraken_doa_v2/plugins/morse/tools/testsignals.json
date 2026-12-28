@@ -82,5 +82,25 @@
   {"event": "K1ABC on the air"}
  ],
  "tol_deg": 5
+},
+{
+ "id": "morse-piccon-slow-subtone",
+ "title": "A PicCon-style FM fox with a strong sub-tone, its speed changed between transmissions down to 3 WPM",
+ "description": "One FM fox as a PicCon controller keys it, on 146.550 MHz from 130 deg, 101 s looped: three transmissions 4 s apart, each a 15 s tune and then the ID K7QRS once on a 790 Hz tone (1400 Hz deviation) - at 20, then 6, then 3 WPM (the controller set anew between them) - with a strong CTCSS sub-tone under all of it (94.8 Hz at 620 Hz deviation: its comb of lines 94.8 Hz apart reaches past the ID's tone). Expect 'K7QRS on the air' after each of the three IDs (at ~20 s, ~52 s and ~96 s of the loop; the 3 WPM ID takes 24 s), the row's WPM following the speed (20, 6, 3), its Mode 'FM 790 Hz', and its bearing 130 deg from the whole transmission; no other callsign. Measured offline at six noise seeds: bearing 130.0 deg each time; all three IDs named at four seeds, two at the other two (the 3 or 6 WPM ID read with a changed first letter); a 'D' read from the second tune at five seeds; the row's Mode 'FM 960 Hz' at one.",
+ "rf_hz": 146550000.0,
+ "tuner_offset_hz": 300000,
+ "seconds": 101,
+ "vfo": {"bw_khz": 24, "demod": "NBFM"},
+ "steps": [
+  ["{tools}/morse_gen.py", "fox.cf32", "--piccon", "tune,id", "--text", "K7QRS", "--wpm-each", "20,6,3", "--cycles", "3", "--off", "4", "--tone", "790", "--tone-dev", "1400", "--ctcss", "94.8", "--ctcss-dev", "620", "--rate", "48000", "--offset", "0", "--at", "0.6", "--seconds", "101", "--rf", "146.55e6", "--seed", "7"]
+ ],
+ "scene": {"rate": 48000, "snr_db": 8, "seed": 6, "sources": [
+  {"name": "K7QRS", "file": "fox.cf32", "rate": 48000, "at": 0, "bearing": 130}
+ ]},
+ "expect": [
+  {"tid": "K7QRS", "bearing": 130},
+  {"event": "K7QRS on the air"}
+ ],
+ "tol_deg": 5
 }
 ]

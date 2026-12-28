@@ -160,8 +160,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   worker at most every 5 min when a floor moved >= 0.5 dB
   (`maybe_save`) and at shutdown (`save_now`), so a start on DVB-T is right
   at once. Not touched by RESET_SETTINGS
-- Not covered: the beamformed-FFT squelch (beamforming on: its own narrow
-  spectrum's percentile, `check_squelch_beamformed`)
+- The beamformed-FFT squelch (beamforming on) uses `bin_noise_db` of every
+  tuner through the beam's weights since 2026-12-25 (`beamformer.md`)
 - Tests: unit (scratch t_nfloor.cpp, `-DNFLOOR_TEST_CLOCK` = a test clock,
   minutes in no time) - noise = the old floor exactly; coherent +20 dB
   band-filling shown at +20 for 10 min; a +10 dB uncorrelated rise learned

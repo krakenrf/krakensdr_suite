@@ -6,7 +6,9 @@
 #include "../core/config.hpp"
 #include "../core/utils.hpp"
 #include "../core/settings.hpp"
+#include "../dsp/manual_calibration.hpp"
 #include "../dsp/compensation.hpp"
+#include "../dsp/lag_shift.hpp"
 #include "../dsp/correlation.hpp"
 #include "../net/tcp_data_server.hpp"
 #include "../net/rtl_tcp_server.hpp"
@@ -26,6 +28,10 @@
 #endif
 
 std::atomic<bool> pipeline_running{false};
+// The first start_pipeline_threads() is through: until then an element-count
+// change (the control port answers earlier) would take the pipeline for a
+// failed one and restart it while main is still starting it
+static std::atomic<bool> pipeline_started{false};
 std::atomic<bool> reconfig_in_progress{false};
 
 // USB readers of the running pipeline: started / ended on their own (stream
@@ -284,6 +290,7 @@ void start_pipeline_threads() {
                 [ch]() { channel_lag_compensation_processor(ch, correlation_result); });
         }
     }
+    pipeline_started.store(true, std::memory_order_release);
 }
 
 void stop_pipeline_threads() {
@@ -361,6 +368,10 @@ bool reconfigure_num_elements_precheck(int new_n, std::string& err) {
         err = GENERIC_NUM_ELEMENTS_ERR;
         return false;
     }
+    if (!pipeline_started.load(std::memory_order_acquire)) {
+        err = "heimdall is still starting - retry in a moment";
+        return false;
+    }
     const int max_n = static_cast<int>(expected_serials.size());
     if (new_n < 2 || new_n > max_n) {
         err = "num_elements must be between 2 and " + std::to_string(max_n);
@@ -387,6 +398,10 @@ bool reconfigure_num_elements_precheck(int new_n, std::string& err) {
 bool reconfigure_num_elements(int new_n, std::string& err) {
     if (generic_rtlsdr()) {
         err = GENERIC_NUM_ELEMENTS_ERR;
+        return false;
+    }
+    if (!pipeline_started.load(std::memory_order_acquire)) {
+        err = "heimdall is still starting - retry in a moment";
         return false;
     }
     const int max_n = static_cast<int>(expected_serials.size());
@@ -419,6 +434,9 @@ bool reconfigure_num_elements(int new_n, std::string& err) {
         err = "a reconfiguration is already in progress";
         return false;
     }
+    // A running lag shift stops before the handles are closed (registers 0)
+    lag_shift_cancel("element-count change");
+    lag_shift_note_synced();   // (reopened: new raw lags)
 
     if (pipeline_down) {
         std::cerr << "Reconfiguring: devices are closed after a failed reconfiguration - reopening "
@@ -520,12 +538,12 @@ bool reconfigure_num_elements(int new_n, std::string& err) {
     // through the coherence-recovery path (noise source on, lag+phase from
     // scratch). Clear any coherence event latched during the teardown first
     // so the watchdog runs a single recovery.
-    // --kerberos: an automatic noise-cal is never allowed (antennas are
-    // connected) - park in the uncalibrated idle state instead; the user
-    // recalibrates manually with the antennas disconnected.
+    // Manual calibration (--kerberos: an automatic noise-cal is never allowed,
+    // antennas are connected; calibration mode manual): park in the
+    // uncalibrated idle state instead; the user recalibrates.
     coherence_lost.store(false, std::memory_order_release);
-    if (kerberos_manual_cal_only()) {
-        kerberos_enter_uncalibrated("element count changed");
+    if (manual_cal_only()) {
+        manual_enter_uncalibrated("element count changed", true);  // reopened: the noise source is off
     } else {
         force_recalibration.store(true, std::memory_order_release);
     }

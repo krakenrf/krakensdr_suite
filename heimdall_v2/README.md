@@ -221,6 +221,10 @@ surfaced in the control-port status; a recovery that never converges is aborted 
 
 ## Interfaces & API
 
+New to these ports? [docs/api-guide.md](docs/api-guide.md) explains them in
+plain terms, with a working Python example
+([examples/heimdall_client.py](examples/heimdall_client.py)).
+
 | Service | Port | Protocol | Purpose |
 |---------|------|----------|---------|
 | **Web UI** | **8070** | HTTP + WebSocket | Browser control & live visualization (`WEB_PORT` in `config.h`) |
@@ -252,6 +256,8 @@ compensation, and the live phase and correlation graphs
 | `SDR_SETTINGS:{"frequency":F,"gain":G}` | Set center frequency / gain with cooldown handling |
 | `RTL_TCP_CHANNEL:<n>` | Select which channel the RTL-TCP server streams |
 | `ANT_BIAS_MASK:<mask>` | Antenna bias tees, bit N = channel N (saved; the control port's `set_antenna_bias_tees` does the same) |
+| `CAL_MODE:auto` / `CAL_MODE:manual` | Calibration mode (saved); the sender gets `CAL_REPLY:{"ok":..,"message":..}` |
+| `CAL_STEP:lag` / `:phase` / `:full`, `CAL_CLEAR` | Manual calibration mode: run a step, clear the phase correction (`CAL_REPLY` as above). In manual mode `BIAS_TEE_*`, `FORCE_RECAL` (= the full step) and `CHECK_CAL` answer with `CAL_REPLY` too |
 
 ### TCP control (port 8092, JSON)
 
@@ -259,11 +265,17 @@ Newline-delimited JSON commands; the server also **broadcasts a status JSON at 2
 with `settings` (center_freq, gain, sample_rate, rtl_tcp_channel), `num_channels`,
 `operating_mode` (`coherent`/`wideband`), `wideband_enabled`, `cooldown_active` /
 `cooldown_remaining_ms`, the coherence fields `coherence_events` + `recovering`, and
+`calibration_mode`, `noise_source`, `phase_state`, `manual_calibration` (state,
+applied stages, the step in progress, the last result, the saved measurement),
+the per-channel `channel_lag` / `channel_lag_state` / `channel_measured`
+(`docs/dev/manual-calibration.md`), and
 `lag_no_peak`: the channels whose lag calibration has found no correlation peak for
 60 s (normally `[]`; the dongles' streams most likely started more than +-16384
 samples apart - run a Full Recalibration / `reset_lag_compensation`, and restart
 heimdall if the channel shows up again; heimdall also logs one warning line per
-channel to stderr).
+channel to stderr), and `raw_sets_dropped`: whole sample sets dropped because the
+conversion couldn't keep up (normally 0; each hole is told to the 8091 clients in
+the next packet's header, `phase_state` bits 16-31).
 
 ```bash
 echo '{"command":"set_frequency","frequency":433000000}' | nc localhost 8092
@@ -285,13 +297,24 @@ echo '{"command":"set_frequency","frequency":433000000}' | nc localhost 8092
 | `set_wideband_frequencies` | `base_frequency` | Per-tuner spacing in wideband |
 | `set_wideband_edge_clip` | `edge_clip` (0.1–1.0) | Usable bandwidth fraction/tuner |
 | `get_wideband_status` | — | Query wideband coverage/frequencies |
-| `reset_lag_compensation` | — | Force lag back to MEASURING |
+| `reset_lag_compensation` | — | A full recalibration (lag + phase); in manual calibration mode the full step |
+| `set_calibration_mode` | `mode` (`auto`/`manual`) | Calibration mode, saved. `manual`: heimdall calibrates only when asked (starts uncalibrated; retunes and gain changes mark the calibration stale; a coherence loss leaves it uncalibrated). `auto` starts a full calibration. Plain `--kerberos` is always manual |
+| `set_noise_source` | `enable` (bool) | Manual mode: the noise source on / off (refused while a step runs) |
+| `calibration_step` | `step` (`lag`/`phase`/`full`) | Manual mode: sample sync (lag servo until converged), phase calibration (phasor + per-bin EQ, applied; needs the sync), or both. Answers at once; progress and result in the status `manual_calibration` |
+| `apply_calibration` / `clear_calibration` | — | Manual mode: put the last phase measurement back / remove it (the raw stream; the sample sync stays). Nothing is measured |
+| `shift_lags` | `samples` ([0, s1, ...] per channel, \|s\| ≤ 10000), `ppm?` (default 50) | Manual calibration: move each channel's samples by s_i (its lag then reads old + s_i), timed on the sample-clock register; reply `samples`, `seconds`, `ppm`; progress in the status `lag_shift` |
+| `scramble_lags` | `max_samples?` (default 100), `ppm?` | Manual calibration: a shift by random amounts (\|s\| between max/4 and max per channel) |
+| `cancel_lag_shift` | — | Every register back to 0 now (the part moved so far stays) |
 | `configure_scanner` | `frequency_groups[]`, `dwell_time_ms` | Set up discrete scanner |
 | `start_scanner` / `stop_scanner` | — | Run/stop frequency hopping |
 | `get_scanner_status` | — | Query scanner state |
 | `set_station_identity` | `callsign` (JSON string, ≤ 64 bytes UTF-8), `color` (swatch id, unknown = `none`) | The station's identity from kraken_doa's Station Information, shown in this page's tab title, favicon, badge and band; saved (`station_callsign` / `station_color`), reported as `station` in the status. Checked before every other command and parsed as real JSON (its callsign may be a command word) |
 
 ### TCP data (port 8091, binary)
+
+kraken_doa on the same computer takes the samples through shared memory (set
+`KRAKEN_IQ_SHM=0` to keep it on TCP). Every other client, GNU Radio included, gets
+the TCP stream described here and needs to do nothing.
 
 Each broadcast packet is a header followed by interleaved IQ (channel 0's samples,
 then channel 1's, …), one `uint8` per I and Q (128 = zero):
@@ -306,7 +329,8 @@ then IQ bytes...
 Total = `32 + num_channels·8 + num_channels·num_samples·2` bytes. `phase_state`
 mirrors the phase compensator enum so clients know when the stream is fully
 calibrated; its high bits are flags (consumers mask the low byte): 0x100
-KerberosSDR manual calibration, 0x200 calibration stale, 0x400 wideband scan
+KerberosSDR manual calibration, 0x200 calibration stale (both manual
+workflows), 0x4000 manual calibration mode (never with 0x100), 0x400 wideband scan
 mode, 0x800 independent mode, 0x1000 generic RTL-SDRs, 0x2000 sweep mode
 (always with 0x800). In wideband / independent / sweep mode each channel
 carries its own frequency, in independent mode also its own gain. In sweep

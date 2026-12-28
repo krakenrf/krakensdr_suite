@@ -117,7 +117,7 @@ bool https_get(const std::string& host, const std::string& path_query, const std
             if (le == std::string::npos) { *err = "the answer was cut off"; return done(false); }
             const size_t len = strtoul(data.substr(p, le - p).c_str(), nullptr, 16);
             if (len == 0) break;
-            if (le + 2 + len > data.size()) { *err = "the answer was cut off"; return done(false); }
+            if (len > data.size() - le - 2) { *err = "the answer was cut off"; return done(false); }
             body->append(data, le + 2, len);
             p = le + 2 + len + 2;
         }

@@ -37,7 +37,7 @@ private:
     // liquid-dsp objects. Must be null-initialized: recreateFilters() and the
     // destructor call *_destroy() on any non-null pointer, which would free
     // garbage for a stack/heap-constructed instance.
-    agc_crcf rf_agc = nullptr;
+    agc_crcf rf_agc = nullptr;   // AM only
     iirfilt_rrrf deemphasis = nullptr;
     iirfilt_rrrf dc_blocker = nullptr;
 
@@ -97,7 +97,12 @@ private:
     // Filter recreation tracking
     std::atomic<bool> need_filter_recreation{false};
 
-    // FM discriminator state: the previous (AGC'd) sample. Zero after a
+    // clock_samples(): the fraction of an output sample carried over; the last
+    // mode set was DIGITAL
+    double clock_frac_ = 0.0;
+    bool clocked_ = false;
+
+    // FM discriminator state: the previous sample. Zero after a
     // reset, so the first output is 0 (atan2(0, 0)).
     std::complex<float> prev_sample{0.0f, 0.0f};
 
@@ -136,6 +141,12 @@ public:
     // reused (left empty when nothing was produced).
     void process_decimated_samples(std::vector<std::complex<float>>&& decimated_samples,
                                    std::vector<float>& audio_out);
+
+    // DIGITAL: the VFO's audio is its decoder's voice - only the 48 kHz samples
+    // this block is worth, as silence for the caller to fill. Nothing is
+    // demodulated (a 2.4 MHz VFO's unheard NBFM took a quarter of a Pi 5 core)
+    void clock_samples(const std::vector<std::complex<float>>& decimated_samples,
+                       std::vector<float>& audio_out);
     
     void add_audio_samples(const std::vector<float>& samples);
     std::vector<float> get_audio_buffer(size_t requested_samples = 480);

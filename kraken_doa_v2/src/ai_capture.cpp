@@ -40,6 +40,7 @@ struct Chunk {
     uint32_t n = 0;
     uint32_t channels = 0;         // the packet's channel count
     bool skip = false;             // noise source / retuning
+    uint32_t lost_sets = 0;        // sets heimdall told missing before this one (a gap)
     float freq_hz = 0, gain_db = 0;   // of the selected channel
 };
 
@@ -255,7 +256,7 @@ void clear_queue() {
 }  // namespace
 
 void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, bool noise, bool retuning, const float* freq_hz,
-               const float* gain_db) {
+               const float* gain_db, uint32_t lost_sets) {
     if (!active()) return;
     const int first = g_first.load(std::memory_order_relaxed), count = g_count.load(std::memory_order_relaxed);
     const int sel = g_sel.load(std::memory_order_relaxed);
@@ -263,6 +264,7 @@ void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, bool nois
     c.n = samples;
     c.channels = channels;
     c.skip = noise || retuning;
+    c.lost_sets = lost_sets;
     if (sel >= 0 && static_cast<uint32_t>(sel) < channels && sel < MAX_CHANNELS) {
         c.freq_hz = freq_hz[sel];
         c.gain_db = gain_db[sel];
@@ -436,6 +438,13 @@ Result run(const Request& req) {
         if (!c.skip && std::abs(static_cast<double>(c.freq_hz) - r.center_hz) > RETUNE_HZ) {
             r.stopped = "the receiver retuned to " + fmtd(c.freq_hz / 1e6, 4) + " MHz";
             break;
+        }
+        if (c.lost_sets) {
+            // heimdall lost these sets before we had them: a gap here as well (the capture
+            // splices across it, the sidecar counts it like a calibration gap)
+            r.skipped += c.lost_sets;
+            if (got && !in_gap) r.gaps++;
+            in_gap = true;
         }
         if (c.skip || c.iq.empty()) {
             r.skipped++;

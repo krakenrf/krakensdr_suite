@@ -6,12 +6,15 @@
 #include "ldpc.hpp"
 
 #include "ldpc_tables.hpp"
+#include "signals.hpp"
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <random>
+#include <string>
 
 namespace gnss {
 
@@ -371,12 +374,19 @@ bool LdpcGf64::check(const uint8_t* cw) const {
     return true;
 }
 
-int LdpcGf64::decode(const float* llr, uint8_t* cw, int max_iter) const {
+void LdpcGf64::begin(Run& run, const float* llr) const {
     const size_t E = col_.size();
     // messages: probability vectors in float (>= PFLOOR x their max); the arithmetic
     // on them in double (no rounding noise in the transforms, no float underflow in the
     // variable nodes' products)
-    std::vector<float> prior(static_cast<size_t>(n_) * 64), v2c(E * 64), c2v(E * 64);
+    run.prior.assign(static_cast<size_t>(n_) * 64, 0.0f);
+    run.v2c.assign(E * 64, 0.0f);
+    run.c2v.assign(E * 64, 0.0f);
+    run.cw.assign(static_cast<size_t>(n_), 0);
+    run.it = 0;
+    run.result = -2;
+    std::vector<float>& prior = run.prior;
+    uint8_t* cw = run.cw.data();
     double tmp[64];
     const double lfloor = std::log(ldpc_impl::PFLOOR);
     for (int c = 0; c < n_; ++c) {   // log P(a) = -sum of the LLRs of a's one bits
@@ -397,15 +407,26 @@ int LdpcGf64::decode(const float* llr, uint8_t* cw, int max_iter) const {
         ldpc_impl::normalise64(tmp, &prior[static_cast<size_t>(c) * 64]);
         cw[c] = static_cast<uint8_t>(best);
     }
-    if (check(cw)) return 0;
+    if (check(cw)) {
+        run.result = 0;
+        return;
+    }
     for (size_t e = 0; e < E; ++e)
-        std::memcpy(&v2c[e * 64], &prior[static_cast<size_t>(col_[e]) * 64], 64 * sizeof(float));
+        std::memcpy(&run.v2c[e * 64], &run.prior[static_cast<size_t>(col_[e]) * 64], 64 * sizeof(float));
+}
+
+int LdpcGf64::resume(Run& run, int iters, int max_iter) const {
+    if (run.result != -2) return run.result;
+    std::vector<float>&prior = run.prior, &v2c = run.v2c, &c2v = run.c2v;
+    uint8_t* cw = run.cw.data();
+    double tmp[64];
     int wmax = 0;
     for (int r = 0; r < m_; ++r) wmax = std::max(wmax, row_[r + 1] - row_[r]);
     std::vector<double> F(static_cast<size_t>(wmax) * 64), pre(static_cast<size_t>(wmax + 1) * 64),
         suf(static_cast<size_t>(wmax + 1) * 64);
     double o[64];
-    for (int it = 1; it <= max_iter; ++it) {
+    for (int done = 0; done < iters && run.it < max_iter; ++done) {
+        const int it = ++run.it;
         // check nodes: y = h x per edge, the others' xor-convolution in the WHT domain
         for (int r = 0; r < m_; ++r) {
             const int e0 = row_[r], dc = row_[r + 1] - e0;
@@ -453,9 +474,18 @@ int LdpcGf64::decode(const float* llr, uint8_t* cw, int max_iter) const {
                 ldpc_impl::normalise64(o, &v2c[static_cast<size_t>(e) * 64]);
             }
         }
-        if (check(cw)) return it;
+        if (check(cw)) return run.result = it;
     }
-    return -1;
+    if (run.it >= max_iter) run.result = -1;
+    return run.result;
+}
+
+int LdpcGf64::decode(const float* llr, uint8_t* cw, int max_iter) const {
+    Run run;
+    begin(run, llr);
+    resume(run, max_iter, max_iter);
+    std::memcpy(cw, run.cw.data(), static_cast<size_t>(n_));
+    return run.result;
 }
 
 const LdpcGf64& ldpc_bcnav1(int sf) {
@@ -525,9 +555,9 @@ void bcnav1_encode(int prn, int soh, const uint8_t* sf2_576, const uint8_t* sf3_
     bcnav1_interleave(b2, b3, sym1800 + 72);
 }
 
-FrameResult bcnav1_decode(const float* soft1800, uint8_t* sf2_600, uint8_t* sf3_264, int prn, float llr_scale,
-                          int max_iter) {
-    FrameResult r;
+void bcnav1_begin(Bcnav1Run& b, const float* soft1800, int prn, float llr_scale) {
+    FrameResult& r = b.r;
+    r = FrameResult{};
     if (prn > 0) {
         r.prn = prn;
     } else {
@@ -537,21 +567,112 @@ FrameResult bcnav1_decode(const float* soft1800, uint8_t* sf2_600, uint8_t* sf3_
     r.sf1 = soh.value;
     r.sf1_corr = soh.corr;
     r.sf1_margin = soh.margin;
-    std::vector<float> l(1728), d2(1200), d3(528);
+    std::vector<float> l(1728);
+    b.d2.assign(1200, 0.0f);
+    b.d3.assign(528, 0.0f);
     ldpc_impl::frame_llr(soft1800 + 72, 1728, llr_scale, l.data());
-    bcnav1_deinterleave(l.data(), d2.data(), d3.data());
-    uint8_t c2[200], c3[88], b2[1200], b3[528];
-    r.it2 = ldpc_bcnav1(2).decode(d2.data(), c2, max_iter);
-    ldpc_impl::to_bits(c2, 200, b2);
-    r.corr2 = ldpc_impl::agreement(d2.data(), b2, 1200);
-    std::memcpy(sf2_600, b2, 600);
-    r.ok2 = ldpc_impl::subframe_ok(r.it2, sf2_600, 576, r.corr2);
-    r.it3 = ldpc_bcnav1(3).decode(d3.data(), c3, max_iter);
-    ldpc_impl::to_bits(c3, 88, b3);
-    r.corr3 = ldpc_impl::agreement(d3.data(), b3, 528);
-    std::memcpy(sf3_264, b3, 264);
-    r.ok3 = ldpc_impl::subframe_ok(r.it3, sf3_264, 240, r.corr3);
-    return r;
+    bcnav1_deinterleave(l.data(), b.d2.data(), b.d3.data());
+    ldpc_bcnav1(2).begin(b.s2, b.d2.data());
+    ldpc_bcnav1(3).begin(b.s3, b.d3.data());
+    b.phase = 0;
 }
+
+bool bcnav1_resume(Bcnav1Run& b, int iters, int max_iter) {
+    FrameResult& r = b.r;
+    if (b.phase == 0) {
+        const int it0 = b.s2.it;
+        if (ldpc_bcnav1(2).resume(b.s2, iters, max_iter) == -2) return false;
+        iters -= b.s2.it - it0;
+        uint8_t b2[1200];
+        ldpc_impl::to_bits(b.s2.cw.data(), 200, b2);
+        r.it2 = b.s2.result;
+        r.corr2 = ldpc_impl::agreement(b.d2.data(), b2, 1200);
+        std::memcpy(b.sf2, b2, 600);
+        r.ok2 = ldpc_impl::subframe_ok(r.it2, b.sf2, 576, r.corr2);
+        b.phase = 1;
+        if (iters <= 0) return false;   // (subframe 3 on the next call)
+    }
+    if (b.phase == 2) return true;
+    if (ldpc_bcnav1(3).resume(b.s3, iters, max_iter) == -2) return false;
+    uint8_t b3[528];
+    ldpc_impl::to_bits(b.s3.cw.data(), 88, b3);
+    r.it3 = b.s3.result;
+    r.corr3 = ldpc_impl::agreement(b.d3.data(), b3, 528);
+    std::memcpy(b.sf3, b3, 264);
+    r.ok3 = ldpc_impl::subframe_ok(r.it3, b.sf3, 240, r.corr3);
+    b.phase = 2;
+    return true;
+}
+
+FrameResult bcnav1_decode(const float* soft1800, uint8_t* sf2_600, uint8_t* sf3_264, int prn, float llr_scale,
+                          int max_iter) {
+    Bcnav1Run b;
+    bcnav1_begin(b, soft1800, prn, llr_scale);
+    while (!bcnav1_resume(b, max_iter, max_iter)) {
+    }
+    std::memcpy(sf2_600, b.sf2, 600);
+    std::memcpy(sf3_264, b.sf3, 264);
+    return b.r;
+}
+
+namespace {
+// the sliced decode (bcnav1_begin / resume) against one call: random B-CNAV1 frames through AWGN at
+// Es/N0 -3..+1 dB (the decode threshold: some fail, some need tens of iterations), every fourth with
+// 50-300 symbols erased - in slices of 1, 3, 8 (nav_bcnav1's B1C_SLICE) and 10 iterations the same
+// ok / iterations / bits as one call, no call over its slice, every clean frame at >= -1 dB decoded
+// with the bits sent, and the decode exercised: failures and decodes past one slice
+bool slices_selftest(std::string* why) {
+    std::mt19937_64 rng(1800);
+    std::normal_distribution<double> G(0, 1);
+    const int N = 40;
+    int diff = 0, fails = 0, long_ok = 0, ok = 0, over = 0, wrong = 0;
+    for (int f = 0; f < N; f++) {
+        uint8_t sf2[576], sf3[240], sym[1800];
+        for (auto& b : sf2) b = rng() & 1;
+        for (auto& b : sf3) b = rng() & 1;
+        bcnav1_encode(30, f % 200, sf2, sf3, sym);
+        const double esn0 = -3.0 + 4.0 * f / (N - 1), sg = std::sqrt(0.5 / std::pow(10, esn0 / 10));
+        std::vector<float> y(1800);
+        for (int i = 0; i < 1800; i++) y[static_cast<size_t>(i)] = static_cast<float>((sym[i] ? -1.0 : 1.0) + sg * G(rng));
+        if (f % 4 == 0) {
+            const int a = static_cast<int>(rng() % 1500), n = 50 + static_cast<int>(rng() % 250);
+            for (int i = a; i < a + n && i < 1800; i++) y[static_cast<size_t>(i)] = 0;
+        }
+        uint8_t o2[600] = {}, o3[264] = {};
+        const FrameResult r = bcnav1_decode(y.data(), o2, o3, 30, 0, 50);
+        if (esn0 >= -1 && f % 4 != 0) {   // (the bits sent: subframe 2's 576, subframe 3's 240 - each with its CRC)
+            bool same = r.ok2 && r.ok3;
+            for (int i = 0; i < 576 && same; i++) same = o2[i] == sf2[i];
+            for (int i = 0; i < 240 && same; i++) same = o3[i] == sf3[i];
+            wrong += !same;
+        }
+        fails += !r.ok2 && !r.ok3;
+        ok += r.ok2 || r.ok3;
+        long_ok += (r.ok2 && r.it2 > 8) || (r.ok3 && r.it3 > 8);
+        for (int sl : {1, 3, 8, 10}) {
+            Bcnav1Run b;
+            bcnav1_begin(b, y.data(), 30, 0);
+            int calls = 0;
+            for (;;) {
+                const int it0 = std::max(b.s2.it, 0) + std::max(b.s3.it, 0);
+                const bool done = bcnav1_resume(b, sl, 50);
+                over += std::max(b.s2.it, 0) + std::max(b.s3.it, 0) - it0 > sl;
+                if (done) break;
+                calls++;
+            }
+            const FrameResult& q = b.r;
+            if (q.ok2 != r.ok2 || q.ok3 != r.ok3 || q.it2 != r.it2 || q.it3 != r.it3 || std::memcmp(b.sf2, o2, 600) != 0 ||
+                std::memcmp(b.sf3, o3, 264) != 0 || calls > (100 + sl - 1) / sl + 2)
+                diff++;
+        }
+    }
+    *why = "B-CNAV1 decode in slices of 1 / 3 / 8 / 10 iterations vs one call: " + std::to_string(diff) + " differences over " +
+           std::to_string(N) + " frames (" + std::to_string(ok) + " decoded, " + std::to_string(long_ok) + " past 8 iterations, " +
+           std::to_string(fails) + " failed), " + std::to_string(over) + " calls over their slice, " + std::to_string(wrong) +
+           " clean frames at >= -1 dB not decoded as sent";
+    return diff == 0 && over == 0 && wrong == 0 && fails >= 3 && long_ok >= 1 && ok >= N / 2;
+}
+const SelftestReg st_ldpc_slices("ldpc_slices", slices_selftest);
+}  // namespace
 
 }  // namespace gnss

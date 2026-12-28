@@ -168,9 +168,25 @@ private:
         pol_ = sh.pol[key] = pol;
         Cnav2Sf2 s;
         cnav2_sf2_decode(sf2, &s);
-        const double tf = cnav2_frame_tow(s.itow, r.sf1);
+        double tf = cnav2_frame_tow(s.itow, r.sf1);
+        // the TOI (BCH, no CRC over it) only when clear against the frame's level (fec.hpp
+        // word_clear: erased symbols count nothing); else the time runs on - none taken from it
+        uint8_t tw[52];
+        l1c_toi_encode(r.sf1, tw);
+        const bool toi_clear = word_clear(tw, soft.data(), 52, typical_amp(soft.data(), 1800)) >= 0.6f;
+        if (!have_time_ && !toi_clear) return;
         if (have_time_) {
             const double pred = std::fmod(ref_t_ + static_cast<double>(kf - ref_k_) * 0.010, WEEK_S);
+            if (!toi_clear) tf = pred;
+            // the TOI word inverted whole is another TOI's - 256 off (its 9th bit inverts the
+            // rest, IS-GPS-800J 3.2.3.2): a half-cycle slip between subframes 1 and 2 reads the
+            // TOI so while subframe 2 decodes upright. The one that continues the time is it
+            if (std::fabs(wrap_week(cnav2_frame_tow(s.itow, r.sf1 ^ 256) - pred)) <= 0.0005) {
+                tf = pred;
+                r.sf1 ^= 256;
+                ctx->log.push_back(sat_name(key) + "-L1C: CNAV-2 TOI read inverted (" + std::to_string(r.sf1 ^ 256) + " for " +
+                                   std::to_string(r.sf1) + ") - its subframe 1's polarity was the other");
+            }
             const double dt = wrap_week(tf - pred);
             if (std::fabs(dt) > 0.0005) {
                 time_jumps++;

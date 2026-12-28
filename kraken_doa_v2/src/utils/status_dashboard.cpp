@@ -3,6 +3,7 @@
 #include "globals.hpp"
 #include "sweep.hpp"
 #include "config.hpp"
+#include "net_ports.hpp"
 #include "utils/log_sanitize.hpp"
 #include "channel_manager.hpp"
 #include "decimator_manager.hpp"
@@ -228,7 +229,7 @@ string web_url() {
         // gethostname on Linux; Windows: the computer's DNS host name
         string host = platform::host_name();
         if (host.empty()) host = "localhost";
-        return "https://" + host + ":" + to_string(WEB_PORT);
+        return "https://" + host + ":" + to_string(net_ports::web());
     }();
     return url;
 }
@@ -342,7 +343,7 @@ void render_loading() {
           << (connected
                 ? string(col::GRN) + "connected \xe2\x80\x94 waiting for first data\xe2\x80\xa6" + col::RST
                 : string(col::YEL) + "connecting to Heimdall server (port " +
-                      to_string(TCP_DATA_PORT) + ")\xe2\x80\xa6" + col::RST);
+                      to_string(net_ports::heimdall_data()) + ")\xe2\x80\xa6" + col::RST);
         add(o.str());
     }
     add(label("WEB UI") + string(col::BOLD) + col::CYN + web_url() + col::RST);
@@ -474,10 +475,14 @@ void render() {
     {
         ostringstream o;
         o << label("NETWORK")
-          << dot(data_client.is_connected()) << col::DIM << " data:" << col::RST << TCP_DATA_PORT << "  "
-          << dot(control_client.is_connected()) << col::DIM << " ctrl:" << col::RST << TCP_CONTROL_PORT << "   "
+          << dot(data_client.is_connected()) << col::DIM << " data:" << col::RST << net_ports::heimdall_data()
+          // how heimdall's samples get here
+          << (!data_client.is_connected() ? string()
+              : DataReceiver::samples_via_shm() ? string(" ") + col::GRN + "shared memory" + col::RST : string(" TCP"))
+          << "  "
+          << dot(control_client.is_connected()) << col::DIM << " ctrl:" << col::RST << net_ports::heimdall_control() << "   "
           << col::DIM << "clients " << col::RST << col::BOLD << ws_client_count.load() << col::RST
-          << col::DIM << " wss:" << WEB_PORT << " http:" << DOA_HTTP_PORT << col::RST;
+          << col::DIM << " wss:" << net_ports::web() << " http:" << net_ports::doa_http() << col::RST;
         add(o.str());
     }
 
@@ -526,7 +531,10 @@ void render() {
           << col::DIM << "  dropF " << col::RST
           << (rb.packets_dropped_full ? col::YEL : col::DIM) << rb.packets_dropped_full << col::RST
           << col::DIM << " dropS " << col::RST
-          << (rb.packets_dropped_stale ? col::YEL : col::DIM) << rb.packets_dropped_stale << col::RST;
+          << (rb.packets_dropped_stale ? col::YEL : col::DIM) << rb.packets_dropped_stale << col::RST
+          // whole sets heimdall told missing in its stream (its drops, not ours)
+          << col::DIM << " dropH " << col::RST
+          << (rb.sets_dropped_upstream ? col::YEL : col::DIM) << rb.sets_dropped_upstream << col::RST;
         add(o.str());
     }
 

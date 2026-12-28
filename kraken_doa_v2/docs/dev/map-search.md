@@ -35,11 +35,17 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   📍 markers (name, notes, their frequencies' names / MHz / tones), decoder
   map points, the assistant's map points, OSM masts (layer on), viewshed
   sites - picked = selected (`mkSelect`, `mapSel`), no pin
-- OpenStreetMap's Nominatim (`srchOnline`, `SRCH_URL` jsonv2, limit 10,
+- OpenStreetMap's Nominatim (`srchOnline`, jsonv2, limit 10,
   `viewbox` = the view, >= 0.2° across, not bounded; none below zoom 4) BY
   THE BROWSER, like tiles / masts: only on Enter / the 🌐 row (its usage
   policy: no autocomplete), >= `SRCH_GAP_MS` 1100 ms apart (a newer search
-  drops the older one's answer - `srchSeq`), kept per text + the view's
+  drops the older one's answer - `srchSeq`). Since 2026-12-16 the address
+  is `offGeoUrl()` (Setup Settings -> Map "Place search", default
+  Nominatim's: its policy asks that it can be changed without a new
+  version) and the pace `offGeoSlot()` - ONE pace for this search and
+  Offline maps -> Download a map's place search together (the policy's one
+  request a second is per application); `credentials: 'omit'`,
+  `redirect: 'manual'` (*offline-maps.md* sections 9.8, 12). Kept per text + the view's
   centre to the degree (`srchCache`, 100); offline / 429 / HTTP errors
   said in the list (`srchMsg`). Rows (`srchOsmRow`): name, type + address,
   bounding box (fitted - `srchFitBox`, across 180° too - else zoom 17),

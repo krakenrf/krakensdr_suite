@@ -38,7 +38,6 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -55,6 +54,10 @@ constexpr int MAX_CHARS = HDR + MAX_TEXT + 1 + 2 + 4;   // + suffix + BCS, a lit
 constexpr int MAX_BAD = 4;     // parity errors repaired per block (a few CRC trials each)
 constexpr uint8_t ETX = 0x83, ETB = 0x97;   // on air, with the odd parity bit
 constexpr uint8_t SOH = 0x01;
+// an aircraft / ground station not heard for this long is forgotten; more than
+// MAX_ROWS: the least recently heard goes
+constexpr double FORGET_S = 86400;
+constexpr size_t MAX_ROWS = 2000;
 using acars::DEL;
 using acars::NAK;
 
@@ -192,9 +195,15 @@ private:
 
     // counters, aircraft, multi-block messages
     long blocks_ = 0, downs_ = 0, ups_ = 0, repaired_blocks_ = 0;
-    std::set<std::string> aircraft_;
-    struct Row { std::string flight, label, text; long blocks = 0; };
+    long heard_ = 0;   // aircraft heard (one forgotten since counts again)
+    struct Row {
+        std::string flight, label, text;
+        long blocks = 0;
+        double last = 0;     // host.time() of its last block
+        bool sent = false;   // the aircraft itself was heard (not only called by a ground station)
+    };
     std::map<std::string, Row> rows_;
+    double forget_t_ = 0;
     struct Pending { std::string label, flight, text; char last_bid = 0; int blocks = 0; double t = 0; };
     std::map<std::string, Pending> pending_;
 
@@ -335,7 +344,6 @@ private:
         std::string key;
         if (b.down && !reg.empty()) {
             key = reg;
-            aircraft_.insert(reg);
             talker(reg, flight.empty() ? "label " + lab : kp::printable(flight), start, end, off);
         } else if (sq) {
             key = "GS " + iata;
@@ -372,7 +380,7 @@ private:
 
         host.fact("Blocks", std::to_string(blocks_) + " (" + std::to_string(downs_) + " down, " + std::to_string(ups_) + " up)");
         if (repaired_blocks_) host.fact("Repaired blocks", std::to_string(repaired_blocks_));
-        host.fact("Aircraft heard", std::to_string(aircraft_.size()));
+        host.fact("Aircraft heard", std::to_string(heard_));
         if (b.down && !reg.empty()) {
             host.fact("Last aircraft", reg + (flight.empty() ? "" : " (" + kp::printable(flight) + ")"));
         }
@@ -383,7 +391,13 @@ private:
 
     void row(const std::string& key, const acars::Block& b, const std::string& flight, const std::string& lab,
              const std::string& txt, float off) {
+        forget_old(key);
         Row& r = rows_[key];
+        r.last = host.time();
+        if (b.down && !r.sent) {
+            r.sent = true;
+            heard_++;
+        }
         r.blocks++;
         if (!flight.empty()) r.flight = flight;
         r.label = lab;
@@ -397,7 +411,23 @@ private:
             {"Carrier offset", o}};
         if (!r.text.empty()) det.push_back({"Last text", r.text.substr(0, 400)});
         host.table_detail(key, det);
-        if (rows_.size() > 2000) rows_.erase(rows_.begin());   // a long run: bounded
+    }
+
+    // a long run stays bounded: makes room for key's row
+    void forget_old(const std::string& key) {
+        const double t = host.time();
+        auto drop = [&](std::map<std::string, Row>::iterator it) {
+            host.table_remove(it->first);
+            return rows_.erase(it);
+        };
+        if (t - forget_t_ >= 60) {
+            forget_t_ = t;
+            for (auto it = rows_.begin(); it != rows_.end();)
+                it = t - it->second.last > FORGET_S ? drop(it) : std::next(it);
+        }
+        if (rows_.size() < MAX_ROWS || rows_.count(key)) return;
+        drop(std::min_element(rows_.begin(), rows_.end(),
+                              [](const auto& a, const auto& b) { return a.second.last < b.second.last; }));
     }
 
     // A message of several blocks (ETB on all but the last): put together
@@ -437,8 +467,8 @@ private:
 KRAKEN_PLUGIN(Acars, {.id = "acars",
                       .name = "ACARS (VHF 2400 bit/s)",
                       .category = "Aviation",
-                      .description = "Aircraft datalink on VHF AM (129-137 MHz, ARINC 618): 2400 bit/s MSK, "
-                                     "registrations, flight IDs, labels, message text; a DoA per aircraft",
+                      .description = "Aircraft datalink on VHF AM (129-137 MHz): registrations, flight IDs, "
+                                     "message text; a DoA per aircraft",
                       .version = "1.0",
                       .sample_rate = FS,
                       .min_vfo_rate = 12500,

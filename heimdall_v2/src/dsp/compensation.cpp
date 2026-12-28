@@ -1,6 +1,8 @@
 #include "compensation.hpp"
 #include "fft_plan.hpp"
 #include "per_bin_wls.hpp"
+#include "manual_calibration.hpp"
+#include "lag_shift.hpp"
 #include <iomanip>
 #include <sstream>
 #include "../sdr/sdr_device.hpp"
@@ -42,8 +44,15 @@ static void complete_phase_calibration_locked() {
     // C5: calibration done - restore the wide L2-raw cap for the steady-state cushion.
     l2_raw_cap.store(L2_RAW_MAX, std::memory_order_relaxed);
 
-    // A fresh convergence supersedes any stale-calibration flag (--kerberos).
-    kerberos_cal_stale.store(false, std::memory_order_release);
+    // A fresh convergence supersedes any stale-calibration flag (manual calibration).
+    manual_cal_stale.store(false, std::memory_order_release);
+
+    // A manual step (phase / full) restores the noise source and the FFT
+    // graphs to what the user had before it, when it ends (manual_cal_tick)
+    if (manual_step_owns_phase()) {
+        std::cout << "Phase: manual step - noise source and FFT left to the step" << std::endl;
+        return;
+    }
 
     set_bias_tee_all_devices(false, devices);
 
@@ -76,15 +85,15 @@ static void proceed_after_scalar_convergence_locked() {
 // |f| <= FIT_BAND, CH0 a delta at DELAY (the conversion runs it as a plain
 // delay). Runs once, on a lag-compensation thread, after the measurement window
 // completes (single reader; the correlation thread has stopped writing). Writes
-// eq_coeff only - the caller publishes it (generation, then the single `ready`
-// flag, under state_mutex after verifying no recalibration intervened) and
+// `out` only - the caller publishes it (PerBinCalibration::publish, under
+// state_mutex after verifying no recalibration intervened) and
 // re-measures the band-average phase on the equalized stream (fold_after_eq).
 // The logged band-average phase per channel is the fit's own (pairwise)
 // prediction of how far the EQ moves it; the eigenvector reading moved by
 // more (the clipped noise source), hence the fold. Returns false when the
 // design refuses (logged with the reason; e.g. too few frequency groups above
 // the gate): the calibration then finishes without the EQ.
-static bool design_per_bin_equalizers() {
+static bool design_per_bin_equalizers(PerBinCalibration::Taps& out) {
     constexpr int L = PerBinCalibration::FIR_LEN;
     const int nch = std::min(per_bin_cal.num_channels, static_cast<int>(devices.size()));
     if (nch <= 0 || per_bin_cal.num_bins != CORRELATION_SIZE) return false;
@@ -101,7 +110,7 @@ static bool design_per_bin_equalizers() {
             if (!dev) continue;
             std::complex<double> dc(0.0, 0.0);
             for (int n = 0; n < L; n++) {
-                dev->eq_coeff[n] = Complex(static_cast<float>(taps[ch][n].real()), static_cast<float>(taps[ch][n].imag()));
+                out[ch][n] = Complex(static_cast<float>(taps[ch][n].real()), static_cast<float>(taps[ch][n].imag()));
                 dc += taps[ch][n];
             }
             const double off = ch < static_cast<int>(info.band_phase_deg.size()) ? info.band_phase_deg[ch] : 0.0;
@@ -396,11 +405,12 @@ void set_calibration_hold(int hold_ms) {
 }
 
 void recovery_settings_changed_locked(const char* what) {
-    if (!recovery_in_progress.load(std::memory_order_acquire)) return;
+    // (a manual phase / full step is a calibration in progress too)
+    if (!recovery_in_progress.load(std::memory_order_acquire) && !manual_step_owns_phase()) return;
     const auto st = phase_compensation->state;
     if (st == PhaseCompensatorState::WAITING_FOR_LAG_COMPLETION ||
         st == PhaseCompensatorState::CONVERGED) {
-        std::cout << what << " during coherence recovery - covered by the full recal" << std::endl;
+        std::cout << what << " during a full recalibration - covered by it" << std::endl;
         return;
     }
     reset_phase_state_locked(PhaseCompensatorState::MEASURING_INITIAL_PHASE);
@@ -413,25 +423,44 @@ void recovery_settings_changed_locked(const char* what) {
 }
 
 void recovery_settings_changed(const char* what) {
-    if (!phase_compensation || !recovery_in_progress.load(std::memory_order_acquire)) return;
+    if (!phase_compensation ||
+        (!recovery_in_progress.load(std::memory_order_acquire) && !manual_step_owns_phase())) return;
     std::lock_guard<std::mutex> lock(phase_compensation->state_mutex);
     recovery_settings_changed_locked(what);
 }
 
+std::string cal_check_json() {
+    static const char* const results[] = {"none", "ok", "drifted", "no_verdict"};
+    const int r = std::clamp(last_cal_check_result.load(std::memory_order_relaxed), 0, 3);
+    char nums[96];
+    std::snprintf(nums, sizeof(nums), ",\"lag\":%.3f,\"phase\":%.2f",
+                  last_cal_check_lag.load(std::memory_order_relaxed),
+                  last_cal_check_phase.load(std::memory_order_relaxed));
+    return std::string("{\"result\":\"") + results[r] + "\"" + nums + ",\"running\":" +
+           ((cal_check_running.load() || calibration_check_requested.load()) ? "true" : "false") + "}";
+}
+
 void begin_retune_cooldown(const char* what) {
-    // --kerberos: no automatic recalibration after a settings change (the
-    // noise couples into the connected antennas). Keep the old compensation
-    // applied - approximately valid nearby - and mark it STALE for the UIs.
-    // Owned here so EVERY caller (frequency, gain, mixer side, antenna ring)
-    // gets it; gain/side/ring used to run the cooldown, wiping the manual
-    // calibration and parking the machine in WAITING_FOR_STABILITY for good.
-    if (kerberos_manual_cal_only()) {
+    // Manual calibration (--kerberos, manual mode): no automatic
+    // recalibration after a settings change (--kerberos: the noise couples
+    // into the connected antennas). Keep the old compensation applied -
+    // approximately valid nearby - and mark it STALE for the UIs. Owned here
+    // so EVERY caller (frequency, gain, mixer side, antenna ring) gets it;
+    // gain/side/ring used to run the cooldown, wiping the manual calibration
+    // and parking the machine in WAITING_FOR_STABILITY for good.
+    if (manual_cal_only()) {
+        lag_shift_cancel(what);   // a lag shift running: its registers back to 0
+        manual_cal_note_settings_changed();
         if (get_phase_compensation_state() == PhaseCompensatorState::CONVERGED) {
-            kerberos_cal_stale.store(true, std::memory_order_release);
-            std::cerr << "KerberosSDR: " << what << " - calibration is STALE. "
-                         "Disconnect antennas and press Recalibrate." << std::endl;
+            manual_cal_stale.store(true, std::memory_order_release);
+            if (kerberos_manual_cal_only())
+                std::cerr << "KerberosSDR: " << what << " - calibration is STALE. "
+                             "Disconnect antennas and press Recalibrate." << std::endl;
+            else
+                std::cerr << "Manual calibration: " << what << " - calibration is STALE "
+                             "(run the phase step or the full step)" << std::endl;
         }
-        recovery_settings_changed(what);  // a manual recal running: restart its phase stage
+        recovery_settings_changed(what);  // a manual recal / step running: restart its phase stage
         return;
     }
 
@@ -490,7 +519,7 @@ void reset_lag_compensation_all_channels() {
             // ~357 ppm of sample-clock skew until its L1 overflowed.
             if (device->compensation.servo_counts != 0) {
                 std::lock_guard<std::recursive_mutex> io(device_io_mutex);
-                if (device->dev) rtlsdr_set_sample_freq_correction_f(device->dev, 0.0f);
+                write_sample_clock_corr(*device, 0.0f);
                 device->compensation.servo_counts = 0;
             }
             device->compensation.state = LagCompensatorState::MEASURING;
@@ -509,59 +538,13 @@ void reset_lag_compensation_all_channels() {
     clear_l1_buffer();
 }
 
-const char* kerberos_calibration_state() {
-    if (recovery_in_progress.load(std::memory_order_acquire)) return "calibrating";
-    if (get_phase_compensation_state() == PhaseCompensatorState::CONVERGED) {
-        return kerberos_cal_stale.load(std::memory_order_acquire) ? "stale" : "calibrated";
-    }
-    return "uncalibrated";
-}
-
-// --kerberos: park in the uncalibrated idle state (see compensation.hpp).
-// Mirrors the watchdog's 120s-abort end state: with FFT disabled the
-// correlation feeds zeroed phases, so neither the lag servo nor the phase
-// machine can converge (or latch a bogus calibration) until a manual
-// recalibration re-enables everything through recover_coherence(true).
-void kerberos_enter_uncalibrated(const char* reason) {
-    set_bias_tee_all_devices(false, devices);
-    // Parked, not calibrating: the steady-state L2-raw cushion (C5). The boot
-    // value is the tight calibration cap, which otherwise stayed for the whole
-    // uncalibrated run.
-    l2_raw_cap.store(L2_RAW_MAX, std::memory_order_relaxed);
-
-    reset_lag_compensation_all_channels();  // lag -> MEASURING + L1/L2 flush
-    for (const auto& device : devices) {
-        if (device) {
-            std::lock_guard<std::mutex> lock(device->compensation_mutex);
-            device->compensation.initial_calibration_complete = false;
-        }
-    }
-
-    if (phase_compensation) {
-        std::lock_guard<std::mutex> lock(phase_compensation->state_mutex);
-        reset_phase_state_locked(PhaseCompensatorState::WAITING_FOR_LAG_COMPLETION);
-    }
-
-    {
-        std::lock_guard<std::mutex> fl(fft_control.control_mutex);
-        fft_control.fft_enabled = false;
-        fft_control.auto_disabled = true;
-        fft_control.user_override = false;
-    }
-
-    kerberos_cal_stale.store(false, std::memory_order_release);
-
-    std::cerr << "KerberosSDR: UNCALIBRATED (" << reason
-              << "). Disconnect all antennas, then press Recalibrate in the web UI."
-              << std::endl;
-}
-
 // Full coherence recovery after a detected desync. This is the heavy, robust
 // path: it re-engages the noise source and re-runs lag+phase calibration from
 // the startup state - the only recovery guaranteed to fix an arbitrary
 // full-packet slip (phase compensation cannot represent it, and a locked lag
 // state will not re-measure on its own). Runs only on the watchdog thread.
 void recover_coherence(bool manual) {
+    lag_shift_cancel("a recalibration started");   // a running lag shift stops (registers 0)
     // Under state_mutex: begin_retune_cooldown / the periodic check's restore
     // test the flag under it and then switch the noise source off - set
     // outside it, one could pass the test just before the recovery started and
@@ -581,8 +564,14 @@ void recover_coherence(bool manual) {
     // uncalibrated idle state; the user recalibrates manually. A manual
     // trigger (FORCE_RECAL - the user confirmed the antennas are off) runs
     // the normal full recalibration below.
-    if (kerberos_manual_cal_only() && !manual) {
-        kerberos_enter_uncalibrated("coherence lost or devices reconfigured");
+    // Manual calibration mode likewise for every trigger in coherent mode
+    // (outside it: the flush-only path below, as in auto mode): the flush
+    // re-pairs the streams (data integrity), nothing recalibrates; the user's
+    // noise source and FFT graphs stay (the watchdog turns a FORCE_RECAL there
+    // into the manual full step instead of calling this).
+    if ((kerberos_manual_cal_only() && !manual) ||
+        (manual_calibration_mode() && operating_mode.load() == OperatingMode::COHERENT)) {
+        manual_enter_uncalibrated("coherence lost - streams flushed and re-paired, calibration reset");
         recovery_in_progress.store(false, std::memory_order_release);
         return;
     }
@@ -668,15 +657,70 @@ void recover_coherence(bool manual) {
               << ": recalibration armed (lag -> phase). DF output is invalid until reconverged." << std::endl;
 }
 
+// Every active dongle delivered a packet within the last STREAM_SILENT_MS.
+static constexpr int64_t STREAM_SILENT_MS = 100;   // (a packet is 6.8 ms)
+
+static bool streams_delivering() {
+    const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const int n = std::min(active_num_elements.load(), static_cast<int>(devices.size()));
+    for (int i = 0; i < n; i++)
+        if (devices[i] && now - devices[i]->last_arrival_ns.load(std::memory_order_acquire) >
+                              STREAM_SILENT_MS * 1'000'000LL) return false;
+    return true;
+}
+
+// The longest a channel has been acquiring its lag without any correlation peak
+// (seconds of servoing; 0 = every acquiring channel sees one): its stream is a
+// packet or more off, and no servo pulls that in. The median of the last
+// NO_PEAK_RECENT readings, so neither a stale set nor one bad reading counts.
+static constexpr int NO_PEAK_RECENT = 12;
+static_assert(NO_PEAK_RECENT <= LAG_NO_PEAK_READINGS);
+
+static float longest_without_peak(int* channel) {
+    const auto now = std::chrono::steady_clock::now();
+    const int n = std::min(active_num_elements.load(), static_cast<int>(devices.size()));
+    float longest = 0.0f;
+    for (int i = 0; i < n; i++) {
+        if (!devices[i] || i == REF_CHANNEL) continue;
+        std::lock_guard<std::mutex> lock(devices[i]->compensation_mutex);
+        const auto& comp = devices[i]->compensation;
+        if (comp.state != LagCompensatorState::SERVOING || comp.peak_ring_count < NO_PEAK_RECENT ||
+            now - comp.acq_last_reading > std::chrono::seconds(1)) continue;   // (FFT off, noise off: no reading)
+        float r[NO_PEAK_RECENT];
+        for (int k = 0; k < NO_PEAK_RECENT; k++)
+            r[k] = comp.peak_ratio_ring[(comp.peak_ring_count - 1 - k) % LAG_NO_PEAK_READINGS];
+        std::nth_element(r, r + NO_PEAK_RECENT / 2, r + NO_PEAK_RECENT);
+        if (r[NO_PEAK_RECENT / 2] < LAG_NO_PEAK_RATIO && comp.acq_active_s > longest) {
+            longest = comp.acq_active_s;
+            *channel = i;
+        }
+    }
+    return longest;
+}
+
 // Watchdog thread: drives coherence recovery off the coherence_lost flag.
 // Debounced so it runs only one recovery at a time, but an event that fires
 // DURING a recovery is NOT lost - it is peeked (not consumed) and acted on once
-// the current recovery finishes. A recovery that never converges is force-aborted
+// the current recovery finishes. Except in a calibrating recovery whose flush can't
+// have paired the streams - a dongle silent during it, or a loss since it began:
+// the silent dongle comes back whole packets off, no lag servo can pull that in,
+// and the recovery would only end at its cap. It starts over as soon as every
+// dongle has delivered for RECOVERY_RESTART_STEADY. So does one that coherent mode
+// was left during (a dongle silent at its flush may have come back meanwhile), once
+// the mode is back, and - after 1 s, then 2, 4 ... s of servoing, within the same
+// 120 s cap - one with a channel that has no correlation peak: a flush on a busy
+// computer can cut the streams a packet apart. A recovery that never converges is force-aborted
 // after a cap, with the noise source switched back off so a wedged recal can't
 // leave it energized on the good channels.
 void coherence_watchdog() {
     std::cout << "Coherence watchdog started" << std::endl;
     std::chrono::steady_clock::time_point recovery_started{};
+    bool recovery_forced = false;    // the running recovery's trigger (recover_coherence's argument)
+    bool recovery_unpaired = false;  // its flush can't have paired the streams
+    std::chrono::steady_clock::time_point last_silent{};
+    float no_peak_patience = 1.0f;   // s of servoing without a peak before the streams are paired again
+    constexpr auto RECOVERY_RESTART_STEADY = std::chrono::milliseconds(200);   // soon: a servo on noise walks its channel off
 
     while (global_running) {
         // Hold off entirely while an element-count reconfiguration owns the
@@ -743,14 +787,79 @@ void coherence_watchdog() {
             forced = force_recalibration.exchange(false, std::memory_order_acq_rel);
         }
 
+        // (never on a calibration the user runs step by step: a manual step says so itself)
+        const bool calibrates = operating_mode.load() == OperatingMode::COHERENT && !discrete_scanner.enabled.load() &&
+                                !calibration_held() && !manual_calibration_mode() &&
+                                bias_tee_enabled.load(std::memory_order_acquire);   // (off after the abort above)
+        int peakless = -1;
+        const bool no_peak = calibrates && longest_without_peak(&peakless) >= no_peak_patience;
+        if (!recovering) {
+            recovery_unpaired = false;
+            no_peak_patience = 1.0f;
+            if (no_peak && !coh && !forced && !kerberos_manual_cal_only()) {
+                // (the acquisition at the start or after an element-count change)
+                signal_coherence_lost(("channel " + std::to_string(peakless) + " has no correlation peak: its stream is a packet or more off").c_str());
+                coh = coherence_lost.exchange(false, std::memory_order_acq_rel);
+            }
+        } else if (operating_mode.load() != OperatingMode::COHERENT) {
+            recovery_unpaired = true;
+            last_silent = now;
+        } else if (!discrete_scanner.enabled.load() && !calibration_held()) {
+            if (!streams_delivering()) {
+                recovery_unpaired = true;
+                last_silent = now;
+            }
+            if ((recovery_unpaired || coh) && now - last_silent >= RECOVERY_RESTART_STEADY) {
+                std::cerr << "Coherence watchdog: a dongle was silent or lost samples, or coherent mode was left, during the recovery - "
+                             "every stream delivers now, starting over" << std::endl;
+                // (consumed first: a loss from here on is a new one)
+                coherence_lost.store(false, std::memory_order_release);
+                recovery_started = now;
+                no_peak_patience = 1.0f;
+                recover_coherence(recovery_forced);
+                recovery_unpaired = !streams_delivering();
+                last_silent = std::chrono::steady_clock::now();
+                continue;
+            }
+            if (no_peak && !recovery_unpaired) {
+                std::cerr << "Coherence watchdog: channel " << peakless << " has no correlation peak after "
+                          << no_peak_patience << " s - its stream is a packet or more off, pairing the streams again" << std::endl;
+                no_peak_patience *= 2.0f;   // (recovery_started stays: the 120 s cap ends a channel that never has one)
+                recover_coherence(recovery_forced);
+                last_silent = std::chrono::steady_clock::now();
+                continue;
+            }
+        }
+
+        // Manual calibration mode: a coherence loss flushes and resets
+        // (recover_coherence -> manual_enter_uncalibrated); a FORCE_RECAL /
+        // reset_lag_compensation is the user's full step
+        if ((coh || forced) && !recovering && manual_calibration_mode()) {
+            if (coh) recover_coherence(false);
+            if (forced) {
+                std::string msg;
+                const std::string why = manual_cal_start_step(ManualStep::FULL, msg);
+                if (!why.empty())
+                    std::cerr << "Manual calibration: full recalibration requested - refused: " << why << std::endl;
+            }
+            coh = forced = false;
+        }
+
         if ((coh || forced) && !recovering) {
             if (forced && !coh)
                 std::cout << "Coherence watchdog: forced recalibration requested" << std::endl;
             recovery_started = now;
             // forced == user-requested (FORCE_RECAL): in --kerberos mode that
             // is the only trigger allowed to run the noise-source calibration.
+            recovery_forced = forced;
             recover_coherence(forced);
+            // (a dongle back within a tick of a flush made without it)
+            recovery_unpaired = !streams_delivering();
+            last_silent = std::chrono::steady_clock::now();
         }
+
+        // A manual step: done / failed / timed out / cancelled
+        manual_cal_tick();
 
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
@@ -769,6 +878,14 @@ void coherence_watchdog() {
 // existing post-calibration monitor already computes.
 static void run_calibration_check(CorrelationResult& correlation_result) {
     using namespace std::chrono;
+
+    // Manual calibration mode: the check measures whatever is applied now
+    // (uncalibrated, lag only, calibrated, stale) and only reports - it never
+    // recalibrates there. The steps, the noise switch and Apply / Clear are
+    // refused while it runs, so nothing but a coherence loss, a mode change or
+    // leaving coherent mode can move the state under it.
+    const bool manual_mode = manual_calibration_mode();
+    const auto start_state = get_phase_compensation_state();
 
     // Snapshot what the user already had on.
     const bool noise_was_on = bias_tee_enabled.load();
@@ -796,7 +913,8 @@ static void run_calibration_check(CorrelationResult& correlation_result) {
         return !global_running.load() || recovery_in_progress.load(std::memory_order_acquire) ||
                reconfig_in_progress.load(std::memory_order_acquire) ||
                discrete_scanner.enabled.load() ||  // a scan started mid-check
-               calibration_held();                 // a client's scan searching
+               calibration_held() ||               // a client's scan searching
+               manual_step_running() != ManualStep::NONE;
     };
     auto sleep_slice = [&](milliseconds total) {
         const auto deadline = steady_clock::now() + total;
@@ -819,7 +937,7 @@ static void run_calibration_check(CorrelationResult& correlation_result) {
     const auto deadline = steady_clock::now() + milliseconds(2500);
     while (snapshots < kWantSnapshots && steady_clock::now() < deadline && !preempted()) {
         auto st = get_phase_compensation_state();
-        if (!st || *st != PhaseCompensatorState::CONVERGED) break;  // state changed under us
+        if (!st || st != start_state) break;  // state changed under us (auto: CONVERGED)
         {
             std::lock_guard<std::mutex> lock(correlation_result.data_mutex);
             // Only sets whose phases came from the eigen solve: placeholder
@@ -849,12 +967,22 @@ static void run_calibration_check(CorrelationResult& correlation_result) {
     // calibrating on the live antennas. state_mutex makes the check + restore
     // atomic against a calibration starting in between (same state -> FFT ->
     // device lock order as complete_phase_calibration_locked).
-    bool still_converged = false;
+    // Manual mode: no calibration can take the noise / FFT over (the steps
+    // wait for the check), so restore unless auto mode's recovery took over
+    // or coherent mode was left; a verdict only if the state did not change.
+    bool still_converged = false, restore = false;
     if (phase_compensation) {
         std::lock_guard<std::mutex> sl(phase_compensation->state_mutex);
-        still_converged = phase_compensation->state == PhaseCompensatorState::CONVERGED &&
-                          !recovery_in_progress.load(std::memory_order_acquire);
-        if (still_converged) {
+        if (manual_mode) {
+            restore = manual_calibration_mode() && !recovery_in_progress.load(std::memory_order_acquire) &&
+                      operating_mode.load() == OperatingMode::COHERENT;
+            still_converged = restore && phase_compensation->state == start_state;
+        } else {
+            still_converged = phase_compensation->state == PhaseCompensatorState::CONVERGED &&
+                              !recovery_in_progress.load(std::memory_order_acquire);
+            restore = still_converged;
+        }
+        if (restore) {
             {
                 std::lock_guard<std::mutex> fl(fft_control.control_mutex);
                 if (!fft_was_override) fft_control.user_override = false;
@@ -905,7 +1033,12 @@ static void run_calibration_check(CorrelationResult& correlation_result) {
     last_cal_check_phase = worst_phase;
     last_cal_check_result = bad ? 2 : 1;
 
-    if (bad) {
+    if (bad && manual_mode) {
+        std::cerr << "Calibration check (manual mode): out of tolerance ("
+                  << (bad_lag ? "lag " : "") << (bad_phase ? "phase " : "")
+                  << "; worst |lag|=" << worst_lag << " samp, |phase|=" << worst_phase
+                  << " deg) - reported only, no recalibration in manual mode" << std::endl;
+    } else if (bad) {
         if (bad_lag)   periodic_recal_lag_fail_count.fetch_add(1, std::memory_order_relaxed);
         if (bad_phase) periodic_recal_phase_fail_count.fetch_add(1, std::memory_order_relaxed);
         std::cerr << "Periodic calibration check: DRIFTED ("
@@ -932,8 +1065,16 @@ void periodic_calibration_monitor(CorrelationResult& correlation_result) {
         if (!global_running) break;
 
         // An on-demand check (Check Calibration button): runs even with the
-        // periodic check disabled, under the same conditions
-        const bool manual = calibration_check_requested.exchange(false, std::memory_order_acq_rel);
+        // periodic check disabled, under the same conditions. cal_check_running
+        // is set BEFORE the request is taken: the manual steps / noise switch
+        // test either flag, so none starts in between (cleared on every path
+        // out of this iteration)
+        const bool manual = calibration_check_requested.load(std::memory_order_acquire);
+        if (manual) {
+            cal_check_running = true;
+            calibration_check_requested.store(false, std::memory_order_release);
+        }
+        struct RunningOff { ~RunningOff() { cal_check_running = false; } } running_off;
 
         // Generic RTL-SDR mode: nothing to check (the commands refuse it)
         if (generic_rtlsdr()) {
@@ -952,7 +1093,10 @@ void periodic_calibration_monitor(CorrelationResult& correlation_result) {
             last_check = steady_clock::now();
             continue;
         }
-        if (!manual && !periodic_recal_enabled.load(std::memory_order_relaxed)) {
+        // Manual calibration mode: no periodic check (it would recalibrate);
+        // Check Calibration measures and reports there
+        const bool manual_mode = manual_calibration_mode();
+        if (!manual && (manual_mode || !periodic_recal_enabled.load(std::memory_order_relaxed))) {
             last_check = steady_clock::now();  // hold the timer while disabled
             continue;
         }
@@ -969,7 +1113,8 @@ void periodic_calibration_monitor(CorrelationResult& correlation_result) {
             !recovery_in_progress.load(std::memory_order_acquire) &&
             !reconfig_in_progress.load(std::memory_order_acquire) &&
             !force_recalibration.load(std::memory_order_acquire) &&
-            st && *st == PhaseCompensatorState::CONVERGED;
+            (manual_mode ? manual_step_running() == ManualStep::NONE
+                         : st && *st == PhaseCompensatorState::CONVERGED);
 
         if (!checkable) {
             if (manual) {
@@ -984,9 +1129,16 @@ void periodic_calibration_monitor(CorrelationResult& correlation_result) {
         if (manual || steady_clock::now() - last_check >= minutes(period_min)) {
             if (manual) std::cout << "Calibration check: starting (requested)" << std::endl;
             else std::cout << "Periodic calibration check: starting (every " << period_min << " min)" << std::endl;
+            // manual mode: no step may start while the check runs (and none
+            // runs now) - taken under the manual calibration's mutex
+            if (manual_mode && !manual_cal_try_begin_check()) {
+                if (manual) last_cal_check_result = 3;
+                last_check = steady_clock::now();
+                continue;
+            }
             cal_check_running = true;
             run_calibration_check(correlation_result);
-            cal_check_running = false;
+            if (manual_mode) manual_cal_end_check();
             last_check = steady_clock::now();
         }
     }
@@ -1091,16 +1243,24 @@ bool process_channel_lag_compensation(int channel, float lag, float peak_ratio) 
     // acquire on the live antenna signal and the phase stages then latch a
     // "calibration" against it. A servo caught with the noise off is parked
     // (register zeroed) so it can't hold a clock skew.
-    if (comp.state != LagCompensatorState::CONVERGED && !bias_tee_enabled.load(std::memory_order_acquire)) {
+    // Manual calibration mode: the servo runs only in a sync / full step -
+    // with the noise source and the FFT graphs on it would otherwise acquire
+    // the moment the user switched them on to look at the correlation.
+    const bool noise_off = !bias_tee_enabled.load(std::memory_order_acquire);
+    const bool manual_hold = !manual_lag_acquisition_allowed();
+    if (comp.state != LagCompensatorState::CONVERGED && (noise_off || manual_hold)) {
         if (comp.state == LagCompensatorState::SERVOING && comp.servo_counts != 0) {
             {
                 std::lock_guard<std::recursive_mutex> io(device_io_mutex);
-                if (device->dev) rtlsdr_set_sample_freq_correction_f(device->dev, 0.0f);
+                write_sample_clock_corr(*device, 0.0f);
             }
             comp.servo_counts = 0;
             comp.state = LagCompensatorState::MEASURING;
-            std::cerr << "Channel " << channel << ": noise source off mid-acquisition - "
+            std::cerr << "Channel " << channel << ": "
+                      << (noise_off ? "noise source off" : "manual calibration step ended") << " mid-acquisition - "
                          "lag servo parked (register zeroed)" << std::endl;
+        } else if (manual_hold && comp.state == LagCompensatorState::SERVOING) {
+            comp.state = LagCompensatorState::MEASURING;   // a step ended: the next one re-engages cleanly
         }
         return false;
     }
@@ -1245,7 +1405,7 @@ bool process_channel_lag_compensation(int channel, float lag, float peak_ratio) 
                         // device_io_mutex (innermost): shutdown/reconfiguration
                         // close handles under it
                         std::lock_guard<std::recursive_mutex> io(device_io_mutex);
-                        if (device->dev) rtlsdr_set_sample_freq_correction_f(device->dev, apply * kRegStep);
+                        write_sample_clock_corr(*device, apply * kRegStep);
                     }
                     comp.servo_counts = apply;
                     comp.updates_since_write = 0;
@@ -1287,7 +1447,7 @@ bool process_channel_lag_compensation(int channel, float lag, float peak_ratio) 
             // clock drift (it assumes counts=0).
             {
                 std::lock_guard<std::recursive_mutex> io(device_io_mutex);
-                if (device->dev) rtlsdr_set_sample_freq_correction_f(device->dev, 0.0f);
+                write_sample_clock_corr(*device, 0.0f);
             }
             comp.state = LagCompensatorState::SERVOING;
             comp.servo_update_count = 0;
@@ -1321,8 +1481,11 @@ bool process_channel_lag_compensation(int channel, float lag, float peak_ratio) 
             // together at lock and cleared together by
             // reset_lag_compensation_all_channels(), all under
             // compensation_mutex), so never automatically recalibrate here.
-            // Only log significant drift (throttled per channel).
-            if (std::abs(lag) > comp.convergence_threshold * 2.0f) {
+            // Only log significant drift (throttled per channel) - in manual
+            // mode only on the noise source (the FFT graphs run on the
+            // antennas there too, whose lag readings mean nothing)
+            if (std::abs(lag) > comp.convergence_threshold * 2.0f &&
+                !(manual_calibration_mode() && !bias_tee_enabled.load(std::memory_order_acquire))) {
                 auto now = std::chrono::steady_clock::now();
                 if (std::chrono::duration_cast<std::chrono::seconds>(now - comp.last_drift_warning).count() > 10) {
                     std::cerr << "Channel " << channel << " lag drift detected (lag=" << lag
@@ -1355,7 +1518,7 @@ static void park_stale_servo(int channel) {
     if (comp.state != LagCompensatorState::SERVOING || comp.servo_counts == 0) return;
     {
         std::lock_guard<std::recursive_mutex> io(device_io_mutex);
-        if (device->dev) rtlsdr_set_sample_freq_correction_f(device->dev, 0.0f);
+        write_sample_clock_corr(*device, 0.0f);
     }
     std::cerr << "Channel " << channel << ": lag servo had no fresh readings for "
               << SERVO_STALE_MS << " ms (FFT off) - correction register zeroed ("
@@ -1416,6 +1579,20 @@ static int check_lag_during_phase_recal(int channel, float lag, float peak_ratio
     if (!(peak_ratio >= LAG_NO_PEAK_RATIO)) no_peak_count++;
     if (++bad_count < RECAL_LAG_BAD_READINGS) return bad_count;
     const bool no_peak = no_peak_count >= RECAL_LAG_BAD_READINGS;
+
+    // A manual PHASE step does not re-acquire lags (that is the sync step):
+    // it fails with the reason. No peak at all is still a coherence loss
+    // (the flush re-pairs the streams; manual mode then goes uncalibrated).
+    if (manual_step_running() == ManualStep::PHASE || manual_step_running() == ManualStep::MEASURE) {
+        char why[200];
+        std::snprintf(why, sizeof(why), no_peak
+            ? "channel %d has no correlation peak (a packet or more off) - streams re-paired, run the full step"
+            : "channel %d's lag is %.2f samples - run the lag step first", channel, static_cast<double>(lag));
+        manual_cal_post_failure(why);
+        std::cerr << "Manual calibration: " << why << std::endl;
+        if (no_peak) signal_coherence_lost("a channel without a correlation peak during the manual phase step");
+        return 0;
+    }
 
     auto device_it = std::find_if(devices.begin(), devices.end(),
         [channel](const auto& dev) { return dev && dev->index == channel; });
@@ -1636,6 +1813,10 @@ void channel_lag_compensation_processor(int channel, CorrelationResult& correlat
                             break;
                         }
                         case PhaseCompensatorState::WAITING_FOR_LAG_COMPLETION: {
+                            // Manual calibration mode: the phase measurement
+                            // starts only in a phase / full step (the idle,
+                            // uncalibrated and lag-only states all wait here)
+                            if (!manual_phase_start_allowed()) break;
                             // Under data_mutex: the correlation thread writes these
                             // entries and a reconfiguration clears the map
                             bool all_lag_converged;
@@ -1689,7 +1870,8 @@ void channel_lag_compensation_processor(int channel, CorrelationResult& correlat
 
                             const bool can_design = enabled && fft_on &&
                                 snaps >= PerBinCalibration::REQUIRED_SNAPSHOTS;
-                            const bool design_ok = can_design && design_per_bin_equalizers();
+                            PerBinCalibration::Taps taps{};
+                            const bool design_ok = can_design && design_per_bin_equalizers(taps);
 
                             std::lock_guard<std::mutex> lock(phase_compensation->state_mutex);
                             if (phase_compensation->state != PhaseCompensatorState::MEASURING_PER_BIN)
@@ -1702,10 +1884,7 @@ void channel_lag_compensation_processor(int channel, CorrelationResult& correlat
                             // a refused design is final: the same snapshots would be refused again
                             const bool refused = can_design && !design_ok;
                             if (design_ok) {
-                                // the taps are written; a new generation makes every conversion
-                                // thread restart its EQ history, then publish
-                                per_bin_cal.generation.fetch_add(1, std::memory_order_release);
-                                per_bin_cal.ready.store(true, std::memory_order_release);
+                                per_bin_cal.publish(taps);
                                 // the band-average phase again, on the equalized stream: fold the
                                 // next readings in, then verify as after the scalar calibration
                                 // (converged -> complete_phase_calibration_locked: per_bin_measured)

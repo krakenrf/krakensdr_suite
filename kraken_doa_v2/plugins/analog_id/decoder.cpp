@@ -783,12 +783,9 @@ KRAKEN_PLUGIN(AnalogIdDecoder,
               {.id = "analog_id",
                .name = "Analog FM IDs (CTCSS / DCS, MDC1200, FleetSync, 5-tone, DTMF, 1750 Hz)",
                .category = "Two-way radio",
-               .description = "Who is transmitting on an analog FM channel: the sub-audible tone (CTCSS, measured to "
-                              "0.01 Hz, reverse burst) or code (DCS), and the radios' ID bursts - MDC1200 unit IDs, "
-                              "FleetSync fleet-unit IDs (1200 / 2400 bit/s), 5-tone selcall (ZVEI, CCIR, EEA, EIA ...), "
-                              "DTMF, tone bursts (1750 Hz). Each transmission a talker named by the radio's ID (else its "
-                              "tone) with its own DoA; the Digital squelch opens on it (ID / tone squelch: only "
-                              "chosen ones). A 12-24 kHz VFO on the channel",
+               .description = "Who is transmitting on an analog FM channel: CTCSS / DCS tones and ID bursts "
+                              "(MDC1200, FleetSync, selcall, DTMF), each talker with its own DoA. A 12-24 kHz VFO"
+                              " on the channel",
                .version = "2.0",
                .sample_rate = ctcss::FS_IN,
                .min_vfo_rate = 12000,

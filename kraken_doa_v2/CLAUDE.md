@@ -52,7 +52,8 @@ make -C plugins PLUGIN=<id>    # one plugin (a failing plugin only warns in the 
 - `tools/`: offline benches and validators (`decim_bench.cpp`,
   `digi_test.cpp`, `replay_validate.mjs`, `pathloss_validate.mjs`,
   `range_validate.mjs`, `rdf_sim.cpp`, `theme_palette.py`,
-  `band_table_check.py`).
+  `band_table_check.py`); `tools/pagetest/` the page-test kit (test
+  receiver on free ports, fake heimdall, headless Chromium on the GPU).
 
 ## Threads and the command path
 
@@ -83,9 +84,19 @@ make -C plugins PLUGIN=<id>    # one plugin (a failing plugin only warns in the 
 ## Rules
 
 The page (`kraken_doa.html`)
-- Works without internet: no CDN, no map library (uPlot is inlined).
+- Works without internet: no CDN, nothing loaded from another host. A
+  library is allowed when it is vendored (inlined like uPlot, or a file
+  under `web_vendor/`, served as `/vendor/`) and it and everything bundled
+  in it is licence-compatible (BSD / MIT / ISC / Apache-2.0 / 0BSD / CC0 /
+  Unicode, read from its LICENSE files; never GPL / AGPL / LGPL): notice kept, a row
+  in `THIRD_PARTY_NOTICES.md` (`docs/dev/offline-maps.md` section 9.6).
+  MapLibre GL draws only the vector base maps - the saved one, and the
+  online Vector layer, whose style, fonts, sprite and tiles are data from
+  the one map server (checked, locked to its origin; never code) - and the
+  map's own code stays the page's (`docs/dev/map.md` *Online vector map*).
   Tiles, terrain, Overpass, Nominatim are fetched by the browser, never by
   kraken_doa; honour usage policies (Nominatim: on Enter only, <= 1/s).
+  Saved map tiles (Offline maps) are stored and served by the receiver.
 - Escape all third-party text (OSM tags, search results, decoder / plugin
   output) before it goes into HTML.
 - State used by drawing code (`mapDrawNow`, `drawBox`, `rpApply`, ...) goes
@@ -153,9 +164,16 @@ Sandboxes and secrets
   (`ControlHandler::handle_page_message`) - never from the replay, the
   assistant, test transmissions or scanners - and never persisted:
   - `POWER:` restart / reboot / shutdown (`docs/dev/power.md`)
+  - `WIFI_COUNTRY:` a Raspberry Pi's WiFi country; the OS keeps it (`docs/dev/wifi-country.md`)
   - `ANT_BIAS:` antenna bias tees; refused during playback (`docs/dev/bias-tees.md`)
   - `UPDATE:` git fetch + fast-forward, never losing local work (`docs/dev/update.md`)
   - `SUBMIT_*` Send IQ to KrakenRF; refused during playback (`docs/dev/send-iq.md`)
+  - `OFFMAP_ADD:` / `_DEL:` / `_RENAME:` saved map areas; allowed during playback (`docs/dev/offline-maps.md`)
+  - `ROADS_DEL:`, `ROADS_CAT:`, `ROADS_ASK:`, `ROADS_GET:` road data for directions (`ROADS_CAT` / `ROADS_ASK` answered to the asking page alone); allowed during playback (`docs/dev/navigation.md`)
+  - `NAV_GO:` / `NAV_STOP:` directions to a place or a VFO's estimate; the destination is never
+    saved or printed; allowed during playback (`docs/dev/nav-router.md`)
+  - `PHONE_FEED:` / `PHONE_FIX:` the location source Phone: a page's own position, taken only from
+    the socket that claimed it, never printed (`docs/dev/nav-phone-position.md`)
   - `DIGITAL_SECRET:` decoder keys in `secrets/decoder_secrets.json`
     (folder 0700, file 0600): values never to a page, the assistant, a log
     or a recording; private output not Kept stays live only
@@ -163,18 +181,22 @@ Sandboxes and secrets
 
 ## Testing a change
 
-No automated suite in the repo; write tests in the job's scratch directory
-(not committed):
-- A TEST build: a copy of the tree with the ports in `include/config.hpp`
-  moved (e.g. 2808x / 2809x) plus `KRAKEN_AI_MCP_PORT`, run from a scratch
-  directory (own `doa_settings.json`), exe renamed (e.g. `kraken_doa_test`):
-  run.sh's and the Windows launcher's stale-process sweeps kill any
-  `kraken_doa`. Never test against the live stack's ports or settings.
-- A fake heimdall in Python streaming synthetic 8091 packets (UCA scene,
-  tones at known bearings, noise flag, retunes) and obeying 8092.
-- UI checks in headless Chromium over DevTools with real mouse / key events
-  (`.click()` doesn't focus); Chromium needs `--no-proxy-server
-  --password-store=basic` or page loads stall on the keyring.
+`tests/run.py` (`tests/README.md`): the page, bearings, HTTP routes, every
+decoder signal. For a test of your own the harness is `tools/pagetest/` (read its
+README), the tests themselves go in the job's scratch directory (not
+committed):
+- A TEST receiver: any build, started by `tools/pagetest/stack.py` on a
+  free port block (`KRAKEN_*_PORT`, `include/net_ports.hpp` - no build per
+  port block), from a scratch directory (own `doa_settings.json`, scratch
+  `HOME`), under a job-unique name that isn't `kraken_doa*` (run.sh's and
+  the Windows launcher's stale-process sweeps kill any `kraken_doa`),
+  stopped by pid only. Never test against the live stack's ports or settings.
+- A fake heimdall (`tools/pagetest/fake_heimdall.py`): synthetic 8091
+  packets of a UCA scene (signals at known bearings, noise flag, retunes),
+  obeying 8092.
+- UI checks in headless Chromium over DevTools (`tools/pagetest/cdp.py`)
+  with real mouse / key events (`.click()` doesn't focus), WebGL on the GPU
+  (SwiftShader costs ~7 cores per browser while a map moves).
 - Decoders: `plugins/<id>/build/decoder --file x.cf32 [--channels 5 --uca R]`
   offline, and the debug playback end to end.
 - Pi CPU: compare `perf stat -e cycles:u`, not CPU % (the governor swings it).
@@ -194,16 +216,23 @@ No automated suite in the repo; write tests in the job's scratch directory
 | Wideband (downconverter) variant | `wideband-variant.md` |
 | Patch / 3D topology; array calculator | `patch-3d-topology.md`, `array-calculator.md` |
 | Spectrum views (FFT type 7), Data rate (`NET_STATS:`), waterfall recolour, PNG export | `spectrum-views.md` |
+| WebRTC: the live data over UDP (`RTC_OFFER:` / `RTC_ON:` / `RTC_OFF`, Setup Settings → Connection) | `webrtc.md` |
 | Noise floor; bearing spectrum (type 9, `BIN_DOA:`) | `noise-floor.md`, `bearing-spectrum.md` |
+| Educational mode (Bartlett / Capon / MEM beside MUSIC, `EDU_DOA:`, the type 3 trailer) | `educational-doa.md` |
 | Signal ID (classifier, training, `SIGCLASS:`; in sweep mode looks on a held round: `set_sweep_look`, rules R1 - R12, the message's `sweep` key); the Bands bar | `signal-classifier.md` |
 | VFO audio (mixer, latency, SSB / CW demodulators) | `vfo-audio.md` |
 | FFT (pffft); liquid-dsp | `fft-pffft.md`, `liquid-dsp.md` |
 | Digital decoders (engine, AFC, tabs, tables); plugins (process model, registry); digital voice | `digital-decoders.md`, `decoder-plugins.md`, `digital-voice.md` |
 | Decoder secrets (private-channel keys, `DIGITAL_SECRET:`) | `decoder-secrets.md` |
+| Beamformer: modes, steering, its squelch | `beamformer.md` |
 | Digital squelch; fixed-frequency decoders; DoA per talker | `digital-squelch.md`, `fixed-frequency-decoders.md`, `doa-per-talker.md` |
 | One file per plugin: acars, vdl2, adsb, ais, ism, lora, pagers, rds, dab, radiosonde, flarm, dtv, cells (LTE / 5G), radar, ssr1030, uat, dme, ils, analog-id, beacon406, beacon121, wildlife, inmarsat-c, inmarsat-aero, morse, m17, gnss (every constellation; jamming / spoofing monitor), analogtv, tempest (+ `tempest-deep-plan.md`) | `plugin-<id>.md` |
 | Plugin video frames | `plugins/SDK.md` *Video frames* |
-| Map pane, decoder map points; station on the map; map search | `map.md`, `station-on-map.md`, `map-search.md` |
+| Map pane, decoder map points, the online vector map (Layers → Vector); station on the map; map search | `map.md`, `station-on-map.md`, `map-search.md` |
+| Offline maps (saved map areas, MBTiles files, `/maptiles`, `OFFMAP_*`; vector maps: Download a map, MapLibre GL, `web_vendor/` + `/vendor`) | `offline-maps.md` |
+| Navigation (offline directions: road data from an OSM extract - `--roads-import`, `roads/`, `/roads_upload`, `ROADS_*`; the contract, then one file per part) | `navigation.md`, `nav-road-file.md`, `nav-road-store.md`, `nav-road-download.md`, `nav-router.md`, `nav-page.md`, `nav-view.md` |
+| Road data downloaded by the receiver (the extract server's region list, `ROADS_CAT` / `ROADS_ASK` / `ROADS_GET`, `roads_fetch.cpp`, `https::stream`, `WebSocketServer::send_to_page`; Add file on a slow link) | `nav-road-download.md` |
+| Location source Phone (a page's Geolocation as the station's position, `PHONE_*`, `mobile_pos.cpp`; `source_moves()` / `station_gps_fix()` for every place that follows a moving station; the Home Screen manifest and icons) | `nav-phone-position.md` |
 | Saved frequencies; saved-frequency scan | `saved-frequencies.md`, `saved-frequency-scan.md` |
 | Trunk following (grants -> voice VFOs, control-channel search, `TRUNK_*`) | `trunk-following.md` |
 | OSM masts; viewshed; path loss | `osm-masts.md`, `viewshed.md`, `path-loss.md` |
@@ -217,6 +246,7 @@ No automated suite in the repo; write tests in the job's scratch directory
 | Send IQ to KrakenRF (`SUBMIT_*`) | `send-iq.md` |
 | Decoder data log; Voice to Text | `decoder-log.md`, `voice-to-text.md` |
 | AI assistant; web mapper | `ai-assistant.md`, `web-mapper.md` |
+| Load saving: a computer that can't keep up (`LOAD_SAVE:`, 8091 flag 0x8000, heimdall's catch-up priority) | `load-saving.md` |
 | HTTPS certificate | `https-certificate.md` |
-| Restart / Shut down; Update; antenna bias tees | `power.md`, `update.md`, `bias-tees.md` |
+| Restart / Shut down; a Pi's WiFi country; Update; antenna bias tees | `power.md`, `wifi-country.md`, `update.md`, `bias-tees.md` |
 | Hot paths, DC correction, MUSIC gates (`DOA_DEBUG:`), common issues | `reference.md` |

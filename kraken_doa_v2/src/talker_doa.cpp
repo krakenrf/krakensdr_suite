@@ -1,4 +1,5 @@
 #include "talker_doa.hpp"
+#include "utils/pack16.hpp"
 
 #include "../plugins/sdk/kraken_plugin.hpp"   // kp::stream_grant (the rule the offline host uses too)
 #include "array_cal.hpp"
@@ -133,6 +134,17 @@ inline int16_t s16(float v, float scale) {
 }
 
 }  // namespace
+
+// the block into the 16-bit ring (in the pieces its end leaves)
+void TalkerDoa::put16(const std::complex<float>* const* ch, int m, size_t n, float scale, uint64_t pos) {
+    const std::complex<float>* q[8];
+    for (size_t i = 0; i < n;) {
+        const size_t slot = static_cast<size_t>((pos + i) % raw_cap_), len = std::min(n - i, raw_cap_ - slot);
+        for (int k = 0; k < m; k++) q[k] = ch[k] + i;
+        pack16::pack<true>(q, m, len, scale, wide_raw_.data() + slot * static_cast<size_t>(m));
+        i += len;
+    }
+}
 
 void TalkerDoa::set_active(bool on) {
     if (active_.exchange(on) == on) return;
@@ -465,12 +477,7 @@ void TalkerDoa::add_block(const SharedDecimator::MultiChannelDecimated& d) {
                 new_epoch(d.stream_pos, head_sec());
             }
             const float sc = keep_scale_;
-            size_t slot = static_cast<size_t>(d.stream_pos % raw_cap_);
-            for (size_t i = 0; i < n; i++) {
-                std::complex<int16_t>* q = wide_raw_.data() + slot * static_cast<size_t>(m);
-                for (int k = 0; k < m; k++) q[k] = {s16(ch[k][i].real(), sc), s16(ch[k][i].imag(), sc)};
-                if (++slot == raw_cap_) slot = 0;
-            }
+            put16(ch, m, n, sc, d.stream_pos);
         } else {
             for (size_t i = 0; i < n; i++) {
                 std::complex<float>* q = raw_.data() + ((d.stream_pos + i) % raw_cap_) * static_cast<size_t>(m);
@@ -503,12 +510,7 @@ void TalkerDoa::add_block(const SharedDecimator::MultiChannelDecimated& d) {
             new_epoch(d.stream_pos, hs);
         }
         if (d.stream_pos != raw_hi_) new_epoch(d.stream_pos, head_sec());   // a gap: start over
-        size_t slot = static_cast<size_t>(d.stream_pos % raw_cap_);
-        for (size_t i = 0; i < n; i++) {
-            std::complex<int16_t>* q = wide_raw_.data() + slot * static_cast<size_t>(m);
-            for (int k = 0; k < m; k++) q[k] = {s16(ch[k][i].real(), WIDE_SCALE), s16(ch[k][i].imag(), WIDE_SCALE)};
-            if (++slot == raw_cap_) slot = 0;
-        }
+        put16(ch, m, n, WIDE_SCALE, d.stream_pos);
         raw_hi_ = d.stream_pos + n;
         if (raw_hi_ - raw_lo_ > raw_cap_) raw_lo_ = raw_hi_ - raw_cap_;
         return;

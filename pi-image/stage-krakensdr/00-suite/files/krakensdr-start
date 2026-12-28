@@ -1,0 +1,18 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+#
+# krakensdr-start - run.sh for the hardware krakensdr.txt names (HARDWARE).
+# The ExecStart of krakensdr.service on the SD card image.
+. /usr/local/lib/krakensdr/conf.sh
+hw="$(conf HARDWARE)"; hw="${hw#--}"; hw="${hw,,}"
+args=()
+case "$hw" in
+    ""|krakensdr) ;;
+    wideband|ext_noise) args=("--$hw") ;;
+    kerberos|kerberos_sw) args=("--$hw"); export KRAKEN_TUNERS=4 ;;
+    *) echo "krakensdr.txt: HARDWARE=$hw is not known - starting as a KrakenSDR" >&2 ;;
+esac
+# WiFi settled (krakensdr-wifi), then the dongles
+for (( i = 0; i < 60; i++ )); do [[ -e /run/krakensdr/wifi-ready ]] && break; sleep 1; done
+/usr/local/bin/kraken-wait-usb
+exec ./run.sh "${args[@]}"

@@ -1,0 +1,2 @@
+# NAME HEX: inputs that once broke this plugin's parsers (fuzz/<id>.cpp says what the bytes are)
+adsc-latitude 09097ad80925090925bf2d09

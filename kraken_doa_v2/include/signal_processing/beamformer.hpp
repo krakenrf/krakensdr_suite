@@ -61,8 +61,15 @@ public:
     void disable();
     bool isEnabled() const;
 
-    // Steering angle in degrees [0, 360), normally driven by MUSIC DoA
-    void setSteeringAngle(float angle_deg);
+    // Steering angle in degrees [0, 360) in the array's own frame, normally
+    // MUSIC's (getSteering); the elevation matters to a 3D CUSTOM array only
+    void setSteeringAngle(float angle_deg, float elevation_deg = 0.0f);
+    // |weight|^2 of every element in the block last processed: what becomes of
+    // each antenna's own noise (out: NUM_ELEMENTS values)
+    void getNoiseWeights(float* out) const;
+    // The array offset MUSIC adds to its bearings: the angle the statistics
+    // tell is the one the DoA shows
+    void setArrayOffset(float degrees);
     float getSteeringAngle() const;
 
     // Array geometry (synced from MUSIC processor each block)
@@ -91,6 +98,7 @@ public:
 
     // Main entry point: combine all channels into a single output stream.
     // Returns true if output contains valid beamformed samples.
+    // A signal from the steered direction keeps its level in every mode.
     bool process(const SharedDecimator::MultiChannelDecimated& input,
                  std::vector<std::complex<float>>& output);
 
@@ -115,7 +123,8 @@ private:
 
     // Geometry / steering
     void computeElementPositions();
-    // UCA and CUSTOM place elements in the plane: phase = 2*pi*(x*cos + y*sin).
+    // UCA and CUSTOM place elements in the plane: phase = 2*pi*(x*cos + y*sin)
+    // (with an elevation: that * cos(el) + z*sin(el)).
     // ULA (and CUSTOM before its positions arrive) uses x*sin along a line.
     bool usesPlanarProjection() const {
         return topology_ == ArrayTopology::UCA ||
@@ -169,6 +178,8 @@ private:
     bool custom_positions_valid_ = false;
     float frequency_hz_ = 100e6f;
     float steering_angle_deg_ = 0.0f;
+    float steering_elevation_deg_ = 0.0f;
+    float array_offset_deg_ = 0.0f;
     std::atomic<bool> enabled_{false};
     BeamformingMode mode_ = BeamformingMode::DELAY_AND_SUM;
 
@@ -179,6 +190,8 @@ private:
     // Element positions in wavelengths (+ the ✈ array calibration's corrections)
     std::vector<double> element_x_;
     std::vector<double> element_y_;
+    std::vector<double> element_z_;
+    double projectionWavelengths(int k) const;   // element k towards the steering direction
     std::vector<double> element_tau_;    // each element's calibrated cable delay (s), array_cal.hpp
     uint64_t cal_gen_ = 0;               // array_cal::generation() the steering was built with
 
@@ -225,6 +238,7 @@ private:
     std::vector<std::vector<std::complex<float>>> fdds_steering_;
     // Per-channel input history for 50% overlap processing
     std::vector<std::vector<std::complex<float>>> fdds_history_;
+    uint64_t fdds_next_pos_ = 0;         // the stream position the history goes on at
     // Overlap-add accumulator carried between blocks
     std::vector<std::complex<float>> fdds_overlap_;
     float fdds_last_angle_ = -1000.0f;   // Sentinel: force initial update

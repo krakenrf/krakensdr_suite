@@ -1,0 +1,3 @@
+#!/bin/bash
+# only build.sh's `cygpath -S` / `-w` (key permissions; no keys in a test build)
+echo "${@: -1}"

@@ -3,6 +3,7 @@
 #include "power.hpp"
 
 #include "config.hpp"
+#include "net_ports.hpp"
 #include "control_handler.hpp"
 #include "decoder_log.hpp"
 #include "doa_logger.hpp"
@@ -359,8 +360,8 @@ std::string run_power_command(const std::vector<std::string>& argv, bool dry) {
 // connection: the shared control socket's replies are discarded.
 std::string heimdall_restart() {
     TCPClient c;
-    if (!c.connect_to_port(TCP_CONTROL_PORT))
-        return "heimdall is not running (no answer on its control port " + std::to_string(TCP_CONTROL_PORT) + ")";
+    if (!c.connect_to_port(net_ports::heimdall_control()))
+        return "heimdall is not running (no answer on its control port " + std::to_string(net_ports::heimdall_control()) + ")";
     const std::string cmd = "{\"command\":\"restart\"}\n";
     if (!c.send_data(cmd.data(), cmd.size())) return "heimdall's control port closed";
     std::string rx;
@@ -433,7 +434,7 @@ void sequence(int a, uint64_t gen) {
     std::string err;
     if (a == A_RESTART) {
         if (dry)
-            std::cout << "Power: dry run - would send {\"command\":\"restart\"} to heimdall (127.0.0.1:" << TCP_CONTROL_PORT
+            std::cout << "Power: dry run - would send {\"command\":\"restart\"} to heimdall (127.0.0.1:" << net_ports::heimdall_control()
                       << "), then exit with status " << code << std::endl;
         else
             err = heimdall_restart();

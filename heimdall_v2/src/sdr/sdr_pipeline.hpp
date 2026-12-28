@@ -21,10 +21,25 @@ extern BufferPool<std::vector<ComplexBuffer>> l2_buffer_pool;
 
 // L2-raw staging queue (#4): aligned raw sample sets handed from the drain to
 // the conversion worker. Inner SampleBuffers are owned by per-device sample_pools.
-extern moodycamel::BlockingConcurrentQueue<std::vector<SampleBuffer>> l2_raw_buffer;
+// `seq` numbers every set the drain hands off (+1 per set, never reused): a
+// hole in it at the worker is sets that never went out (dropped at the L2-raw
+// cap, or emptied by a downstream flush), which the 8091 header tells
+// (conversion_worker, TcpDataServer::broadcast_data).
+struct RawSet {
+    std::vector<SampleBuffer> ch;   // element i = devices[i]'s buffer
+    uint64_t seq = 0;
+    // the noise source may have been on while these samples were taken: the
+    // 8091 header's noise flag for this set (stamped by the drain, see
+    // NoiseStamp in sdr_pipeline.cpp) - never 0 on a set holding noise samples
+    bool noise = true;
+};
+extern moodycamel::BlockingConcurrentQueue<RawSet> l2_raw_buffer;
 extern std::atomic<size_t> l2_raw_buffer_size;
 extern BufferPool<std::vector<SampleBuffer>> l2_raw_buffer_pool;
 extern std::atomic<size_t> l2_raw_cap;  // C5: runtime L2-raw depth cap (tighter during calibration)
+// Whole aligned sets dropped at the L2-raw cap since startup (the conversion
+// worker fell behind): 8092 status / web STATE `raw_sets_dropped`
+extern std::atomic<uint64_t> l2_raw_dropped_sets;
 
 // Settings the conversion reads ONCE per aligned set (conversion_worker), so
 // every channel of a set is converted the same way: read per channel, a set
@@ -36,8 +51,9 @@ struct SetConversionState {
     bool eq_active = false;
     // samples a channel is converted in at a time (CONVERT_BLOCK; 0 = the whole set)
     int block = 0;
-    // the published per-bin design (PerBinCalibration::generation)
+    // the published per-bin design (PerBinCalibration::generation) and its taps
     uint32_t eq_generation = 0;
+    PerBinCalibration::Taps eq_taps{};
     // the downstream flush epoch the set was dequeued under: a channel's lag
     // FIR tail from before a flush is not this stream's past (frac_tail_epoch)
     uint32_t epoch = 0;
@@ -53,6 +69,11 @@ void samples_to_complex_with_compensation(const uint8_t* samples, int count, int
 void sample_processor(const std::vector<std::unique_ptr<SDRDevice>>& devices);
 
 // L2-raw -> convert/compensate -> broadcast -> L2 (heavy DSP stage).
+// The samples wait too long somewhere in heimdall (config.h BEHIND_*)
+bool pipeline_behind();
+// times the conversion was raised to realtime priority to catch up
+extern std::atomic<uint64_t> convert_boosts;
+
 void conversion_worker(const std::vector<std::unique_ptr<SDRDevice>>& devices,
                        TcpDataServer* tcp_data_server = nullptr,
                        RtlTcpServer* rtl_tcp_server = nullptr);
@@ -72,6 +93,12 @@ void clear_l2_buffer_quiet();
 // stream lost the same packet round and the sets are paired again (false: it
 // flushed anyway after four packet periods, a channel may have slipped)
 bool clear_l1_buffer_paired();
+// The lags were scrambled far (lag_shift.cpp: the streams more than a quarter
+// packet apart, their pairing known good): packet rounds overlap in time, no
+// quiet point may exist and a flush by arrival could slip a channel by a
+// packet. While set, an L1 flush drops the same number of packets from every
+// device instead (whole aligned sets; up to a packet or two stays queued).
+extern std::atomic<bool> l1_keep_pairing;
 // L1 flushes since startup that found no quiet point between packet rounds
 // (flushed anyway: a channel may have slipped by a whole packet)
 uint32_t l1_unquiet_flushes();

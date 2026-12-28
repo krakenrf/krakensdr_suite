@@ -43,6 +43,15 @@ extern std::atomic<int> active_num_elements;  // Synced from server (set via -n 
 // masked phase state.
 extern std::atomic<bool> server_kerberos_mode;
 extern std::atomic<bool> server_cal_stale;
+// heimdall's manual calibration mode (calibration_mode manual; phase-state
+// flag bit 14, 0x4000 - never with 0x100): heimdall calibrates only when the
+// user asks, as with a KerberosSDR, but nothing about the hardware changes.
+extern std::atomic<bool> server_manual_cal;
+// Calibration is manual (KerberosSDR or manual mode): heimdall never starts
+// a calibration by itself, so nothing may wait for one
+inline bool server_manual_calibration() {
+    return server_kerberos_mode.load(std::memory_order_relaxed) || server_manual_cal.load(std::memory_order_relaxed);
+}
 // heimdall found no KrakenSDR and runs whatever plain RTL-SDR dongles are
 // attached (one or more): phase-state flag bit 12 (0x1000), set on every
 // packet then. No coherent array - only independent mode (and wideband scan
@@ -55,6 +64,9 @@ extern std::atomic<int> active_channel;
 extern std::atomic<bool> data_ready;
 extern std::atomic<bool> fm_enabled;
 extern std::atomic<bool> doa_enabled;
+// Educational mode (EDU_DOA:): MUSIC's VFOs also compute Bartlett / Capon / MEM
+// for the page's comparison (edu_doa.hpp, docs/dev/educational-doa.md)
+extern std::atomic<bool> doa_educational;
 extern std::atomic<bool> beamforming_enabled;
 
 // Currently-connected browser WebSocket clients (live count for the status
@@ -193,21 +205,23 @@ extern std::atomic<bool> squelch_open;
 extern std::atomic<bool> manual_steering_enabled;         // When true, use manual angle instead of DoA
 extern std::atomic<float> manual_steering_angle;          // Manual steering angle in degrees (0-360)
 
-// Persistent data buffer (stores complex<float> to avoid wasteful conversions)
-extern std::vector<std::complex<float>> persistent_data_buffer;
-extern size_t persistent_buffer_size;
-extern std::mutex persistent_buffer_mutex;
-// Bumped each time the write position wraps to 0. FFT work items carry the
-// generation they were written under; a worker that observes a different
-// generation after reading discards the (possibly overwritten) frame.
-extern std::atomic<uint32_t> persistent_buffer_generation;
+// A pointer one thread sets once and others use: whoever sees it also sees the
+// finished object behind it (a plain pointer doesn't promise that on ARM)
+template <class T>
+class PublishedPtr {
+    std::atomic<T*> p_{nullptr};
+public:
+    PublishedPtr& operator=(T* p) { p_.store(p, std::memory_order_release); return *this; }
+    operator T*() const { return p_.load(std::memory_order_acquire); }
+    T* operator->() const { return p_.load(std::memory_order_acquire); }
+};
 
-// uWS globals
-extern uWS::Loop* loop;
+// uWS globals (the web server thread sets them)
+extern PublishedPtr<uWS::Loop> loop;
 extern struct us_timer_t* broadcast_timer;
 extern struct us_timer_t* audio_timer;
 extern struct us_timer_t* doa_timer;
-extern uWS::SSLApp* global_ssl_app;
+extern PublishedPtr<uWS::SSLApp> global_ssl_app;
 
 // C timer functions
 extern "C" {

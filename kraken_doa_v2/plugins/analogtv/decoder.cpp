@@ -626,10 +626,8 @@ KRAKEN_PLUGIN(AnalogTv,
               {.id = "analogtv",
                .name = "Analog TV",
                .category = "Broadcast & cellular",
-               .description = "Off-air analog TV (PAL / NTSC / SECAM): reconstructs a live grayscale luma picture from the "
-                              "vision carrier. A 2.4 MHz tuner slice gives only ~150 samples per line, so the image is a "
-                              "soft, recognisable luma (large shapes, test cards, big captions), not a sharp picture. "
-                              "Tune to the vision carrier; the VFO is locked to 2.4 MHz. No sound (its carrier is outside the slice).",
+               .description = "Off-air analog TV (PAL / NTSC / SECAM): a soft grayscale picture, no sound. Tune "
+                              "to the vision carrier; the VFO is locked to 2.4 MHz",
                .version = "1.0",
                .sample_rate = 0,            // the VFO's own rate (want the full 2.4 MHz)
                .min_vfo_rate = 2000000,

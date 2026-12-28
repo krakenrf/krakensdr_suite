@@ -24,6 +24,26 @@ int64_t ring_size(double fs) {
     return n;
 }
 
+// sum of q[t] h[t], t < n (complex x real). Eight partial sums: the compiler
+// vectorises them; one sum it may not reorder without -ffast-math
+inline cf dot(const cf* q, const float* __restrict h, int n) {
+    const float* __restrict x = reinterpret_cast<const float*>(q);
+    float re[8] = {}, im[8] = {};
+    int t = 0;
+    for (; t + 8 <= n; t += 8)
+        for (int l = 0; l < 8; l++) {
+            re[l] += x[2 * (t + l)] * h[t + l];
+            im[l] += x[2 * (t + l) + 1] * h[t + l];
+        }
+    float a = 0, b = 0;
+    for (; t < n; t++) {
+        a += x[2 * t] * h[t];
+        b += x[2 * t + 1] * h[t];
+    }
+    for (int l = 0; l < 8; l++) a += re[l], b += im[l];
+    return cf(a, b);
+}
+
 // runs of a two-state signal: (state, length); short runs merged away
 struct Run {
     bool on;
@@ -659,38 +679,63 @@ void FrontEnd::make_segment(int64_t s0, int64_t s1, double f) {
     seg_f_ = f;
     seg_.assign(static_cast<size_t>(std::max<int64_t>(0, s1 - s0)), cf{});
     const double w0 = -2 * M_PI * f / fs_in_;
-    const std::complex<double> rot(std::cos(w0), std::sin(w0));
     constexpr int64_t BLK = 2048;   // outputs per mixed block
+    constexpr size_t OSC = 256;
+    float cr[OSC], ci[OSC];
+    for (size_t k = 0; k < OSC; k++) {
+        cr[k] = static_cast<float>(std::cos(w0 * static_cast<double>(k)));
+        ci[k] = static_cast<float>(std::sin(w0 * static_cast<double>(k)));
+    }
     std::vector<cf> xm;
     for (int64_t j0 = s0; j0 < s1; j0 += BLK) {
         const int64_t j1 = std::min(s1, j0 + BLK);
         const int64_t i0 = j0 * D_ - H, i1 = (j1 - 1) * D_ + H + 1;   // the input samples they need
         xm.resize(static_cast<size_t>(i1 - i0));
-        const double ph0 = std::remainder(w0 * static_cast<double>(i0), 2 * M_PI);
-        std::complex<double> ph(std::cos(ph0), std::sin(ph0));
-        for (size_t k = 0; k < xm.size(); k++) {
-            const int64_t s = i0 + static_cast<int64_t>(k);
-            cf v{};   // (outside the ring: silence)
-            if (s >= 0 && s > abs_ - ring_n_ && s < abs_) {
-                if (w_.empty()) v = at(s);
-                else {   // every antenna, combined: w^H x
-                    v = std::conj(w_[0]) * at(s);
-                    for (int c = 1; c < M_; c++) v += std::conj(w_[static_cast<size_t>(c)]) * xat(c, s);
+        // the samples (every antenna combined: w^H x), outside the ring silence
+        std::fill(xm.begin(), xm.end(), cf{});
+        const int64_t r0 = std::max({i0, int64_t{0}, abs_ - ring_n_ + 1}), r1 = std::min(i1, abs_);
+        for (int64_t p = r0; p < r1;) {   // (in pieces the ring's end doesn't split)
+            const size_t q = static_cast<size_t>(p & (ring_n_ - 1));
+            const size_t len = static_cast<size_t>(std::min(r1 - p, ring_n_ - static_cast<int64_t>(q)));
+            float* __restrict o = reinterpret_cast<float*>(xm.data() + (p - i0));
+            if (w_.empty()) {
+                std::copy_n(ring_.data() + q, len, xm.data() + (p - i0));
+            } else {
+                const float* __restrict x0 = reinterpret_cast<const float*>(ring_.data() + q);
+                const float wr = w_[0].real(), wi = -w_[0].imag();
+                for (size_t k = 0; k < len; k++) {
+                    o[2 * k] = wr * x0[2 * k] - wi * x0[2 * k + 1];
+                    o[2 * k + 1] = wr * x0[2 * k + 1] + wi * x0[2 * k];
+                }
+                for (int c = 1; c < M_; c++) {
+                    const int16_t* __restrict xc = reinterpret_cast<const int16_t*>(xring_[static_cast<size_t>(c - 1)].data() + q);
+                    const float vr = w_[static_cast<size_t>(c)].real() / XSCALE, vi = -w_[static_cast<size_t>(c)].imag() / XSCALE;
+                    for (size_t k = 0; k < len; k++) {
+                        const float re = static_cast<float>(xc[2 * k]), im = static_cast<float>(xc[2 * k + 1]);
+                        o[2 * k] += vr * re - vi * im;
+                        o[2 * k + 1] += vr * im + vi * re;
+                    }
                 }
             }
-            xm[k] = v * cf(static_cast<float>(ph.real()), static_cast<float>(ph.imag()));
-            ph *= rot;
-            if ((k & 1023) == 1023) ph /= std::abs(ph);
+            p += static_cast<int64_t>(len);
+        }
+        // mixed down, OSC samples at a time: the oscillator's phase exact at
+        // the start of each, a table of its steps inside
+        for (size_t k0 = 0; k0 < xm.size(); k0 += OSC) {
+            const double ph = std::remainder(w0 * static_cast<double>(i0 + static_cast<int64_t>(k0)), 2 * M_PI);
+            const float pr = static_cast<float>(std::cos(ph)), pi = static_cast<float>(std::sin(ph));
+            float* __restrict o = reinterpret_cast<float*>(xm.data() + k0);
+            const size_t len = std::min(OSC, xm.size() - k0);
+            for (size_t k = 0; k < len; k++) {
+                const float gr = pr * cr[k] - pi * ci[k], gi = pr * ci[k] + pi * cr[k];
+                const float re = o[2 * k], im = o[2 * k + 1];
+                o[2 * k] = re * gr - im * gi;
+                o[2 * k + 1] = re * gi + im * gr;
+            }
         }
         const float* h = dec_h_.data();
         for (int64_t j = j0; j < j1; j++) {
-            const cf* q = xm.data() + (j * D_ - H - i0);
-            float re = 0, im = 0;
-            for (int t = 0; t < L; t++) {
-                re += q[t].real() * h[t];
-                im += q[t].imag() * h[t];
-            }
-            seg_[static_cast<size_t>(j - s0)] = cf(re, im);
+            seg_[static_cast<size_t>(j - s0)] = dot(xm.data() + (j * D_ - H - i0), h, L);
         }
     }
 }
@@ -727,15 +772,7 @@ void FrontEnd::filter(int64_t a, int64_t b, double f0, double fcut, double k, st
         if ((j & 1023) == 1023) ph /= std::abs(ph);
     }
     y->resize(n);
-    for (size_t i = 0; i < n; i++) {
-        float re = 0, im = 0;
-        const cf* q = xm.data() + i;
-        for (int t = 0; t < L; t++) {
-            re += q[t].real() * h[static_cast<size_t>(t)];
-            im += q[t].imag() * h[static_cast<size_t>(t)];
-        }
-        (*y)[i] = cf(re, im);
-    }
+    for (size_t i = 0; i < n; i++) (*y)[i] = dot(xm.data() + i, h.data(), L);
 }
 
 namespace {

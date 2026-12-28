@@ -72,7 +72,9 @@ WebSocket Server (port 8080, HTTPS)
 ### Threading Model
 
 **Worker Threads:**
-- `data_receiver_thread`: TCP client → IQ conversion → raw buffer
+- `data_receiver_thread`: TCP client → IQ conversion → raw buffer. Connects only once
+  the web server's loop runs: a first start makes the HTTPS key (~2 s on a Pi 4), and
+  connected but not reading it cost heimdall 264-423 dropped packets
 - `decimation_processor_thread`: Decimation processing for all channels
 - `fft_processor_thread_per_channel` × 8: One FFT worker per channel (true parallelism)
 - `fm_processor_thread`: FM demodulation and audio streaming
@@ -110,12 +112,18 @@ directly.
 
 **Signal Processing** (`src/signal_processing/`):
 - `fft_processor.cpp`: Spectrum calculation (pffft via plugins/sdk/kraken_fft.hpp)
-- `fm_demodulator.cpp`: Phase-based FM demod with hardware atan2f
+- `fm_demodulator.cpp`: Phase-based FM demod (`fm_discriminator.hpp`), AM, SSB / CW
 - `music_processor.cpp`: Eigenvalue-based direction finding
 - `shared_decimator.cpp`: Thread-local decimators with coefficient caching
 
 **Networking** (`src/networking/`):
 - `tcp_client.cpp`: Connects to Heimdall server (ports 8091, 8092)
+- `data_receiver.cpp` asks heimdall for shared memory on every connect
+  (`include/utils/iq_shm.hpp`): on the same machine the samples are then read
+  in place from the ring and only the headers come over 8091. A slot is
+  heimdall's again when the next packet is read, so nothing may keep a pointer
+  into a packet. Design: `heimdall_v2/docs/dev/architecture.md` *Shared memory to
+  kraken_doa*
 - `websocket_server.cpp`: Browser UI communication (port 8080, HTTPS).
   `idleTimeout = 30`: a client silent for 30 s is pinged and closed if it
   doesn't pong (browsers pong automatically), so a phone that drops off Wi-Fi

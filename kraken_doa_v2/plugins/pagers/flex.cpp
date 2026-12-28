@@ -770,11 +770,8 @@ void FlexRx::page(int p, uint32_t aw, uint32_t aw2, bool is_long, bool priority,
                 for (int j = 0; j < 21; j++) bits.push_back((words[k].first >> j) & 1);
             const size_t full = bits.size();
             // the fill: the opposite of the last data bit to the word's end
-            if (!bits.empty()) {
-                const uint8_t fill = bits.back();
-                while (!bits.empty() && bits.back() == fill) bits.pop_back();
-            }
-            size_t len = bits.size();
+            size_t len = full;
+            while (len > 0 && bits[len - 1] == bits.back()) len--;
             if (cs > 1 && full % cs == 0 && len % cs != 0) len = full;   // no fill: the data filled the words
             len -= len % std::max(1, cs);
             if (cs == 7 || cs == 8) {

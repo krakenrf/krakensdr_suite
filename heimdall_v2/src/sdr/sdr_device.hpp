@@ -16,6 +16,10 @@ struct SDRDevice {
     static constexpr size_t MAX_BUFFER_SIZE = BUFFER_SIZE;
     std::thread async_thread;
     std::atomic<bool> running{true}, init_success{false};
+    // An R820T / R828D, noted at the open: the status (web and control threads)
+    // reads it without device_io_mutex, so it must not touch the handle - an
+    // element-count change or the shutdown may be closing it
+    std::atomic<bool> r82xx{false};
     // This handle streams into usbfs zero-copy buffers (rtlsdr_prealloc_async
     // mapped them in init_rtlsdr_device); the dashboard's "zerocopy"
     std::atomic<bool> zero_copy{false};
@@ -58,6 +62,10 @@ struct SDRDevice {
     std::array<std::atomic<uint64_t>, ARRIVAL_RING> ring_n{};
     ChannelCompensation compensation;
     mutable std::mutex compensation_mutex;
+    // What the sample-clock correction register holds now (the fraction
+    // write_sample_clock_corr last wrote: the lag servo's or a lag shift's;
+    // 0 after an open - setting the sample rate resets it). Read by the status.
+    std::atomic<float> sample_corr{0.0f};
 
     // Memory pool for the RTL callback (alloc-free hot path). A buffer can be
     // in flight in L1 (up to MAX_BUFFER_SIZE) AND in the L2-raw staging queue (up
@@ -92,11 +100,9 @@ struct SDRDevice {
     // values clipped at another gain)
     uint32_t frac_tail_epoch = ~0u;
 
-    // Optional per-bin phase-equalizer FIR (complex taps). Designed once at the
-    // end of calibration when per-bin mode is on; applied as the final hot-path
-    // stage only while per_bin_cal.enabled && per_bin_cal.ready (a single shared
-    // publish flag, so the whole channel set switches in/out atomically).
-    std::array<Complex, PerBinCalibration::FIR_LEN> eq_coeff{};
+    // The per-bin equalizer's history (its taps: PerBinCalibration::publish).
+    // The final hot-path stage, only while per_bin_cal.enabled &&
+    // per_bin_cal.ready.
     std::array<Complex, PerBinCalibration::FIR_LEN - 1> eq_tail{};
     // conversion thread only: the flush epoch and the design generation eq_tail
     // belongs to - another one restarts the EQ history (convblk::PlanarEq::fill)
@@ -108,3 +114,12 @@ struct SDRDevice {
 
 // RTL-SDR callback function
 void rtlsdr_callback(unsigned char* buf, uint32_t len, void* ctx);
+
+// The sample-clock correction register (rtlsdr_set_sample_freq_correction_f:
+// the RTL2832's regs 0x3e/0x3f, 2^-24 of the sample rate per count, the fork
+// clamps to +-0x1FFF counts). Every write goes through here, so the status can
+// report what the register holds. Caller holds device_io_mutex.
+inline int write_sample_clock_corr(SDRDevice& d, float correction) {
+    d.sample_corr.store(correction, std::memory_order_relaxed);
+    return d.dev ? rtlsdr_set_sample_freq_correction_f(d.dev, correction) : -1;
+}

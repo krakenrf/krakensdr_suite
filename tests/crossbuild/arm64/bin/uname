@@ -1,0 +1,4 @@
+#!/bin/bash
+# the machine the build is for
+[ "$*" = -m ] && { echo aarch64; exit; }
+exec /usr/bin/uname "$@"

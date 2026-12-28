@@ -1,0 +1,1 @@
+{"title": "Raspberry Pi build (Debian stable arm64, its compiler and libraries), every program run under qemu", "tier": "final", "cmd": ["python3", "../../crossbuild/linux_suite.py", "arm64"], "cores": "all", "timeout_s": 2400, "tools": ["bwrap"]}

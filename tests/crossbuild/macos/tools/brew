@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Homebrew, as far as install.sh and the Makefiles use it: `install` puts one
+# of the fetched packages ($TC/brew) into the build's own prefix, so a library
+# install.sh doesn't install is missing here as it is on a Mac.
+keg_only=" openssl@3 sqlite zlib "         # not linked into the prefix (Homebrew's word for it)
+tools=" cmake pkg-config pkgconf tmux codec2 "        # no library the build links
+case $1 in
+    --prefix)
+        if [ -n "${2:-}" ]; then echo "$KM_PREFIX/opt/$2"; else echo "$KM_PREFIX"; fi ;;
+    list)
+        for f; do :; done
+        [ -e "$KM_PREFIX/opt/$f" ] ;;
+    install)
+        shift
+        for f; do
+            mkdir -p "$KM_PREFIX/opt"
+            if [ "${tools/ $f /}" != "$tools" ]; then mkdir -p "$KM_PREFIX/opt/$f"; continue; fi
+            [ -d "$KM_BREW/opt/$f" ] || {
+                echo "brew: no $f here - add it to BREW in tests/crossbuild/fetch_packages.py and run setup.sh" >&2; exit 1; }
+            mkdir -p "$KM_PREFIX/opt/$f"
+            for d in include lib share; do
+                [ -d "$KM_BREW/opt/$f/$d" ] || continue
+                mkdir -p "$KM_PREFIX/opt/$f/$d"
+                ln -sf "$KM_BREW/opt/$f/$d"/* "$KM_PREFIX/opt/$f/$d/"
+                pc=$KM_PREFIX/opt/$f/$d/pkgconfig
+                if [ -e "$pc" ]; then
+                    rm -f "$pc"; mkdir "$pc"
+                    for p in "$KM_BREW/opt/$f/$d"/pkgconfig/*.pc; do
+                        sed -E "s|@@HOMEBREW_CELLAR@@/[^/]+/[^/ ]+|$KM_PREFIX/opt/$f|g; s|@@HOMEBREW_PREFIX@@|$KM_PREFIX|g" \
+                            "$p" > "$pc/${p##*/}"
+                    done
+                fi
+                [ "${keg_only/ $f /}" = "$keg_only" ] || continue
+                mkdir -p "$KM_PREFIX/$d/pkgconfig"
+                for p in "$KM_PREFIX/opt/$f/$d"/*; do
+                    case $p in */pkgconfig) ln -sf "$p"/* "$KM_PREFIX/$d/pkgconfig/" ;; *) ln -sf "$p" "$KM_PREFIX/$d/" ;; esac
+                done
+            done
+        done ;;
+    *) echo "brew $1: not in this stand-in (tests/crossbuild/macos/tools/brew)" >&2; exit 1 ;;
+esac

@@ -33,12 +33,13 @@ def synth_plane_wave(az_deg, freq_mhz, radius_m, ula=False, seed=42):
 
     Uses the kraken_doa_v2 steering conventions the block must match:
     UCA exp(+j*2pi*(x*cos(az)+y*sin(az))) with CLOCKWISE elements; ULA
-    exp(+j*2pi*x*sin(az)) (0 deg = broadside, az ambiguous with 180-az).
+    exp(+j*2pi*x*sin(az)), x = -k*d: ANT0 leftmost (0 deg = broadside, az
+    ambiguous with 180-az).
     """
     lam = C / (freq_mhz * 1e6)
     az = np.deg2rad(az_deg)
     if ula:
-        x = np.arange(M) * radius_m / lam
+        x = -np.arange(M) * radius_m / lam
         steer = np.exp(1j * 2.0 * np.pi * x * np.sin(az))
     else:
         # Clockwise ring (UCA_ANGLE_SIGN = -1 in doa_music_impl.cc), ANT0 on +x

@@ -125,11 +125,9 @@ private:
 KRAKEN_PLUGIN(AeroPlugin, {.id = "inmarsat_aero",
                            .name = "Inmarsat Aero (Classic)",
                            .category = "Aviation",
-                           .description = "Inmarsat Classic Aero, L band: P channel (0.6 / 1.2 kbit/s A-BPSK, 10.5 kbit/s A-QPSK; "
-                                          "rate and carrier found automatically) - signal units, log-ons, C channel assignments, "
-                                          "ACARS, ADS-C positions; C channel voice (AMBE, README \"Digital voice codecs\"); "
-                                          "aircraft R / T bursts (1.6 GHz) with a DoA per aircraft. Bandwidth 15 kHz - or Channel \"All channels "
-                                          "in the spectrum\": every P and C channel of the tuner's 2.4 MHz at once.",
+                           .description = "Inmarsat Classic Aero (L band): log-ons, ACARS, ADS-C positions, C "
+                                          "channel voice (AMBE codec), aircraft bursts with a DoA per aircraft. "
+                                          "Bandwidth 15 kHz, or every channel in the 2.4 MHz at once.",
                            .version = "1.0",
                            .sample_rate = 0,
                            .min_vfo_rate = 15000,

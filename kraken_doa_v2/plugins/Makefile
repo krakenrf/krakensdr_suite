@@ -1,6 +1,8 @@
 # Decoder plugins: every directory with a decoder.cpp becomes
 # <dir>/build/decoder (its .cpp files + sdk/plugin_host.cpp + the shared
-# digital-radio library lib/, which the linker only pulls in where used). Run from
+# digital-radio library lib/, which the linker only pulls in where used).
+# Each .cpp is its own object (<dir>/build/obj/<name>.o), so make -j spreads
+# a big plugin over the cores and an edit recompiles only that file. Run from
 # kraken_doa_v2 (`make` builds the plugins too) or directly:
 #
 #   make -C plugins                 # all plugins
@@ -73,7 +75,11 @@ endif
 # already the M1 (NEON, dot product, fp16); `make MAC_CPU=-mcpu=apple-m2`
 # for a newer chip's extras
 MAC_CPU ?=
-AARCH64_CPU = -mcpu=native
+# Another CPU than this one: its name in ../../.kraken_cpu (cortex-a72 = runs on a
+# Pi 4 AND a Pi 5: the SD card image, pi-image/). Linux aarch64 only; no file =
+# native. A file, not a variable: every later build on that system must agree
+PORTABLE_CPU := $(strip $(shell cat ../../.kraken_cpu 2>/dev/null))
+AARCH64_CPU = -mcpu=$(or $(PORTABLE_CPU),native)
 ifeq ($(MACOS),1)
 AARCH64_CPU = $(MAC_CPU)
 endif
@@ -121,6 +127,9 @@ PLUGINS := $(patsubst %/decoder.cpp,%,$(wildcard */decoder.cpp))
 endif
 
 TARGETS := $(addsuffix /build/decoder$(EXE),$(PLUGINS))
+# <id>_OBJS: one object per .cpp of the plugin
+$(foreach p,$(PLUGINS),$(eval $(p)_OBJS := $(patsubst $(p)/%.cpp,$(p)/build/obj/%.o,$(wildcard $(p)/*.cpp))))
+PLUGIN_OBJS := $(foreach p,$(PLUGINS),$($(p)_OBJS))
 HOST_OBJ := sdk/build/plugin_host.o
 SDK_HDRS := sdk/kraken_plugin.hpp sdk/kraken_dsp.hpp sdk/kraken_fft.hpp
 LIB_SRCS := $(wildcard lib/*.cpp)
@@ -255,21 +264,33 @@ plugin_cxxflags = $(if $(call own_licence,$(1)),$(filter-out -Ilib -I../include,
 plugin_lib = $(if $(call own_licence,$(1)),$(PFFFT_OBJS),$(LIB_A))
 # $(1) = the plugin, $(2) = its sources: every header they include (-MM, the
 # system ones left out), normalised, must lie in the plugin, sdk/, pffft, ../win/ or ../mac/
+# (run on each object's source before it is compiled)
 licence_check = $(if $(call own_licence,$(1)),@bad=$$($(CXX) $(call plugin_cxxflags,$(1)) -I$(1) -MM $(2) \
     | tr ' \\' '\n\n' | grep -v -e ':$$' -e '^$$' | $(NORMALIZE_PATHS) \
     | grep -v -E '^($(1)|sdk|\.\./external/pffft|\.\./win|\.\./mac)/[^/]'); \
     if [ -n "$$bad" ]; then echo "plugin $(1) has its own LICENSE - it may include only its own files + the plugin SDK + pffft; not:" $$bad; exit 1; fi)
 
+.SECONDEXPANSION:
+# A plugin object: <id>/build/obj/<name>.o from <id>/<name>.cpp. It depends on
+# all of the plugin's own headers (as the whole plugin did before), not on
+# compiler-written .d files: the AI assistant may write plugin folders, and a
+# planted dependency file would be read by make as rules
+pdir = $(firstword $(subst /, ,$*))
+$(PLUGIN_OBJS): %.o: $$(subst /build/obj/,/,$$*).cpp $$(wildcard $$(firstword $$(subst /, ,$$*))/*.hpp) $$(wildcard $$(firstword $$(subst /, ,$$*))/*.h) $$(wildcard $$(firstword $$(subst /, ,$$*))/CXXFLAGS) $$(wildcard $$(firstword $$(subst /, ,$$*))/LICENSE) $(SDK_HDRS) $(LIB_HDRS) $(LIQUID_H) $(FLAGS_STAMP)
+	@mkdir -p $(dir $@)
+	$(call licence_check,$(pdir),$<)
+	$(CXX) $(call plugin_cxxflags,$(pdir)) $(call extra_flags,$(pdir)) -I$(pdir) -c $< -o $@
+
 # Linked to a temporary name and renamed: a running copy (kraken_doa runs
 # the plugin) keeps its old inode, and kraken_doa sees the new mtime and
 # restarts the decoder on it. (Windows can't overwrite a running .exe, but
 # MSYS2's mv moves the busy file aside first; g++ -o x.tmp adds no .exe.)
-.SECONDEXPANSION:
-%/build/decoder$(EXE): $$(wildcard $$*/*.cpp) $$(wildcard $$*/*.hpp) $$(wildcard $$*/*.h) $$(wildcard $$*/CXXFLAGS) $$(wildcard $$*/LICENSE) $(HOST_OBJ) $(SDK_HDRS) $(LIB_A) $(LIB_HDRS) $(LIQUID_H) $(LIQUID_A) $(WIN_OBJS) $(FLAGS_STAMP)
+# The plugin's CXXFLAGS file is on the link line too: -ffast-math there
+# links crtfastmath.o (flush-to-zero), as the one-step build did
+%/build/decoder$(EXE): $$($$*_OBJS) $$(wildcard $$*/CXXFLAGS) $$(wildcard $$*/LICENSE) $(HOST_OBJ) $(LIB_A) $(LIQUID_A) $(WIN_OBJS) $(FLAGS_STAMP)
 	@test -f $*/decoder.cpp || { echo "no plugin '$*' (expected plugins/$*/decoder.cpp)"; exit 1; }
 	@mkdir -p $*/build
-	$(call licence_check,$*,$(wildcard $*/*.cpp))
-	$(CXX) $(call plugin_cxxflags,$*) $(call extra_flags,$*) -I$* -o $*/build/decoder.tmp $(wildcard $*/*.cpp) $(HOST_OBJ) $(WIN_OBJS) $(call plugin_lib,$*) $(LIQUID_A) $(JPEG_LIBS) $(LIBS)
+	$(CXX) $(call plugin_cxxflags,$*) $(call extra_flags,$*) -o $*/build/decoder.tmp $($*_OBJS) $(HOST_OBJ) $(WIN_OBJS) $(call plugin_lib,$*) $(LIQUID_A) $(JPEG_LIBS) $(LIBS)
 	@mv -f $*/build/decoder.tmp $*/build/decoder$(EXE)
 	@echo "built plugin $* -> $*/build/decoder$(EXE)$(if $(call own_licence,$*), (own licence: plugin SDK + pffft only))"
 
@@ -282,7 +303,11 @@ licence_check = $(if $(call own_licence,$(1)),@bad=$$($(CXX) $(call plugin_cxxfl
 # does, + its tools/gen_<sys>.hpp modules - */*.hpp)
 GEN_BUILD_DIRS :=
 ifeq ($(WINDOWS),1)
-GEN_SRCS := $(foreach p,$(PLUGINS),$(wildcard $(p)/tools/*.cpp))
+# only what a catalogue's steps name: the other programs there (gnss's
+# monitor_test, osnma_replay) are developer tools of several files, with their
+# own build lines, and failed to link here in every Windows build
+GEN_SRCS := $(foreach p,$(PLUGINS),$(foreach s,$(wildcard $(p)/tools/*.cpp),\
+	$(if $(shell grep -sF '/$(notdir $(s))"' $(p)/tools/testsignals.json),$(s))))
 GEN_TARGETS := $(foreach s,$(GEN_SRCS),$(dir $(s))build/$(basename $(notdir $(s)))$(EXE))
 GEN_BUILD_DIRS := */tools/build
 gen_plugin = $(firstword $(subst /, ,$(1)))

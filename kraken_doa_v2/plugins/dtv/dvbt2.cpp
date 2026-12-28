@@ -111,7 +111,7 @@ public:
         const double sc = rate_in / fs;   // samples of x per T
         const long n = static_cast<long>(x.size());
         const long lagC = std::lround(542 * sc), lagB = std::lround(482 * sc);
-        const long WC = lagC, WB = lagB, offB = std::lround(1566 * sc), len = std::lround(2048 * sc);
+        const long WC = lagC, WB = lagB, offB = std::lround(1566 * sc), len = offB + WB;   // (2048 T; rounded once it ended a sample early)
         if (n < 2 * len) return out;
         // prefix sums of the derotated products and energies
         std::vector<double> ur(static_cast<size_t>(n + 1), 0.0), ui(ur.size(), 0.0), ue(ur.size(), 0.0);

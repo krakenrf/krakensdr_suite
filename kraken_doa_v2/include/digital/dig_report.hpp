@@ -175,7 +175,21 @@ public:
     // {"<plugin>.<key>":[[value, label],...]} (the keys as in the status's opts.plugin)
     std::string choices_json() const;
 
+    // --- An option's live state (kp::Host::option_state), checked and cleaned by
+    // the caller; all three "" removes it. Run-time state only, NOT cleared by
+    // clear_all() (a cleared log must not lose it: the plugin sends a state only
+    // when it changes) - per plugin when its process starts, stops, crashes or
+    // gets a RESET (opt_state_clear), all with the decoder switched; never persisted
+    void opt_state_set(const std::string& plugin, const std::string& key, const std::string& state, const std::string& badge,
+                       const std::string& note);
+    void opt_state_clear(const std::string& plugin);
+    void opt_state_clear_all();
+    // {"<plugin>.<key>":{"state":..,"badge":..,"note":..}} - empty fields left out
+    std::string opt_state_json() const;
+
 private:
+    struct OptState { std::string state, badge, note; };
+    std::map<std::string, OptState> opt_state_;   // "<plugin>.<key>"
     // "<plugin>.<key>" -> (value, label) pairs
     std::map<std::string, std::vector<std::pair<std::string, std::string>>> choices_;
     static constexpr size_t MAX_CHOICES_BYTES = 32768;   // values + labels of all lists

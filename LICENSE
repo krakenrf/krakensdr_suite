@@ -25,6 +25,11 @@ The KrakenSDR suite is made of separate programs under different licences:
   + the macOS shims (kraken_doa_v2/mac/ and
   heimdall_v2/mac/)
 
+  kraken_doa_v2/web_vendor/: third-party libraries   each its own licence
+  the web page loads, unchanged (MapLibre GL JS,     (the LICENSE files there;
+  VersaTiles Style and its icons, the Brotli         kraken_doa_v2/
+  decoder)                                           THIRD_PARTY_NOTICES.md)
+
   A decoder plugin folder kraken_doa_v2/plugins/<id>/ that holds a LICENSE
   file of its own is under that licence:
     plugins/ism/     ISM device decoder (follows     GNU General Public License
@@ -36,8 +41,9 @@ The KrakenSDR suite is made of separate programs under different licences:
 
   The build, install, run and packaging scripts in the repository root
   (install.sh, install-pi-service.sh, run.sh, run.bat, build_windows.bat,
-  Dockerfile, docker-compose.yml) and in docker/, windows/, scripts/,
-  .githooks/ and .github/                            MIT License (below)
+  Dockerfile, docker-compose.yml) and in docker/, windows/, pi-image/,
+  scripts/, .githooks/ and .github/, and the tests
+  in tests/                                          MIT License (below)
 
   The documentation in the repository root (README.md, DOCKER.md,
   WINDOWS.md, CONTRIBUTING.md, CLAUDE.md) and in     KrakenSDR Source Available
@@ -106,7 +112,7 @@ the repository (https://github.com/krakenrf/krakensdr_suite) explains how,
 and what a contribution may contain.
 
 
-MIT License (for the scripts listed above; the plugin SDK's copy is
+MIT License (for the scripts and tests listed above; the plugin SDK's copy is
 kraken_doa_v2/plugins/sdk/LICENSE)
 ------------------------------------------------------------------
 

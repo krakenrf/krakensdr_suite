@@ -36,8 +36,8 @@ namespace krakensdr_v2 {
  * k sits at angle -2*pi*k/M with ANT0 on +x (the mirror is what keeps the
  * reported azimuth CCW), on a ring of radius array_dist_m, steering
  * exp(+j*2*pi/lambda *
- * (x*cos(theta) + y*sin(theta))); ULA elements along +x with spacing
- * array_dist_m, steering exp(+j*2*pi/lambda * x*sin(theta)) — the v2 ULA
+ * (x*cos(theta) + y*sin(theta))); ULA x = -k *
+ * array_dist_m (ANT0 leftmost facing forward), steering exp(+j*2*pi/lambda * x*sin(theta)) — the v2 ULA
  * frame where 0 deg is broadside and theta is ambiguous with 180-theta.
  * All steering columns are unit-norm.
  */

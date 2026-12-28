@@ -1,0 +1,3 @@
+#!/bin/bash
+# cc, c++, gcc, g++ through ccache
+exec ccache /usr/bin/"${0##*/}" "$@"

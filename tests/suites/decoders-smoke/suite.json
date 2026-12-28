@@ -1,0 +1,1 @@
+{"title": "One test transmission per kind of decoder through a real kraken_doa", "tier": "quick", "cmd": ["python3", "../decoders/run.py", "--smoke"], "cores": 4, "timeout_s": 600, "python": ["numpy", "scipy"], "tools": ["g++"], "build": ["kraken_doa_v2"]}

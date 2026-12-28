@@ -261,6 +261,9 @@ The user: "show the network bandwidth used ... where it shows Points sent.
 Show it for all modes." The page can count only what it gets after TLS and
 permessage-deflate; the true number for its connection is the kernel's.
 
+Since 2026-12-26 also in the computer's line at the top right ("Net 61 kB/s", the
+user's request; `netKb`), always in kB/s, WebRTC included (*webrtc.md*).
+
 **Contract.**
 - `NET_STATS:<1|0>` (also true / false; junk ignored) - transport level, per
   connection, every mode, behind the AUTH gate like `FFT_VIEW`; off by
@@ -336,7 +339,7 @@ main waterfall (coherent, wideband scan) and to the tuner panes of independent m
   code before), the colour index differs by at most 1 where it differs. Measured
   on the receiver's frames: about half the pixels at a 45 dB range, never more
   than one step.
-- **Bearing colours** (*bearing-spectrum.md*: the main waterfall's lines take
+- **Colour by DoA** (*bearing-spectrum.md*: the main waterfall's lines take
   the bearing's hue at the level's brightness). `hue` is a second plane, two
   bytes a pixel (0..359 = the row of `binDoaLut`, 0xFFFF = none). It is made with
   the first coloured line and dropped once none is left on screen (`hueAge`). So a

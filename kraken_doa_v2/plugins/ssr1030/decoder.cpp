@@ -513,12 +513,8 @@ KRAKEN_PLUGIN(SsrDecoder,
               {.id = "ssr1030",
                .name = "SSR / Mode S / TCAS interrogations (1030 MHz)",
                .category = "Aviation",
-               .description = "Spectrum management and interference hunting on the 1030 MHz uplink: interrogations of "
-                              "secondary radars (SSR, Mode S), fixed "
-                              "multilateration interrogators and aircraft TCAS / ACAS - Mode A / C with SLS and "
-                              "all-call P4, whisper-shout, Mode S UF formats read from the DPSK (target addresses, "
-                              "interrogator codes II / SI, ACAS addresses). Per interrogator: PRF / PRI, interlace, "
-                              "antenna scan, main beam - and its own DoA in the 🗺 Map's 📡 DF panel",
+               .description = "The 1030 MHz uplink: interrogations of secondary radars (SSR, Mode S), "
+                              "multilateration and aircraft TCAS. Per interrogator: PRF, scan, and its own DoA",
                .version = "1.0",
                .sample_rate = 2400000,
                .min_vfo_rate = 2400000,

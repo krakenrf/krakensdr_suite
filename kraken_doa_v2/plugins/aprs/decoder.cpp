@@ -214,6 +214,10 @@ private:
     long frames_ = 0;
     std::set<std::string> stations_;
 
+    // (outside '!'..'~' it is no symbol, and nothing to print; char is unsigned on ARM)
+    static bool has_symbol(const aprs::Frame& f) {
+        return f.sym_table > 32 && f.sym_table < 127 && f.sym_code > 32 && f.sym_code < 127;
+    }
     // APRS symbol (code) -> map marker
     static const char* marker(char code) {
         switch (code) {
@@ -254,7 +258,7 @@ private:
         snprintf(pos, sizeof pos, "%.5f, %.5f", f.lat, f.lon);
         p.info = std::string(obj ? "Object: " + id + "\nFrom: " : "Callsign: ") + f.src + "\nType: " + f.type +
                  "\nPath: " + f.dst + (f.path.empty() ? "" : "," + f.path) +
-                 (f.sym_table > 32 && f.sym_code > 32 ? std::string("\nSymbol: ") + f.sym_table + f.sym_code : "") +
+                 (has_symbol(f) ? std::string("\nSymbol: ") + f.sym_table + f.sym_code : "") +
                  (c.empty() ? "" : "\nComment: " + kp::printable(c.substr(0, 120)));
         p.ttl_s = 3600;
         host.map_point(p);
@@ -343,7 +347,7 @@ private:
         if (f.has_pos) {
             snprintf(pos, sizeof pos, "%.5f, %.5f", f.lat, f.lon);
             text += std::string(" ") + pos;
-            if (f.sym_table > 32 && f.sym_code > 32)
+            if (has_symbol(f))
                 text += std::string(" [") + f.sym_table + f.sym_code + "]";
         }
         if (!f.name.empty()) text += " " + std::string(f.type == "message" || f.type == "bulletin" ? "to " : "") + kp::printable(f.name);

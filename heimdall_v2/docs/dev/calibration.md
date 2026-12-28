@@ -44,7 +44,9 @@ the **register-only** actuator `rtlsdr_set_sample_freq_correction_f()`
   in ~25 s; −10,635 under full CPU load converged monotonically, zero
   coherence events.
 
-**No-peak warning (added 2026-11-13; warning only)**: the correlator sees
+**No-peak warning (added 2026-11-13; since 2026-12-25 the watchdog also pairs
+the streams again after ~1 s without a peak, `longest_without_peak` in
+`coherence-recovery.md`)**: the correlator sees
 lags within ±`NUM_SAMPLES` (16384) and the peak shrinks with the block
 overlap. If the dongles' streams are paired further apart than that, there is
 no peak at all: the servo chases noise (readings jump by thousands of samples,
@@ -663,6 +665,11 @@ What runs:
   puts the EQ back with the restored calibration (its taps are still there;
   a new generation restarts the history); tuners moved, the EQ turned off
   meanwhile, or another element count: STALE, as for any other change.
+- **The taps are published as one set** (`PerBinCalibration::publish()` /
+  `publish_again()`, `core/types.hpp`): a design works on a local set, and
+  `snapshot_conversion_state` copies the current one once per generation, so
+  a set being converted keeps its taps. Until 2026-12-24 the manual Apply
+  rewrote them in place under the conversion (ThreadSanitizer).
 - **Status**: 8092 `per_bin_eq` (switched on) and `per_bin_eq_applied` (in
   the stream now). The terminal dashboard shows the same.
 

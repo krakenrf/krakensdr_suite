@@ -29,6 +29,7 @@
 #include "adsc.hpp"
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <vector>
@@ -179,9 +180,9 @@ bool adsc_decode(const std::string& label, const std::string& text, AdscReport& 
         case 7: case 9: case 10: case 18: case 19: case 20: {   // basic report (+ events)
             uint32_t la, lo, al, ts, fom;
             if (!(bs.get(21, la) && bs.get(21, lo) && bs.get(16, al) && bs.get(15, ts) && bs.get(7, fom))) return !sum.empty();
-            r.has_pos = true;
             r.lat = coord(la);
             r.lon = coord(lo);
+            r.has_pos = std::fabs(r.lat) <= 90;   // the field reaches 180
             r.alt_ft = alt16(al);
             const char* kind = tag == 7 ? "" : tag == 9 ? "⚠ EMERGENCY " : tag == 10 ? "lateral deviation event " : tag == 18 ? "vertical rate event " : tag == 19 ? "altitude range event " : "waypoint change event ";
             const double sec = ts * 0.125;

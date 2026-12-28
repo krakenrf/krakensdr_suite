@@ -4,6 +4,7 @@
 #include "globals.hpp"
 #include "config.hpp"
 #include "utils/fast_log.hpp"
+#include "utils/parse_num.hpp"
 #include <cmath>
 #include <iostream>
 #include <algorithm>
@@ -260,7 +261,7 @@ void FFTProcessor::resize(int new_fft_size) {
 }
 
 void FFTProcessor::process_channel_fft(const std::complex<float>* iq_data, size_t num_samples, int channel,
-                                       uint32_t buffer_generation, double freq_hz, uint64_t seq) {
+                                       double freq_hz, uint64_t seq) {
     if (channel < 0 || channel >= MAX_CHANNELS) return;
 
     // CRITICAL: Check if resize is in progress - skip processing to allow safe resize
@@ -342,14 +343,6 @@ void FFTProcessor::process_channel_fft(const std::complex<float>* iq_data, size_
     // OPTIMIZATION: Use memset for efficient zero-padding
     if (max_samples < static_cast<size_t>(fft_size)) {
         std::memset(&ctx.fft_in[max_samples], 0, (fft_size - max_samples) * sizeof(kfft_complex));
-    }
-
-    // The windowing loop above was the last read of the shared persistent
-    // buffer. If the buffer wrapped while we were reading, the producer may
-    // have overwritten our region mid-copy - drop the (possibly torn) frame.
-    if (buffer_generation != 0 &&
-        persistent_buffer_generation.load(std::memory_order_acquire) != buffer_generation) {
-        return;
     }
 
     // Execute FFT using THIS channel's plan - TRUE PARALLEL with other channels!
@@ -914,6 +907,20 @@ bool FFTProcessor::check_squelch_in_range(int channel, float squelch_threshold_d
 }
 
 
+float FFTProcessor::beam_floor_db(const BeamformedFFTData& bf) {
+    if (bf.averaged.empty()) return 0.0f;
+    // Per-thread scratch: called per packet from the pipeline and FM threads.
+    thread_local std::vector<float> sorted_mags;
+    sorted_mags.assign(bf.averaged.begin(), bf.averaged.end());
+    const auto p10 = sorted_mags.begin() + static_cast<std::ptrdiff_t>(sorted_mags.size() / 10);
+    std::nth_element(sorted_mags.begin(), p10, sorted_mags.end());
+    if (!bf.noise_known) return *p10;
+    // The 10th percentile of noise averaged in dB: its mean lies 2.5 dB below the mean power,
+    // a bin's spread is 5.57 dB, less the averaging
+    const float alpha = std::clamp(averaging_alpha.load(std::memory_order_relaxed), 0.001f, 1.0f);
+    return std::min(*p10, bf.noise_avg - 2.51f - 1.28f * 5.57f * std::sqrt(alpha / (2.0f - alpha)));
+}
+
 // Check squelch on one decimator's beamformed FFT data
 // Note: bf.averaged contains RAW dB values, we must normalize here
 bool FFTProcessor::check_squelch_beamformed(const BeamformedFFTData& bf, float squelch_threshold_db) {
@@ -928,13 +935,7 @@ bool FFTProcessor::check_squelch_beamformed(const BeamformedFFTData& bf, float s
         return false;  // No data, squelch closed
     }
 
-    // Calculate noise floor using 10th percentile (nth_element is O(n) vs sort O(n log n)).
-    // Per-thread scratch: called per packet from the pipeline and FM threads.
-    thread_local std::vector<float> sorted_mags;
-    sorted_mags.assign(bf.averaged.begin(), bf.averaged.end());
-    size_t percentile_idx = static_cast<size_t>(sorted_mags.size() * 0.10f);
-    std::nth_element(sorted_mags.begin(), sorted_mags.begin() + percentile_idx, sorted_mags.end());
-    float noise_floor = sorted_mags[percentile_idx];
+    const float noise_floor = beam_floor_db(bf);
 
     // Find peak in beamformed FFT
     float raw_peak = -120.0f;
@@ -956,7 +957,7 @@ bool FFTProcessor::check_squelch_beamformed(const BeamformedFFTData& bf, float s
 void FFTProcessor::process_beamformed_fft(BeamformedFFTData& out,
                                            const std::complex<float>* iq_data, size_t num_samples,
                                            float center_freq_hz, float sample_rate_hz,
-                                           float bandwidth_hz) {
+                                           float bandwidth_hz, float noise_hz_db) {
     // Use a fixed FFT size for beamformed data (1024 is good for decimated data)
     constexpr int BEAMFORMED_FFT_SIZE = 1024;
 
@@ -1060,6 +1061,15 @@ void FFTProcessor::process_beamformed_fft(BeamformedFFTData& out,
 
     // Get averaging alpha
     float alpha = averaging_alpha.load(std::memory_order_relaxed);
+
+    // the noise in one of these bins (sample_rate / size wide), averaged as they are
+    if (is_finite_value(noise_hz_db)) {
+        const float bin_db = noise_hz_db + 10.0f * std::log10(sample_rate_hz / BEAMFORMED_FFT_SIZE);
+        out.noise_avg = out.noise_known ? out.noise_avg + alpha * (bin_db - out.noise_avg) : bin_db;
+        out.noise_known = true;
+    } else {
+        out.noise_known = false;
+    }
 
     // DC-centred: point k = FFT bin first + k + N/2 (mod N), as two straight
     // runs - up to the wrap, then from bin 0

@@ -14,7 +14,8 @@
 // here one antenna costs a few %, and a capture sees what the receiver
 // shows - also a playback (the sidecar says so).
 // Packets with the noise source on or retuning are cut out (counted as
-// gaps); a retune or an element-count change ends the capture early with
+// gaps), and so are the sets heimdall told missing (8091 phase_state bits
+// 16-31: the sidecar's calibration_gaps / skipped_packets count them); a retune or an element-count change ends the capture early with
 // what was captured.
 
 #include <atomic>
@@ -54,8 +55,10 @@ extern std::atomic<bool> g_active;
 inline bool active() { return g_active.load(std::memory_order_acquire); }
 
 // data receiver thread, every parsed 8091 packet while active() (channel-major
-// uint8 IQ; freq_hz / gain_db per channel from the header)
+// uint8 IQ; freq_hz / gain_db per channel from the header); lost_sets = the sets
+// heimdall told missing right before this packet (8091 phase_state bits 16-31): a
+// gap in the capture, counted as calibration gaps / skipped packets are
 void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, bool noise, bool retuning,
-               const float* freq_hz, const float* gain_db);
+               const float* freq_hz, const float* gain_db, uint32_t lost_sets = 0);
 
 }  // namespace aicap

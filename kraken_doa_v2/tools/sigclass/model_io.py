@@ -42,11 +42,28 @@ import zlib
 import numpy as np
 
 MAGIC = b"KSIGCLS\0"
-FORMAT_VERSION = 3          # what write_model writes by default (4 when a view is an ensemble)
+FORMAT_VERSION = 3          # what write_model writes by default (4 for ensemble, 5 for z_clip/quant/LN/SiLU/residual)
 NUM_VIEWS = 4
 MEMBERS_MAX = 16
-_ACT = {"none": 0, "linear": 0, "relu": 1, 0: 0, 1: 1}
-_ACT_NAME = {0: "none", 1: "relu"}
+_ACT = {"none": 0, "linear": 0, "relu": 1, "silu": 2, 0: 0, 1: 1, 2: 2}
+_ACT_NAME = {0: "none", 1: "relu", 2: "silu"}
+FLAG_INT8 = 1 << 0
+FLAG_FP16 = 1 << 1
+FLAG_PRE_LN = 1 << 2
+FLAG_PRE_SILU = 1 << 3
+FLAG_POST_LN = 1 << 4
+FLAG_RESIDUAL = 1 << 5
+
+
+def _needs_fmt5(vm):
+    if float(vm.get("z_clip", 0.0)) > 0.0 or vm.get("ood"):
+        return True
+    for L in vm.get("layers", []):
+        if _ACT[L.get("act", "none")] > 1:
+            return True
+        if L.get("quant") in ("int8", "fp16") or L.get("pre_ln") or L.get("pre_silu") or L.get("post_ln") or L.get("res_back"):
+            return True
+    return False
 
 
 def crc32(data):
@@ -101,12 +118,6 @@ def write_model(path, meta, views, layout=None, fmt=FORMAT_VERSION):
     out += MAGIC
     items = _views_items(views)
     ens = any('members' in vm for _, vm in items)
-    if ens and fmt == FORMAT_VERSION:
-        fmt = 4
-    if fmt not in (1, 2, 3, 4):
-        raise ValueError("format 1 - 4")
-    if ens and fmt < 4:
-        raise ValueError("an ensemble view needs format 4")
     entries = []
     for v, vm in items:
         mem = vm['members'] if 'members' in vm else [vm]
@@ -117,6 +128,17 @@ def write_model(path, meta, views, layout=None, fmt=FORMAT_VERSION):
             if [_class_pair(c) for c in m['classes']] != c0:
                 raise ValueError(f"view {v}: the members have different classes")
         entries += [(v, m) for m in mem]
+    need5 = any(_needs_fmt5(m) for _, m in entries)
+    if need5 and fmt == FORMAT_VERSION:
+        fmt = 5
+    elif ens and fmt == FORMAT_VERSION:
+        fmt = 4
+    if fmt not in (1, 2, 3, 4, 5):
+        raise ValueError("format 1 - 5")
+    if ens and fmt < 4:
+        raise ValueError("an ensemble view needs format 4 or 5")
+    if need5 and fmt < 5:
+        raise ValueError("z_clip / quantization / LN / SiLU / residual needs format 5")
     out += struct.pack("<IIQI", fmt, lv, lh, dim)
     out += struct.pack("<I", len(meta_b)) + meta_b
     out += struct.pack("<I", len(entries))
@@ -164,8 +186,14 @@ def write_model(path, meta, views, layout=None, fmt=FORMAT_VERSION):
             out += struct.pack("<I", 0)
         if (cv or sk) and fmt < 2:
             raise ValueError("a front end needs format 2")
+        if fmt >= 5:
+            z_clip = float(vm.get("z_clip", 0.0))
+            if not (np.isfinite(z_clip) and z_clip >= 0.0):
+                raise ValueError(f"view {v}: bad z_clip {z_clip}")
+            out += struct.pack("<f", z_clip)
         layers = vm["layers"]
         out += struct.pack("<I", len(layers))
+        saved_dims = [prev]
         for i, L in enumerate(layers):
             W = np.asarray(L["W"], np.float32)
             b = np.asarray(L["b"], np.float32).reshape(-1)
@@ -174,13 +202,76 @@ def write_model(path, meta, views, layout=None, fmt=FORMAT_VERSION):
                 raise ValueError(f"view {v} layer {i}: W {W.shape}, b {b.shape}, input {prev}")
             if not (np.all(np.isfinite(W)) and np.all(np.isfinite(b))):
                 raise ValueError(f"view {v} layer {i}: non-finite weights")
-            out += struct.pack("<III", W.shape[1], W.shape[0], act)
-            out += W.astype("<f4").tobytes() + b.astype("<f4").tobytes()
+            quant = L.get("quant")
+            flags = 0
+            if quant == "int8":
+                flags |= FLAG_INT8
+            elif quant == "fp16":
+                flags |= FLAG_FP16
+            if L.get("pre_ln"):
+                flags |= FLAG_PRE_LN
+            if L.get("pre_silu"):
+                flags |= FLAG_PRE_SILU
+            if L.get("post_ln"):
+                flags |= FLAG_POST_LN
+            if L.get("res_back"):
+                flags |= FLAG_RESIDUAL
+            if fmt >= 5:
+                out += struct.pack("<IIII", W.shape[1], W.shape[0], act, flags)
+            else:
+                out += struct.pack("<III", W.shape[1], W.shape[0], act)
+            if flags & FLAG_PRE_LN:
+                pg = np.asarray(L["pre_ln"][0], np.float32).reshape(-1)
+                pb = np.asarray(L["pre_ln"][1], np.float32).reshape(-1)
+                if pg.size != prev or pb.size != prev:
+                    raise ValueError(f"view {v} layer {i}: bad pre_ln shape")
+                out += pg.astype("<f4").tobytes() + pb.astype("<f4").tobytes()
+            if flags & FLAG_INT8:
+                scale = np.maximum(np.max(np.abs(W), axis=1), 1e-12) / 127.0
+                wq = np.clip(np.rint(W / scale[:, None]), -127, 127).astype(np.int8)
+                out += scale.astype("<f4").tobytes() + wq.tobytes()
+            elif flags & FLAG_FP16:
+                out += W.astype("<f2").tobytes()
+            else:
+                out += W.astype("<f4").tobytes()
+            out += b.astype("<f4").tobytes()
+            if flags & FLAG_POST_LN:
+                pg = np.asarray(L["post_ln"][0], np.float32).reshape(-1)
+                pb = np.asarray(L["post_ln"][1], np.float32).reshape(-1)
+                if pg.size != W.shape[0] or pb.size != W.shape[0]:
+                    raise ValueError(f"view {v} layer {i}: bad post_ln shape")
+                out += pg.astype("<f4").tobytes() + pb.astype("<f4").tobytes()
+            if flags & FLAG_RESIDUAL:
+                rb = int(L["res_back"])
+                if not (1 <= rb <= len(saved_dims)) or saved_dims[-rb] != W.shape[0]:
+                    raise ValueError(f"view {v} layer {i}: bad res_back {rb}")
+                out += struct.pack("<I", rb)
             prev = W.shape[0]
+            saved_dims.append(prev)
         if prev != len(classes) or _ACT[layers[-1].get("act", "none")] != 0:
             raise ValueError(f"view {v}: the last layer must be linear with one output per class")
     if fmt >= 3:
         out += rf_block(meta if isinstance(meta, dict) else json.loads(meta))
+    if fmt >= 5:
+        ood_entries = []
+        # collect optional penultimate diagonal Mahalanobis prototype tables per (view, member)
+        mem_idx = {}
+        for v, vm in entries:
+            mi = mem_idx.get(v, 0)
+            mem_idx[v] = mi + 1
+            od = vm.get("ood")
+            if od:
+                inv_var = np.asarray(od["inv_var"], np.float32).reshape(-1)
+                mu = np.asarray(od["mu"], np.float32)
+                if mu.ndim != 2 or mu.shape[1] != inv_var.size or mu.shape[0] == 0:
+                    raise ValueError(f"view {v}: bad ood prototype shape")
+                ood_entries.append((int(v), int(mi), inv_var, mu))
+        if ood_entries:
+            out += b"OOD1" + struct.pack("<I", len(ood_entries))
+            for v, mi, inv_var, mu in ood_entries:
+                K, H = mu.shape
+                out += struct.pack("<IIII", v, mi, K, H)
+                out += inv_var.astype("<f4").tobytes() + mu.astype("<f2").tobytes()
     out += struct.pack("<I", crc32(out))
     with open(path, "wb") as f:
         f.write(out)
@@ -262,7 +353,7 @@ def read_model(path):
     p = 8
     fv, lv, lh, dim = struct.unpack_from("<IIQI", data, p)
     p += 20
-    if fv not in (1, 2, 3, 4):
+    if fv not in (1, 2, 3, 4, 5):
         raise ValueError(f"format version {fv}")
     (ml,) = struct.unpack_from("<I", data, p)
     p += 4
@@ -311,18 +402,55 @@ def read_model(path):
                 ps = np.frombuffer(data, "<f4", pools * K, p).copy()
                 p += 4 * pools * K
                 conv = {"off": off, "S": S, "C": C, "W": Wc, "b": bc, "pools": pools, "pmean": pm, "pstd": ps}
+        z_clip = 0.0
+        if fv >= 5:
+            (z_clip,) = struct.unpack_from("<f", data, p)
+            p += 4
         (nl,) = struct.unpack_from("<I", data, p)
         p += 4
         layers = []
         for _l in range(nl):
-            fin, fout, act = struct.unpack_from("<III", data, p)
-            p += 12
-            W = np.frombuffer(data, "<f4", fin * fout, p).reshape(fout, fin).copy()
-            p += 4 * fin * fout
+            if fv >= 5:
+                fin, fout, act, flags = struct.unpack_from("<IIII", data, p)
+                p += 16
+            else:
+                fin, fout, act = struct.unpack_from("<III", data, p)
+                p += 12
+                flags = 0
+            Ldict = {"act": _ACT_NAME[act]}
+            if flags & FLAG_PRE_LN:
+                pg = np.frombuffer(data, "<f4", fin, p).copy(); p += 4 * fin
+                pb = np.frombuffer(data, "<f4", fin, p).copy(); p += 4 * fin
+                Ldict["pre_ln"] = (pg, pb)
+            if flags & FLAG_PRE_SILU:
+                Ldict["pre_silu"] = True
+            if flags & FLAG_INT8:
+                sc = np.frombuffer(data, "<f4", fout, p).copy(); p += 4 * fout
+                wq = np.frombuffer(data, "<i1", fin * fout, p).reshape(fout, fin).copy(); p += fin * fout
+                W = wq.astype(np.float32) * sc[:, None]
+                Ldict["quant"] = "int8"
+            elif flags & FLAG_FP16:
+                W = np.frombuffer(data, "<f2", fin * fout, p).reshape(fout, fin).astype(np.float32).copy()
+                p += 2 * fin * fout
+                Ldict["quant"] = "fp16"
+            else:
+                W = np.frombuffer(data, "<f4", fin * fout, p).reshape(fout, fin).copy()
+                p += 4 * fin * fout
             b = np.frombuffer(data, "<f4", fout, p).copy()
             p += 4 * fout
-            layers.append({"W": W, "b": b, "act": _ACT_NAME[act]})
+            Ldict["W"] = W
+            Ldict["b"] = b
+            if flags & FLAG_POST_LN:
+                pg = np.frombuffer(data, "<f4", fout, p).copy(); p += 4 * fout
+                pb = np.frombuffer(data, "<f4", fout, p).copy(); p += 4 * fout
+                Ldict["post_ln"] = (pg, pb)
+            if flags & FLAG_RESIDUAL:
+                (rb,) = struct.unpack_from("<I", data, p); p += 4
+                Ldict["res_back"] = int(rb)
+            layers.append(Ldict)
         vd = {"classes": classes, "mean": mean, "std": std, "temperature": temp, "layers": layers}
+        if z_clip > 0.0:
+            vd["z_clip"] = float(z_clip)
         if conv:
             vd["conv"] = conv
         if skip:
@@ -365,6 +493,17 @@ def read_model(path):
                 only.add(data[p:p + n].decode("utf-8"))
                 p += n
             rf["bands"].append((lo, hi, only))
+    if fv >= 5 and p < len(data) - 4:
+        tag = data[p:p + 4]; p += 4
+        if tag != b"OOD1":
+            raise ValueError(f"unknown trailing block {tag!r}")
+        (ne,) = struct.unpack_from("<I", data, p); p += 4
+        for _ in range(ne):
+            v, mi, K, H = struct.unpack_from("<IIII", data, p); p += 16
+            inv_var = np.frombuffer(data, "<f4", H, p).copy(); p += 4 * H
+            mu = np.frombuffer(data, "<f2", K * H, p).astype(np.float32).reshape(K, H); p += 2 * K * H
+            target = views[v]["members"][mi] if "members" in views[v] else views[v]
+            target["ood"] = {"inv_var": inv_var, "mu": mu}
     if p != len(data) - 4:
         raise ValueError("trailing bytes")
     header = {"format": fv, "layout_version": lv, "layout_hash": f"{lh:016x}", "dim": dim, "rf": rf}
@@ -415,18 +554,114 @@ def mlp_input(vm, X):
     return a
 
 
+def _ln_np(a, g, b):
+    m = a.mean(axis=1, keepdims=True)
+    v = np.mean((a - m) ** 2, axis=1, keepdims=True)
+    return (a - m) / np.sqrt(v + 1e-5) * np.asarray(g, np.float64) + np.asarray(b, np.float64)
+
+
+def _act_np(a, act):
+    if act == 1:
+        return np.maximum(a, 0.0)
+    if act == 2:
+        return a / (1.0 + np.exp(-np.clip(a, -40.0, 40.0)))
+    return a
+
+
 def forward(vm, X):
     """numpy forward pass of one view's model: X (n, D) or (D,) -> probabilities (an
-    ensemble view - format 4 - the mean of its members')"""
+    ensemble view - format 4/5 - the mean of its members')"""
     if "members" in vm:
         return np.mean([forward(m, X) for m in vm["members"]], axis=0)
     a = mlp_input(vm, X)
+    zc = float(vm.get("z_clip", 0.0))
+    if zc > 0.0:
+        a = np.clip(a, -zc, zc)
+    saved = [a]
     for L in vm["layers"]:
-        a = a @ np.asarray(L["W"], np.float64).T + np.asarray(L["b"], np.float64)
-        if _ACT[L.get("act", "none")] == 1:
-            a = np.maximum(a, 0.0)
+        x = a
+        if L.get("pre_ln"):
+            x = _ln_np(x, L["pre_ln"][0], L["pre_ln"][1])
+        if L.get("pre_silu"):
+            x = _act_np(x, 2)
+        a = x @ np.asarray(L["W"], np.float64).T + np.asarray(L["b"], np.float64)
+        if L.get("post_ln"):
+            a = _ln_np(a, L["post_ln"][0], L["post_ln"][1])
+        a = _act_np(a, _ACT[L.get("act", "none")])
+        if L.get("res_back"):
+            a = a + saved[-int(L["res_back"])]
+        saved.append(a)
     a = np.where(np.isfinite(a), a, 0.0)
     a = np.clip(a / float(vm.get("temperature", 1.0)), -1e4, 1e4)   # as model.cpp (LOGIT_MAX)
     a -= a.max(axis=1, keepdims=True)
     e = np.exp(a)
     return e / e.sum(axis=1, keepdims=True)
+
+
+def forward_penult(vm, X):
+    """Return (penultimate_h [n, H], probs [n, C]) for one network (non-ensemble)."""
+    a = mlp_input(vm, X)
+    zc = float(vm.get("z_clip", 0.0))
+    if zc > 0.0:
+        a = np.clip(a, -zc, zc)
+    saved = [a]
+    penult = None
+    layers = vm["layers"]
+    for li, L in enumerate(layers):
+        x = a
+        if L.get("pre_ln"):
+            x = _ln_np(x, L["pre_ln"][0], L["pre_ln"][1])
+        if L.get("pre_silu"):
+            x = _act_np(x, 2)
+        if li + 1 == len(layers):
+            penult = x.copy()
+        a = x @ np.asarray(L["W"], np.float64).T + np.asarray(L["b"], np.float64)
+        if L.get("post_ln"):
+            a = _ln_np(a, L["post_ln"][0], L["post_ln"][1])
+        a = _act_np(a, _ACT[L.get("act", "none")])
+        if L.get("res_back"):
+            a = a + saved[-int(L["res_back"])]
+        saved.append(a)
+    a = np.where(np.isfinite(a), a, 0.0)
+    a = np.clip(a / float(vm.get("temperature", 1.0)), -1e4, 1e4)
+    a -= a.max(axis=1, keepdims=True)
+    e = np.exp(a)
+    return penult.astype(np.float32), e / e.sum(axis=1, keepdims=True)
+
+
+def fit_ood_diag(vm, X, min_prob=0.70, min_count=15, var_floor=1e-3):
+    """Fit per-class penultimate diagonal Mahalanobis prototypes on synthetic samples X (n, D).
+    Excludes generic sink classes (none, unk_*) so OOD signals stay far from known prototypes."""
+    H, P = forward_penult(vm, X)
+    cids = [_class_pair(c)[0] for c in vm["classes"]]
+    pred = P.argmax(axis=1)
+    mus, resids = [], []
+    for ci, cid in enumerate(cids):
+        if cid == "none" or cid.startswith("unk_"):
+            continue
+        m = (pred == ci) & (P[:, ci] >= min_prob)
+        if int(m.sum()) < min_count:
+            continue
+        mu = H[m].mean(axis=0)
+        mus.append(mu)
+        resids.append(H[m] - mu)
+    if not mus:
+        return None
+    R = np.concatenate(resids, axis=0)
+    var = np.maximum((R ** 2).mean(axis=0), var_floor).astype(np.float32)
+    return {"inv_var": (1.0 / var).astype(np.float32), "mu": np.stack(mus, axis=0).astype(np.float32)}
+
+
+def ood_distance(vm, X):
+    """Python reference for C++ Model::predict() penultimate diagonal Mahalanobis distance."""
+    if "members" in vm:
+        return np.mean([ood_distance(m, X) for m in vm["members"]], axis=0)
+    od = vm.get("ood")
+    if not od:
+        return np.zeros(np.atleast_2d(X).shape[0], dtype=np.float32)
+    H, _ = forward_penult(vm, X)
+    mu = np.asarray(od["mu"], np.float32)
+    iv = np.asarray(od["inv_var"], np.float32)
+    diff = H[:, None, :] - mu[None, :, :]
+    d2 = ((diff ** 2) * iv[None, None, :]).mean(axis=2).min(axis=1)
+    return np.sqrt(np.maximum(d2, 0.0)).astype(np.float32)

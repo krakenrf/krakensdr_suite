@@ -304,6 +304,15 @@ MlResult short_decode(ShortCode c, const float* soft, int lo = 0, int count = 0)
 void l1c_toi_encode(int toi, uint8_t* sym52);
 MlResult l1c_toi_decode(const float* soft52, int lo = 0, int count = 512);
 
+// How clearly n soft symbols carry one code word (bits, 1 = the -1 level), against amp - the
+// frame's typical |symbol| (typical_amp: the median): each symbol clipped at +-amp, their
+// correlation with the word over n x amp. An erased symbol (0) counts nothing, a burst's few huge
+// ones no more than one each - unlike MlResult::corr, which is over the symbols' own sum |soft|: a
+// B-CNAV1 SOH word with 49 of its 51 symbols erased by a noise burst read 1.000 there (the key-window
+// capture, 1066.7 s: C30's frame then said its time jumped -1782 s). Clean: ~0.9-1; erased: 0
+float word_clear(const uint8_t* word, const float* soft, int n, float amp);
+float typical_amp(const float* soft, int n);
+
 // ---------------------------------------------------------------- soft-symbol scale
 
 // LLR scale 2A / s^2 of BPSK soft symbols y = +-A + N(0, s^2) of unknown A and s, from

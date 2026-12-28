@@ -319,9 +319,19 @@ private:
                     done = true;
                 }
             }
+        // the TOI word's clearness against the frame's level (fec.hpp word_clear: erased symbols
+        // count nothing - MlResult::corr reads a word of a few symbols left as clean)
+        float toi_clear = 0;
+        if (r.sf1 >= 0 && pol_ != 0) {
+            uint8_t w[52];
+            float s[FRAME];
+            for (int i = 0; i < FRAME; i++) s[i] = pol_ * soft[i];
+            short_encode(IRN_L1_TOI, static_cast<uint32_t>(r.sf1), w);
+            toi_clear = word_clear(w, s, 52, typical_amp(s, FRAME));
+        }
         if (!done) {
             // the TOI alone (BCH, its own check) keeps the time once ITOW is known
-            if (pol_ != 0 && itow_ >= 0 && r.sf1 >= 1 && r.sf1 <= 400 && r.sf1_corr > 0.5) {
+            if (pol_ != 0 && itow_ >= 0 && r.sf1 >= 1 && r.sf1 <= 400 && toi_clear > 0.6f) {
                 if (r.sf1 < toi_) itow_ = (itow_ + 1) % 84;
                 toi_ = r.sf1;
                 toi_only_++;
@@ -338,10 +348,13 @@ private:
             frame_fail++;
             return;
         }
-        toi_ = r.sf1;
-        itow_ = e.itow;
-        // TOI x 18 s = the next frame's start in the 2-hour ITOW epoch (5.6, 6.2.1): this one began 18 s before
-        set_time(start, e.itow * 7200.0 + (toi_ - 1) * 18.0);
+        // (a TOI not clear: the time runs on - none taken from it, none started)
+        if (toi_clear >= 0.6f) {
+            toi_ = r.sf1;
+            itow_ = e.itow;
+            // TOI x 18 s = the next frame's start in the 2-hour ITOW epoch (5.6, 6.2.1): this one began 18 s before
+            set_time(start, e.itow * 7200.0 + (toi_ - 1) * 18.0);
+        }
         week_ = e.wn + 1024;   // the 13-bit IRNSS week as a GPS week
         frames++;
         last_frame_t = ctx->host_t;

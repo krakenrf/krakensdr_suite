@@ -1,0 +1,12 @@
+#!/bin/bash
+# MSYS2's cmake configures for Windows by itself; here it has to be told.
+# Test programs it builds and runs (liquid-dsp's SIMD choice) run under Wine.
+[ "$1" = "-S" ] || exec /usr/bin/cmake "$@"
+a=()
+while [ $# -gt 0 ]; do
+    if [ "$1" = "-G" ]; then shift 2; else a+=("$1"); shift; fi
+done
+exec /usr/bin/cmake "${a[@]}" -G "Unix Makefiles" -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=AMD64 \
+    -DCMAKE_C_COMPILER=/shim/gcc -DCMAKE_CXX_COMPILER=/shim/g++ -DCMAKE_RC_COMPILER=/shim/windres \
+    -DCMAKE_AR=/shim/ar -DCMAKE_RANLIB=/shim/ranlib -DCMAKE_FIND_ROOT_PATH=/ucrt64 \
+    -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER -DCMAKE_CROSSCOMPILING_EMULATOR=/usr/bin/wine

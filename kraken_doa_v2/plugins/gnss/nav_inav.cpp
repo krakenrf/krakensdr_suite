@@ -451,7 +451,24 @@ constexpr int UNLOCK_FIRST = 2, UNLOCK_PARTS = 30, SYNC_WIN = 8;
 constexpr double SYNC_MIN = 0.25;
 // a satellite's data authenticated (ADKD 0 / 12) only by tags over data received this recently
 // (s before the decoder's own GST): a result lags the signal by ~65-95 s (ADKD 0) / ~400 s (12)
+// printf into a std::string (the status line's and the log's parts)
+template <class... A> std::string fmtv(const char* f, A... a) {
+    char b[320];
+    snprintf(b, sizeof b, f, a...);
+    return b;
+}
+
 constexpr int64_t AUTH_AGE0_S = 180, AUTH_AGE12_S = 480;
+// a satellite whose authenticated data set is replaced by a new one (a new IODnav, every 10 min
+// or so): "re-verifying" - its new data is in use, NOT authenticated, until the tags over it verify
+// (they come in the sub-frame after the data is complete, their key one sub-frame later: ~65-95 s,
+// measured ~95 s on the roof) - for at most REVERIFY_S, then plainly not authenticated (logged)
+constexpr double REVERIFY_S = 240;
+// the log's lines on a satellite's authentication state after its first: a lapse with the same data
+// once it lasts LAPSE_LOG_S (a page or two lost to a calibration burst gives a few seconds), and the
+// return after a logged lapse / late new data always; a routine re-authentication after new data at
+// most once per satellite per REAUTH_LOG_S
+constexpr double REAUTH_LOG_S = 600, LAPSE_LOG_S = 30;
 
 class Inav : public NavDec {
 public:
@@ -477,6 +494,7 @@ public:
     void secondary_sync(int64_t, int) override {}   // the CS25 sign is handled by the receiver
 
     int gps_week() const override { return have_time_ && wn_ >= 0 ? wn_ + GAL_GPS_WEEK_OFF : -1; }
+    double time_seen_t() const override { return time_seen_t_; }
     const char* state() const override {
         if (ctx->eph.count(key)) return "ephemeris";
         if (have_time_) return "frame sync";
@@ -493,6 +511,9 @@ public:
         }
         if (auth)
             d.push_back({"OSNMA", auth > 0 ? "authenticated" : "FAILED"});
+        else if (rev_)
+            d.push_back({"OSNMA", "re-verifying new navigation data" + (auth_iod_ >= 0 ? " (IODnav " + std::to_string(auth_iod_) + " was authenticated)" : std::string()) +
+                                      " - in use, not authenticated yet"});
         return d;
     }
 
@@ -512,6 +533,7 @@ private:
     std::map<int, std::array<uint8_t, 128>> words_;   // word type -> the newest 128-bit word
     std::map<int, int64_t> word_k_;                   // ... the even-part epoch it came in
     bool have_time_ = false;
+    double time_seen_t_ = -1;   // (time_seen_t: set_time)
     int64_t k_ref_ = -1;
     double t_ref_ = 0;
     int wn_ = -1;
@@ -525,6 +547,14 @@ private:
     double page_t_ = 0;
     double auth_eval_t_ = -1e9;   // update_auth's last run (Host time)
     bool auth_ever_ = false;      // authenticated once (the event log's first "authenticated")
+    uint64_t auth_id_ = 0;        // nav_data_id of the data set last authenticated (0: none yet)
+    int auth_iod_ = -1;           // ... its IODnav
+    bool rev_ = false;            // re-verifying: a new data set after an authenticated one (REVERIFY_S)
+    double rev_t0_ = -1;          // since when the data in use is not the authenticated set
+    bool rev_late_said_ = false;  // "not authenticated within" logged for this data set
+    double lapse_t0_ = -1;        // since when the authenticated data set itself is no longer authenticated
+    bool lapse_said_ = false;     // ... logged (LAPSE_LOG_S)
+    double state_log_t_ = -1e9;   // the last state line after the first (REAUTH_LOG_S)
 
     float sym(int64_t k) const { return sym_[static_cast<size_t>(k - sym_k0_)]; }
 
@@ -706,6 +736,7 @@ private:
         }
         if (wn >= 0) wn_ = wn;
         have_time_ = true;
+        time_seen_t_ = ctx->host_t;
         k_ref_ = evk;
         t_ref_ = t;
     }
@@ -734,6 +765,15 @@ private:
         std::memcpy(of, odd + 18, 40);
         bits_pack(of, 40, p.osnma.data());
         p.rx_gst = rx_gst_now(*ctx);
+        // GNSS_OSNMA_PAGES=<file>: every page given to the engine, for tools/osnma_replay.cpp (offline)
+        static FILE* const page_log = getenv("GNSS_OSNMA_PAGES") ? fopen(getenv("GNSS_OSNMA_PAGES"), "w") : nullptr;
+        if (page_log) {
+            fprintf(page_log, "P %d %lld %.3f %.3f ", p.svid, static_cast<long long>(p.gst), p.rx_gst, ctx->host_t);
+            for (uint8_t v : p.word) fprintf(page_log, "%02X", v);
+            fputc(' ', page_log);
+            for (uint8_t v : p.osnma) fprintf(page_log, "%02X", v);
+            fputc('\n', page_log);
+        }
         os.eng->add_page(p);
     }
 
@@ -843,6 +883,7 @@ private:
         auth_eval_t_ = ctx->host_t;
         int a = 0;
         int adkd = 0;
+        uint64_t id = 0;   // the data set in use (nav_data_id; 0: words 1-5 not all held)
         const inav::OsnmaState* os = find_osnma(*ctx);
         if (os && os->eng && !osnma_off(*ctx) && prn >= 1 && prn <= osnma::MAX_SVID && page_gst_ >= 0) {
             bool have = true;
@@ -856,7 +897,7 @@ private:
             const int64_t now = page_gst_ + static_cast<int64_t>(std::floor(std::max(0.0, ctx->host_t - page_t_)));
             if (have) {
                 const uint8_t* wp[5] = {ww[0], ww[1], ww[2], ww[3], ww[4]};
-                const uint64_t id = osnma::nav_data_id(0, wp);
+                id = osnma::nav_data_id(0, wp);
                 if (os->eng->data_authenticated(prn, 0, id, now, AUTH_AGE0_S)) a = 1;
                 else if (os->eng->data_authenticated(prn, 12, id, now, AUTH_AGE12_S)) {
                     a = 1;
@@ -871,15 +912,58 @@ private:
                     a = -1;
             }
         }
+        const Eph* e = ctx->eph.count(key) ? &ctx->eph.at(key) : nullptr;
+        const int iod = e ? e->iode : -1;
+        const std::string iods = iod >= 0 ? ", IODnav " + std::to_string(iod) : std::string();
         if (a > 0 && (!auth_ever_ || auth < 0)) {
-            const Eph* e = ctx->eph.count(key) ? &ctx->eph.at(key) : nullptr;
-            ctx->notes.push_back(sat_name(key) + ": OSNMA authenticated (ADKD " + std::to_string(adkd) +
-                                 (e ? ", IODnav " + std::to_string(e->iode) : std::string()) + ")");
+            ctx->notes.push_back(sat_name(key) + ": OSNMA authenticated (ADKD " + std::to_string(adkd) + iods + ")");
+        } else if (a > 0 && auth == 0 && (lapse_said_ || rev_late_said_)) {
+            // back after a logged lapse / a late new data set: always said
+            ctx->notes.push_back(sat_name(key) + ": OSNMA authenticated again (ADKD " + std::to_string(adkd) + iods +
+                                 fmtv(") after %.0f s without", ctx->host_t - (lapse_said_ ? lapse_t0_ : rev_t0_)));
+            state_log_t_ = ctx->host_t;
+        } else if (a > 0 && auth == 0 && auth_ever_ && rev_t0_ >= 0 && id != auth_id_ && ctx->host_t - state_log_t_ >= REAUTH_LOG_S) {
+            // the routine one: a new data set's own tags (every IODnav change, ~10 min)
+            ctx->notes.push_back(sat_name(key) + ": OSNMA authenticated again (ADKD " + std::to_string(adkd) + iods +
+                                 fmtv(": new navigation data, verified %.0f s after it came) - logged once per 10 min per satellite", ctx->host_t - rev_t0_));
+            state_log_t_ = ctx->host_t;
+        }
+        if (a > 0) {
             auth_ever_ = true;
+            auth_id_ = id;
+            auth_iod_ = iod;
+            rev_t0_ = -1;
+            rev_late_said_ = false;
+            lapse_t0_ = -1;
+            lapse_said_ = false;
+        } else if (a == 0 && auth_ever_ && id != 0 && id == auth_id_) {
+            // lost with the SAME data: no verified tag over it lately (tags stopped / pages lost), or
+            // the status / chain no longer allows it - not a scheduled data change
+            if (lapse_t0_ < 0) lapse_t0_ = ctx->host_t;
+            if (!lapse_said_ && ctx->host_t - lapse_t0_ >= LAPSE_LOG_S) {
+                ctx->notes.push_back(sat_name(key) + ": OSNMA authentication lapsed" + iods +
+                                     fmtv(" unchanged, for %.0f s: no verified tag over it in 3 min, or the OSNMA status no longer allows it", ctx->host_t - lapse_t0_));
+                lapse_said_ = true;
+            }
+        } else if (a < 0) {
+            lapse_t0_ = -1;
+        }
+        // re-verifying: the data in use is a new set after an authenticated one - used for the fix
+        // as any data is (OSNMA never removes a satellite from the fix), shown NOT authenticated
+        rev_ = false;
+        if (a == 0 && auth_ever_ && auth_id_ != 0 && id != 0 && id != auth_id_) {
+            if (rev_t0_ < 0) rev_t0_ = ctx->host_t;
+            if (ctx->host_t - rev_t0_ <= REVERIFY_S) {
+                rev_ = true;
+            } else if (!rev_late_said_) {
+                ctx->notes.push_back(sat_name(key) + ": OSNMA: new navigation data" + iods + fmtv(" not authenticated within %.0f min", REVERIFY_S / 60) +
+                                     (auth_iod_ >= 0 ? " (IODnav " + std::to_string(auth_iod_) + " was)" : std::string()) + " - in use, unauthenticated");
+                rev_late_said_ = true;
+            }
         }
         auth = a;
         auth_by = a ? "OSNMA" : "";
-        if (prn >= 1 && prn <= osnma::MAX_SVID && find_osnma(*ctx)) osnma_state(*ctx).sat_auth[prn] = {a, ctx->host_t};
+        if (prn >= 1 && prn <= osnma::MAX_SVID && find_osnma(*ctx)) osnma_state(*ctx).sat_auth[prn] = {rev_ ? 2 : a, ctx->host_t};
     }
 };
 
@@ -1001,6 +1085,15 @@ bool osnma_off(const NavCtx& ctx) {
     auto it = ctx.opt.find("osnma");
     return it != ctx.opt.end() && it->second == "0";
 }
+int sends_osnma(const NavCtx& ctx, int prn) {
+    const OsnmaState* os = find_osnma(ctx);
+    return os && os->eng ? os->eng->sends_osnma(prn) : -1;
+}
+int osnma_needs_data(const NavCtx& ctx) {
+    if (osnma_off(ctx)) return 0;
+    const OsnmaState* os = find_osnma(ctx);
+    return os && os->eng ? os->eng->needs_data() : 2;
+}
 void osnma_root_changed(NavCtx& ctx) {
     OsnmaState& os = osnma_state(ctx);
     auto it = ctx.opt.find("osnma_root");
@@ -1113,6 +1206,13 @@ constexpr double KEY_GAP_S = 120;      // TESLA keys verified with no longer gap
 constexpr int WITHHELD_SFS = 10, WITHHELD_MIN = 6;
 constexpr double WITHHELD_FRAC = 0.5;
 
+// printf into a std::string (the status line's parts)
+template <class... A> std::string fmtv(const char* f, A... a) {
+    char b[320];
+    snprintf(b, sizeof b, f, a...);
+    return b;
+}
+
 void osnma_tick(NavCtx& ctx, bool galileo, std::vector<std::pair<std::string, std::string>>* facts) {
     using namespace osnma;
     if (facts) facts->clear();
@@ -1222,13 +1322,15 @@ void osnma_tick(NavCtx& ctx, bool galileo, std::vector<std::pair<std::string, st
     }
     // the satellites whose data in use is authenticated now: the decoders' verdicts (a decoder
     // gone - its satellite lost - gives none after 5 s)
-    int n_auth = 0;
+    // (2: re-verifying a new data set - not authenticated, counted apart)
+    int n_auth = 0, n_rev = 0;
     for (auto it = os.sat_auth.begin(); it != os.sat_auth.end();) {
         if (now - it->second.second > 5) {
             it = os.sat_auth.erase(it);
             continue;
         }
-        n_auth += it->second.first > 0;
+        n_auth += it->second.first == 1;
+        n_rev += it->second.first == 2;
         ++it;
     }
     os.authenticated = n_auth > 0;
@@ -1303,19 +1405,59 @@ void osnma_tick(NavCtx& ctx, bool galileo, std::vector<std::pair<std::string, st
         }
     }
     if (facts) {
+        // what is being collected, what it waits for, and from how many satellites (OSNMA comes
+        // from a subset of the Galileo satellites, [SIS] 1: on the roof's sky 1-3 of the 3-5 tracked)
+        auto blocks = [](const char* what, int have, int nb) {
+            if (nb && have >= nb) return fmtv("%s complete", what);
+            return nb ? fmtv("%s %d of %d blocks", what, have, nb) : fmtv("%s %d block(s)", what, have);
+        };
+        // which satellites send it, named while the list is short (the page and the log said only how many)
+        std::string senders = s.sv_osnma_10min ? fmtv("%d satellite(s) sending OSNMA", s.sv_osnma_10min)
+                                               : std::string("no satellite sending OSNMA in 10 min");
+        if (s.sv_osnma_10min > 0 && s.sv_osnma_10min <= 8) {
+            senders += ":";
+            for (int sv = 1; sv < 64; sv++)
+                if ((s.sv_osnma_10min_mask >> sv) & 1u) senders += fmtv(" E%02d", sv);
+        }
         std::string st;
         if (s.alert) st = "⚠ Alert Message - OSNMA stopped";
         else if (s.dont_use) st = "Don't use (authentication unavailable)";
-        else if (s.nma_stale) st = "stale (no recent KROOT)";
-        else if (n_auth > 0) st = std::to_string(n_auth) + " satellite(s) authenticated";
+        else if (s.nma_stale)
+            st = fmtv("suspended: the key chain's status not re-checked for %.0f min (a DSM-KROOT is needed hourly) - ",
+                      s.kroot_gst >= 0 ? static_cast<double>(s.last_sf - s.kroot_gst) / 60 : 0.0) +
+                 blocks("DSM-KROOT", s.kroot_blocks, s.kroot_nb) + " · " + senders;
+        else if (n_auth > 0)
+            st = std::to_string(n_auth) + " satellite(s) authenticated" + (n_rev ? fmtv(", %d re-verifying new navigation data", n_rev) : std::string());
+        else if (n_rev > 0)
+            st = fmtv("%d satellite(s) re-verifying new navigation data (authenticated before; a new data set's tags verify ~1-1.5 min after it)", n_rev);
         else if (s.time_level == 0 && s.sv_osnma > 0) st = "no receiver time: nothing can be authenticated (pc_clock off - osnma_cold_start for a recording)";
         else if (s.chain) st = "key in force, waiting for tags";
-        else if (s.pks > 0) st = "public key held, waiting for the key chain";
+        else if (s.pks > 0) st = "public key held, waiting for the key chain: " + blocks("DSM-KROOT", s.kroot_blocks, s.kroot_nb) + " · " + senders;
         else if (os.pkr_unknown) st = "the DSM-PKR is of a Merkle tree not in osnma_root (renewed?): nothing can be authenticated";
-        else st = "waiting for the signal (key window up to 6 h)";
+        else if (s.last_sf < 0) st = "waiting for Galileo navigation pages";
+        else if (s.osnma_sf < 0) st = "no satellite sending OSNMA received yet (only some Galileo satellites send it)";
+        else {
+            // no public key: it is broadcast only in the DSM-PKR, 30 min every 6 h from 00:00 GST
+            // ([SIS] 5.4) - a receiver started outside that window waits for the next one (GST =
+            // GPS time, UTC + 18 s)
+            const int64_t tod = s.last_sf % 86400, in6 = tod % 21600;
+            std::string win;
+            if (in6 < 1800) {
+                win = fmtv("the public key is being broadcast now (until %02d:30 GST)", static_cast<int>(tod / 3600));
+                if (s.pkr_blocks || s.pkr_nb) win += ": " + blocks("DSM-PKR", s.pkr_blocks, s.pkr_nb);
+            } else {
+                const int64_t left = 21600 - in6;
+                win = fmtv("the public key is broadcast 30 min every 6 h: next at %02d:00 GST, in %d h %02d min",
+                           static_cast<int>(((tod + left) % 86400) / 3600), static_cast<int>(left / 3600), static_cast<int>(left % 3600 / 60));
+            }
+            st = "waiting for the public key - " + win + " · " +
+                 (s.kroot_wait_pkid >= 0 ? fmtv("DSM-KROOT complete, needs PKID %d", s.kroot_wait_pkid) : blocks("DSM-KROOT", s.kroot_blocks, s.kroot_nb)) +
+                 " · " + senders;
+        }
         if (s.pkid >= 0) {
             char b[64];
-            snprintf(b, sizeof b, " · PKID %d, chain %d", s.pkid, s.chain_cid);
+            if (s.chain_cid >= 0) snprintf(b, sizeof b, " · PKID %d, chain %d", s.pkid, s.chain_cid);
+            else snprintf(b, sizeof b, " · PKID %d", s.pkid);
             st += b;
         }
         if (os.roots_hex.size() > 1) st += " · " + std::to_string(os.roots_hex.size() - 1) + " extra root(s)";

@@ -621,6 +621,8 @@ void Detector::burst_search(const FrontEnd& fe, const Config& cfg, const std::ve
             c.centre_bin = int(std::lround(c.det.offset_hz / (fs / LONG_N)));
             // hits that its own band doesn't show frame by frame came from elsewhere
             if (!spectro_stats(fe, c, false)) continue;
+            // spurious ultra-wide burst hump below 0 dB in-band SNR (e.g. L-band noise-floor ripple)
+            if (cfg.drop_weak_wide_burst && c.det.bw_hz >= 500e3 && c.det.snr_db < 0.0f) continue;
             c.det.bursty = true;
             out.push_back(c);
         }

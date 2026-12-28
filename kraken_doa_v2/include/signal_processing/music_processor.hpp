@@ -1,9 +1,11 @@
 #pragma once
 #include <vector>
+#include <limits>
 #include <array>
 #include <atomic>
 #include <complex>
 #include <mutex>
+#include <random>
 #include <memory>
 #include <chrono>
 #include <deque>
@@ -77,10 +79,14 @@ public:
 
     // External publish hold: while set, frames are computed (ratio, frame
     // tap stay fresh) but never published. Used for the FFT method with
-    // beamforming (MUSIC must keep running for the steering, a closed
-    // squelch still freezes the displayed DoA) and for the Digital squelch
-    // (the VFO's DoA comes from publishFromCovariance instead).
-    void setPublishHold(bool hold) {
+    // beamforming (a closed squelch freezes the displayed DoA) and for the
+    // Digital squelch (the VFO's DoA comes from publishFromCovariance
+    // instead). steer: held frames still say where a beam should point
+    // (getSteering) - the beam's squelch and the decoder only hear what the
+    // beam lets through: left on the last station, one from another
+    // direction never opened it.
+    void setPublishHold(bool hold, bool steer = false) {
+        hold_steers_.store(steer, std::memory_order_relaxed);
         publish_hold_.store(hold, std::memory_order_relaxed);
     }
 
@@ -90,6 +96,12 @@ public:
     // stamp), with the current array setup like spectrumFromCovariance.
     // false: R doesn't fit (element count changed) / no steering vectors.
     bool publishFromCovariance(const Eigen::MatrixXcd& R);
+
+    // Where a beam should point: the last published peak, or the newer one of
+    // a held frame that has a signal in it (setPublishHold). Degrees in the
+    // array's own frame (no array offset); the elevation is a 3D array's,
+    // else 0. false: nothing measured yet
+    bool getSteering(float* azimuth, float* elevation) const;
 
     // Monotonic-per-frame stamp (system_clock ms) set whenever a NEW pseudospectrum
     // is published. Used by the DoA logger to dedup: the same frame is never logged
@@ -136,6 +148,76 @@ public:
     // transmitter's own covariance from a plugin, kp::Spatial, holds one)
     bool spectrumFromCovariance(const Eigen::MatrixXcd& R, Eigen::VectorXd* spec, float* peak_deg, float* conf,
                                 int sources = 0) const;
+
+    // Educational mode (doa_educational, EDU_DOA:; edu_doa.hpp,
+    // docs/dev/educational-doa.md): while it is on, every PUBLISHED frame
+    // (the live one and publishFromCovariance's) also gets Bartlett, Capon
+    // and MEM from the same R, eigendecomposition and steering vectors as its
+    // MUSIC, with the same output transforms (half-plane mask, array offset).
+    // A held frame (setPublishHold) holds them with MUSIC. 3D custom arrays:
+    // the 2D grid, then the maximum over elevation per azimuth - the
+    // projection MUSIC's azimuth spectrum is. For the page only: every
+    // operational consumer keeps reading the MUSIC pseudospectrum.
+    struct EduSpectra {
+        Eigen::VectorXd bartlett, capon, mem;   // linear, num_angles bins as getPseudospectrum()
+        std::vector<float> eig;                 // the eigenvalues of R (trace-normalised), largest first
+        int signal_dim = 0;                     // the signal-subspace dimension MUSIC used
+        int est_sources = -1;                   // the automatic estimate (-1: the manual setting is used)
+        float offset_deg = 0.0f;                // the array offset baked into the bins
+        ArrayTopology topology = ArrayTopology::UCA;
+        ULAOutputMode half = ULAOutputMode::BOTH;   // the half-plane mask in force
+        bool is3d = false;
+        // each channel against element 0 (edu_doa::channel_phases): measured phase (deg), coherence
+        // (0..1), the phase a plane wave from MUSIC's peak would give (deg); M values each, or empty
+        std::vector<float> phase_deg, coherence, expected_deg;
+        // R as MUSIC used it (forward-backward, trace-normalised, averaged), M x M row-major
+        std::vector<std::complex<float>> R;
+        bool noise = false;                     // computed from noise-source samples (Debug / Educational)
+        bool offsets = false;                   // R had the Educational offsets applied (setEduOffset)
+        // part F (edu_param.hpp): parametric estimates, shown azimuths (the array offset added, the
+        // half-plane setting applied) - method 1 ESPRIT, 2 Root-MUSIC (ULA), 3 UCA-ESPRIT; flags 1
+        // visible (a real direction), 2 the ULA's mirror, 4 biased (UCA r > 0.3 lambda), 8 a grating alias
+        struct Est { uint8_t method = 0, source = 0, flags = 0; float az = 0.0f, quality = 0.0f; };
+        std::vector<Est> est;
+        int smooth_L = 0;                       // ULA spatial smoothing in force (subarray size), 0 = none:
+        Eigen::VectorXd music_s;                //   then Bartlett / Capon / MEM / this MUSIC are from Rs
+    };
+    // ULA spatial smoothing for the Educational estimators (EDU_SMOOTH:): subarray size L, 0 = off
+    void setEduSmoothing(int L);
+    int getEduSmoothing() const;
+    // Educational mode's Simulation box (EDU_OFFSET:, docs/dev/educational-doa.md part E).
+    // Phase errors and gain correction: R <- D R D^H after the averaging, D = diag(g_i e^{j phi_i}),
+    // phi_i the user's phase errors (deg), g_i = 10^(-gain_db_i / 20) (heimdall's measured gains,
+    // corrected). Frames are marked like noise-source frames (isResultNoise): the logger, map, mapper
+    // skip them. Only while doa_educational is on.
+    //
+    // Simulated signal: nothing of the received signal is used - R is a random sample covariance of
+    // `snr_db` C + I (complex Gaussian source and noise, as many snapshots as the frame had; Wishart by
+    // the Bartlett decomposition), then the phase errors. With the steering vectors a_0 (the source at
+    // bearing_deg, amplitude 1) and a_k (its multipath, amplitudes g_k = 10^(level/20) e^{j phase}):
+    //     C = v v^H + sum_k |g_k|^2 (1 - rho_k^2) a_k a_k^H,   v = a_0 + sum_k rho_k g_k a_k
+    // (rho_k: how much of path k is the direct signal, the rest is independent of it: 1 = a pure
+    // echo, 0 = another transmitter)
+    struct EduPath {
+        double bearing_deg = 0.0, level_db = 0.0, phase_deg = 0.0, coherence = 1.0;   // rho 0..1
+    };
+    struct EduOffset {
+        bool on = false;          // anything below is in effect (activate())
+        double bearing_deg = std::numeric_limits<double>::quiet_NaN();   // the simulated source (shown bearing)
+        std::vector<double> phase_deg, gain_db;   // per channel; missing = 0
+        bool errors = true;       // phase_deg / gain_db are applied (false: kept only)
+        bool simulated = false;   // the source at bearing_deg replaces the received signal
+        double snr_db = 20.0;     // simulated: the direct path over the noise, per element
+        std::vector<EduPath> paths;
+        void activate();          // sets `on`
+    };
+    static constexpr size_t MAX_EDU_PATHS = 4;
+    // A simulated source shows whatever the squelch says. Thread-safe (one atomic load)
+    bool eduSimulated() const { return edu_simulated_.load(std::memory_order_relaxed); }
+    void setEduOffset(const EduOffset& o);
+    EduOffset getEduOffset() const;
+    // false: mode off, no published frame with them yet, or MUSIC has none
+    bool getEducational(EduSpectra* out) const;
 
     // 🎨 Bearing spectrum (bin_doa.hpp): the azimuth steering vectors this
     // processor's MUSIC uses - topology, radius / spacing / custom positions,
@@ -197,8 +279,10 @@ public:
     void setCustomOutputMode(ULAOutputMode mode);
     ULAOutputMode getCustomOutputMode() const;
 
-    // Array orientation offset (degrees). Added to the reported DoA so the
-    // pseudospectrum/peak align with the physical array mounting / true north.
+    // Array offset, degrees CLOCKWISE seen from above (like the heading, and the
+    // original krakensdr_doa): how far the array is turned on its mount, [0,360).
+    // The angles are counter-clockwise, so it is subtracted from the reported DoA
+    // (array_offset_deg_ / spectrum_offset_deg_ hold the negated, added value).
     void setArrayOffset(float degrees);
     float getArrayOffset() const;
 
@@ -304,7 +388,7 @@ private:
     // retuning; dropped packets) or a sample-rate change (bandwidth switch)
     // clears the accumulator, so a frame never mixes pre- and post-gap data.
     static constexpr std::chrono::milliseconds MAX_INPUT_GAP{200};
-    // Narrow-bandwidth frame cap (extractSnapshotsOptimized): a frame never
+    // Narrow-bandwidth frame cap (extractFrame): a frame never
     // waits for more than this much signal, nor uses fewer snapshots than this
     static constexpr double MAX_FRAME_SECONDS = 1.0;
     static constexpr size_t MIN_NARROW_SNAPSHOTS = 4;
@@ -344,6 +428,17 @@ private:
     std::atomic<bool> result_stale_{false};   // see isResultStale()
     std::atomic<bool> result_noise_{false};   // see isResultNoise()
     std::atomic<bool> noise_input_req_{false};  // see setNoiseInput
+    EduOffset edu_offset_;                       // see setEduOffset (config_mutex_)
+    int edu_smooth_L_ = 0;                       // see setEduSmoothing (config_mutex_)
+    Eigen::MatrixXcd edu_Bs_;                    // scratch: Vs^H SL (smoothing)
+    void eduParametricLocked(int signal_dim, const Eigen::MatrixXcd& S);
+    bool edu_offset_applied_ = false;            // this pass's R had it (config_mutex_)
+    void applyEduOffsetLocked();
+    std::atomic<bool> edu_simulated_{false};     // edu_offset_ is a simulated source (Educational mode on: the caller asks)
+    std::mt19937 edu_rng_{0x4b72616b};
+    bool eduSteeringLocked(double shown_deg, Eigen::VectorXcd& a) const;   // unit phasors at a shown bearing
+    bool eduSourceLocked(Eigen::MatrixXcd& C) const;                       // C above
+    bool simulateCovarianceLocked(int snapshots);                          // correlation_matrix_ <- the simulated R
     bool noise_input_ = false;                // ... as the processing pass applied it (under config_mutex_)
 
     // Serializes the processing path against config setters (which resize
@@ -368,7 +463,7 @@ private:
     ULAOutputMode activeOutputMode() const;
 
     // Array orientation offset in degrees (rotates the reported spectrum/peak)
-    float array_offset_deg_ = 0.0f;
+    float array_offset_deg_ = 0.0f;   // added to the reported angle (counter-clockwise)
     // Sub-grid part of the offset that the whole-bin spectrum rotation can't
     // represent (|x| <= resolution/2); added back to the interpolated peak.
     float offset_residual_deg_ = 0.0f;
@@ -426,7 +521,9 @@ private:
 
     // Optimized circular buffer accumulator
     struct OptimizedAccumulator {
-        Eigen::MatrixXcd buffer;                     // Pre-allocated circular buffer
+        std::vector<std::complex<float>> buffer;     // Circular, one contiguous stream per channel
+        int channels = 0;
+        std::complex<float>* channel(int ch) { return buffer.data() + static_cast<size_t>(ch) * buffer_size; }
         size_t write_index = 0;                      // Current write position
         size_t samples_available = 0;                // Available samples for processing
         size_t buffer_size_mask = 0;                 // Mask for fast modulo (size - 1)
@@ -454,24 +551,30 @@ private:
             // Round up to next power of 2 for efficient masking
             buffer_size = nextPowerOf2(requested_size);
             buffer_size_mask = buffer_size - 1;
-            buffer.resize(num_channels, buffer_size);
-            buffer.setZero();
+            channels = num_channels;
+            buffer.assign(static_cast<size_t>(num_channels) * buffer_size, {0.0f, 0.0f});
             write_index = 0;
             samples_available = 0;
         }
     } accumulator_;
 
     
-    // Snapshot management
-    struct SnapshotManager {
-        std::vector<Eigen::MatrixXcd> snapshots;     // Current snapshot collection
-        bool snapshots_ready = false;
-    } snapshot_mgr_;
-    
+    // The current frame: `count` windows of `len` samples, `step` apart, the first at
+    // buffer index `start` (extractFrame -> processFrame, under config_mutex_, which
+    // everything that writes the buffer holds). count 0: none. `block` set: the
+    // windows lie in that input block instead, from its first sample on (frameFromBlock)
+    struct Frame {
+        size_t count = 0, len = 0, step = 0, start = 0;
+        const SharedDecimator::MultiChannelDecimated* block = nullptr;
+    } frame_;
+    // How a frame is cut from the stream at the current settings and rate
+    struct FramePlan { size_t len = 0, step = 0, min_count = 0; };
+    FramePlan planFrame() const;
+    // The whole frame from this block alone, read in place. false: too short
+    bool frameFromBlock(const SharedDecimator::MultiChannelDecimated& decimated_data);
+
     // Pre-allocated working matrices to avoid repeated allocations
-    Eigen::MatrixXcd snapshot_working_matrix_;       // Working space for snapshot extraction
     Eigen::MatrixXcd correlation_matrix_;            // Pre-allocated correlation matrix
-    Eigen::MatrixXcd combined_snapshots_;            // Combined snapshot data
     Eigen::MatrixXcd EH_S_working_;                  // Pre-allocated for noise subspace projection
 
     // Pre-allocated eigensolver to avoid repeated construction
@@ -498,6 +601,20 @@ private:
 
     // Publish hold (see setPublishHold)
     std::atomic<bool> publish_hold_{false};
+    std::atomic<bool> hold_steers_{false};
+    // getSteering's (config_mutex_)
+    bool steer_valid_ = false;
+    float steer_az_ = 0.0f, steer_el_ = 0.0f;
+    void steerFromPublishedLocked(bool use_2d);
+    void steerFromHeldLocked(int signal_dimension, bool use_2d);
+
+    // Educational mode (see getEducational; under config_mutex_)
+    EduSpectra edu_;
+    bool edu_valid_ = false;
+    Eigen::MatrixXcd edu_B_;   // scratch: V^H S
+    // after a published frame: compute the extras when the mode is on, drop them when off
+    void updateEducationalLocked(const Eigen::VectorXd& lambda, const Eigen::MatrixXcd& V, int signal_dim,
+                                 int est_sources, bool use_2d);
 
     // Whether the current frame updated the published pseudospectrum (false
     // while held). Written and read on the processing path under config_mutex_.
@@ -520,14 +637,13 @@ private:
     void detect3DArray();  // caller holds config_mutex_
 
     // Private methods - Optimized accumulation (read-only input)
-    void addToAccumulatorOptimized(const SharedDecimator::MultiChannelDecimated& decimated_data);
-    bool extractSnapshotsOptimized();
-    void getSnapshotWindowOptimized(size_t start_offset, Eigen::MatrixXcd& output);
+    void addToAccumulator(const SharedDecimator::MultiChannelDecimated& decimated_data);
+    bool extractFrame();
     
     // Private methods - Optimized MUSIC processing with timing
-    void computeCorrelationMatrixOptimized(const Eigen::MatrixXcd& X);
+    void computeCorrelationMatrix();
     void computeMUSICSpectrumOptimized();
-    bool processSnapshotCollectionOptimized();
+    bool processFrame();
 
     // Eigenvalue-dominance estimate of the source count from ascending
     // eigenvalues: grow the noise set from the smallest eigenvalue upward and

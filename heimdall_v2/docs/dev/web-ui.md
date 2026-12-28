@@ -25,7 +25,47 @@ how it is served, its layout and look, and how it was tested.
   `{"gain":dB|-1}`, `RTL_TCP_CHANNEL:<n>`, `NUM_ELEMENTS:<n>`,
   `PERIODIC_RECAL_ENABLE` / `_DISABLE`, `PERIODIC_RECAL_PERIOD:<min>`,
   `CHECK_CAL`, `FORCE_RECAL`, `FWD_COMP_ENABLE` / `_DISABLE`,
-  `FWD_COMP_AMP_ON` / `_OFF`, `FWD_COMP_FILE:<ch>:<file>`.
+  `FWD_COMP_AMP_ON` / `_OFF`, `FWD_COMP_FILE:<ch>:<file>`, `RESTART`
+  (answered `RESTART_REPLY:{ok,message}`; STATE `restart_available`),
+  `CAL_SCRAMBLE` (answered `CAL_REPLY`, as the other manual calibration
+  commands).
+- **Restart heimdall** (2026-12-17; bottom of the Calibration card, a
+  `uiConfirm` worded for the calibration mode): `RESTART` ->
+  `request_supervised_restart()` (`core/restart.hpp`, shared with the
+  control port's `restart`); refused without a supervisor
+  (`KRAKEN_RESTART_EXIT`), and the button is then disabled with the reason
+  in its title. An older heimdall sends no `restart_available`: the row is
+  hidden. The socket closes and `connect()` reconnects to the new process
+  (`restartPending` cleared in `onopen`). Purpose: fresh sample lags
+  (*manual-calibration.md*, *Lag shift and scramble*).
+- **Scramble lags** (2026-12-21; manual calibration block, next to Clear):
+  `CAL_SCRAMBLE` -> `manual_cal_scramble_lags(100, 50 ppm)` (the 8092
+  `scramble_lags` defaults). Disabled with the step buttons, and while a
+  shift runs (STATE `lag_shift.active`; the step buttons and Check
+  Calibration too); the Step line then reads "Scramble lags · N s left". A
+  refusal opens the `uiAlert` like the steps. Tested in headless Chromium
+  (w_lag `t_lag_page.py`: the click sends CAL_SCRAMBLE, the lags move by
+  the reply's samples).
+- **Cross-Correlation zoom** (2026-12-17, Carl: "autozoom into the
+  Cross-Correlation graphs so we can see the peak moving"; `#xc-zoom`,
+  `localStorage` `heimdall.xcZoom`): Auto | +-16 | +-64 | +-256 | Full.
+  Auto (`xcWindow`) shows lag 0 and the last peak with a margin of
+  max(16, |peak| / 4) samples; it widens at once and narrows by 15 % of the
+  difference per frame. The peak (`xcPeak`) is the frame's maximum when it is
+  >= `XC_PEAK_RATIO` (6) x the frame's mean - otherwise the last peak is
+  kept and the readout is blank. Measured on the fake rig (32 frames each):
+  noise source off, uncorrelated inputs 2.0-2.6x (a first rule of 2x took
+  random maxima such as +9947 for peaks); noise source on ~108x. FFT off
+  sends zeros (no peak). Fixed ranges are
+  centred on lag 0. A drag zoom still wins for its graph until a
+  double-click, which goes back to the setting. A drag is told from our
+  own zoom by VALUE: each graph keeps the window `xcApply` gave it
+  (`applied`) and the `setScale` hook counts only a different, non-full
+  range as a drag. (A flag set around our `setScale` call did not work:
+  uPlot commits the scale later, after the flag was cleared, so every Auto
+  window was taken for a drag and froze - caught by the rig test.) Each graph's title shows
+  "peak <lag>". The data is full resolution within +-25 samples of the
+  measured lag (`build_correlation_message`), so +-16 shows every sample.
 - `ANT_BIAS_MASK:<mask>` and the control port's `set_antenna_bias_tees`
   (2026-11-18, for the DoA client's top-bar Bias tee button) share one
   path, `request_antenna_bias_tees()` in `sdr_init.cpp`: the generic
@@ -85,14 +125,20 @@ client page was redesigned. It now follows the client's palette and rules:
 - **Banners** under it, a state in a few words with the rest in the title:
   KerberosSDR (`#kerberos-banner`, the client's wording: uncalibrated /
   calibrating / stale say to disconnect ALL antennas and run Full
-  Recalibration) and the mode (`#mode-banner`: wideband scan, independent,
+  Recalibration; in manual calibration mode the same element says "Manual
+  calibration ·" and the state, with a coherence loss of the last 2 min,
+  `applyManualState`) and the mode (`#mode-banner`: wideband scan, independent,
   generic RTL-SDR with the receiver count).
 - **Left column** (330 px): Status (config, update rate, what is active),
-  Tuning, Calibration Settings (noise source, FFT graphs, per-bin EQ, the
-  periodic check and its counters), Array Elements (the count, the bias
+  Tuning, Calibration Settings (the calibration Mode auto / manual, noise
+  source, FFT graphs, per-bin EQ, the periodic check and its counters), Array Elements (the count, the bias
   tees), RTL-TCP, Wideband Board (only with `--wideband`), Forward
   Compensation. **Right**: Calibration (the channel table, Check Calibration,
-  Full Recalibration, the last check), Phase History, Cross-Correlation. The
+  Full Recalibration, the last check; in manual calibration mode the
+  Manual calibration block instead of Full Recalibration: Sync Samples,
+  Calibrate Phase, Full Calibration, Clear, Scramble lags, and the state,
+  what is applied, the step in progress, the last result and the
+  measurement per channel), Phase History, Cross-Correlation. The
   page is at most 1480 px wide, centred. The graphs follow their card's
   width (a resize handler calls `setSize`).
 - **Phone** (<= 860 px, or a coarse pointer): one column - Calibration,
@@ -103,7 +149,17 @@ client page was redesigned. It now follows the client's palette and rules:
   periodic check, the bias tees, the Array Elements card and the calibration
   buttons (`applyGenericState`); the Wideband variant hides the bias tees;
   plain `--kerberos` disables the noise source, the periodic check and Check
-  Calibration.
+  Calibration, and locks the Mode selector at manual. Manual calibration
+  mode (`applyManualState`, `docs/dev/manual-calibration.md`): the switches
+  are never locked by a calibration (no `lockForRecal` on Set / mode
+  change, the switches unlock at once), the noise source and FFT switches
+  are disabled while a step runs, the periodic check is disabled, the step
+  buttons are disabled while a step or a check runs (Calibrate Phase also
+  until the samples are synchronised, Apply until something was measured);
+  a command's refusal (`CAL_REPLY` with ok false) opens a `uiAlert` with the
+  reason; switching to auto asks first (`uiConfirm`: a full calibration
+  starts) and locks the switches until it is done. The last check reads
+  "Out of tolerance" instead of "Drifted, recalibrating".
 
 ### The calibration chip
 

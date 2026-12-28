@@ -27,7 +27,9 @@ constexpr const char* CORE_VERSION = "1.2.0";
 constexpr const char* SPATIAL_VERSION = "1.1.0";
 // 1.1.0 (2026-12): krakensdr:vfo_gain - a VFO band's samples normalised to the
 // tuner's full scale (SIGMF.md, "VFO band levels")
-constexpr const char* KRAKEN_VERSION = "1.1.0";
+// 1.2.0 (2026-12-19): krakensdr:mode - coherent | independent | wideband_scan
+// (SIGMF.md, "Independent tuners")
+constexpr const char* KRAKEN_VERSION = "1.2.0";
 
 // "2026-10-16T05:15:03.123Z" (RFC 3339, UTC as the spec requires)
 std::string iso_utc(int64_t unix_ms);
@@ -122,6 +124,10 @@ struct Recording {
     std::vector<std::array<double, 3>> geometry;   // spatial:element_geometry (m)
     // krakensdr namespace (collection, else the first metadata's global)
     std::string format;            // "full" | "band" | "" (not a KrakenSDR recording)
+    // krakensdr:mode: "coherent" | "independent" | "wideband_scan" - the last
+    // two: every stream its own tuner and frequency, no array; "" = not given
+    // (coherent: every recording before 2026-12-19)
+    std::string mode;
     std::vector<std::string> commands;   // krakensdr:array_commands
     std::string decimators;        // krakensdr:vfos (DECIMATORS snapshot)
     double band_offset_hz = 0;     // krakensdr:band (the VFO's offset from the tuner centre)

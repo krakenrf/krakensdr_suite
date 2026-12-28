@@ -1762,9 +1762,8 @@ KRAKEN_PLUGIN(Tempest,
               {.id = "tempest",
                .name = "TEMPEST screen",
                .category = "EMSEC",
-               .description = "EMSEC testing: reconstructs the picture on a nearby monitor/TV from its unintended video "
-                              "emanations (Van Eck / TEMPEST) to show how much a display leaks: auto-detects the display mode and timing, averages many frames into "
-                              "a live picture, and with the array gives a bearing to the leaking device",
+               .description = "EMSEC testing: rebuilds a nearby monitor's picture from its unintended emissions "
+                              "to show how much it leaks; with the array, a bearing to the device",
                .version = "1.0",
                .sample_rate = 0,            // the VFO's own (native 2.4 MHz) rate: no resampling
                .min_vfo_rate = 2000000,

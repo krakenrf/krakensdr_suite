@@ -1,4 +1,7 @@
 #include "signal_processing/music_processor.hpp"
+#include "signal_processing/covariance.hpp"
+#include "signal_processing/edu_doa.hpp"
+#include "signal_processing/edu_param.hpp"
 #include "array_cal.hpp"
 #include "utils/parse_num.hpp"
 #include "config.hpp"
@@ -38,14 +41,7 @@ MUSICProcessor::MUSICProcessor() : current_topology(ArrayTopology::UCA), pseudos
         accumulator_.total_samples = 0;
         accumulator_.global_sample_index = 0;
         
-        // Pre-allocate working matrices to avoid repeated allocations
-        snapshot_working_matrix_.resize(num_elements_, config_.snapshot_length);
         correlation_matrix_.resize(num_elements_, num_elements_);
-        combined_snapshots_.resize(num_elements_, config_.num_snapshots * config_.snapshot_length);
-        
-        // Initialize snapshot manager
-        snapshot_mgr_.snapshots.reserve(config_.num_snapshots);
-        snapshot_mgr_.snapshots_ready = false;
         
         // Pre-calculate steering vectors using UCA as default
         updateSteeringVectors();
@@ -105,15 +101,7 @@ void MUSICProcessor::setConfig(const MUSICConfig& config) {
         accumulator_.total_samples = 0;
         accumulator_.global_sample_index = 0;
         
-        // Resize working matrices
-        snapshot_working_matrix_.resize(num_elements_, config_.snapshot_length);
-        
-        size_t max_combined_samples = config_.num_snapshots * config_.snapshot_length;
-        combined_snapshots_.resize(num_elements_, max_combined_samples);
-        
-        snapshot_mgr_.snapshots.clear();
-        snapshot_mgr_.snapshots.reserve(config_.num_snapshots);
-        snapshot_mgr_.snapshots_ready = false;
+        frame_ = Frame{};
 
         covariance_avg_valid_ = false;  // snapshot statistics changed
         resetAutoSourceTracking();
@@ -127,8 +115,8 @@ void MUSICProcessor::setConfig(const MUSICConfig& config) {
 
 // Accumulator capacity: one frame plus one full-rate input block. MUSIC runs
 // right after each block is added (same thread), so a frame never waits on more;
-// 3 frames of complex<double> per element (rounded up to a power of two) was
-// most of the per-VFO memory at large snapshot settings.
+// 3 frames per element (rounded up to a power of two) was most of the per-VFO
+// memory at large snapshot settings.
 size_t MUSICProcessor::accumulatorSamplesFor(const MUSICConfig& cfg) {
     return cfg.snapshot_length * cfg.num_snapshots + static_cast<size_t>(FFT_SIZE);
 }
@@ -158,12 +146,8 @@ void MUSICProcessor::syncElementCount() {
         accumulator_.total_samples = 0;
         accumulator_.global_sample_index = 0;
 
-        snapshot_working_matrix_.resize(num_elements_, config_.snapshot_length);
         correlation_matrix_.resize(num_elements_, num_elements_);
-        combined_snapshots_.resize(num_elements_, config_.num_snapshots * config_.snapshot_length);
-
-        snapshot_mgr_.snapshots.clear();
-        snapshot_mgr_.snapshots_ready = false;
+        frame_ = Frame{};
     }
 
     // Frame statistics from the old array are meaningless now
@@ -266,13 +250,15 @@ bool MUSICProcessor::processDecimatedIQ(const SharedDecimator::MultiChannelDecim
     last_input_bw_hz_ = decimated_data.bandwidth_hz;
     last_input_offset_hz_ = decimated_data.freq_offset_hz;
 
-    // Copy into the accumulator (input is only read)
-    addToAccumulatorOptimized(decimated_data);
-    
-    // Try to extract snapshots and process
+    // A frame of this block alone (a wide VFO), else of what the accumulator
+    // has collected (input is only read)
     bool processed = false;
-    if (extractSnapshotsOptimized()) {
-        processed = processSnapshotCollectionOptimized();
+    if (frameFromBlock(decimated_data)) {
+        processed = processFrame();
+        frame_ = Frame{};   // (the block is the caller's)
+    } else {
+        addToAccumulator(decimated_data);
+        if (extractFrame()) processed = processFrame();
     }
 
     // Stamp each newly published frame so the DoA logger can dedup and pace
@@ -281,7 +267,7 @@ bool MUSICProcessor::processDecimatedIQ(const SharedDecimator::MultiChannelDecim
     // downstream consumers keep holding the last published frame.
     if (processed && frame_published_) {
         result_stale_.store(false, std::memory_order_relaxed);
-        result_noise_.store(noise_input_, std::memory_order_relaxed);
+        result_noise_.store(noise_input_ || edu_offset_applied_, std::memory_order_relaxed);   // (offsets: synthetic)
         result_stamp_ms_.store(
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count(),
@@ -312,52 +298,30 @@ bool MUSICProcessor::processDecimatedIQ(SharedDecimator::MultiChannelDecimated&&
 }
 
 
-void MUSICProcessor::addToAccumulatorOptimized(const SharedDecimator::MultiChannelDecimated& decimated_data) {
+void MUSICProcessor::addToAccumulator(const SharedDecimator::MultiChannelDecimated& decimated_data) {
     lock_guard<mutex> lock(accumulator_.buffer_mutex);
     
-    if (accumulator_.buffer.rows() != num_elements_ || accumulator_.buffer.cols() == 0) {
+    if (accumulator_.channels != num_elements_ || accumulator_.buffer_size == 0) {
         cout << "ERROR: Accumulator buffer not properly initialized" << endl;
         return;
     }
-    
-    size_t new_sample_count = decimated_data.min_samples;
-    
-    // Limit to buffer size
-    new_sample_count = min(new_sample_count, accumulator_.buffer_size);
-    
-    // OPTIMIZATION: Use bit masking instead of modulo for power-of-2 buffer
-    size_t write_idx = accumulator_.write_index;
+
+    // At most the buffer (its size is a power of two: masks, no modulo)
+    const size_t new_sample_count = min(decimated_data.min_samples, accumulator_.buffer_size);
+    const size_t write_idx = accumulator_.write_index;
     const size_t mask = accumulator_.buffer_size_mask;
-    
-    // Process samples in two chunks to handle wrap-around efficiently
-    size_t chunk1_size = min(new_sample_count, accumulator_.buffer_size - write_idx);
-    size_t chunk2_size = new_sample_count - chunk1_size;
-    
-    // First chunk (no wrap-around) - use move semantics where possible
+
+    // One contiguous float stream per antenna, copied in at most two pieces
+    const size_t chunk1 = min(new_sample_count, accumulator_.buffer_size - write_idx);
     for (int ch = 0; ch < num_elements_; ch++) {
-        auto& channel = decimated_data.channels[ch];  // Non-const reference since we own the data
-        const std::complex<float>* src_ptr = channel.samples.data();
-        
-        for (size_t i = 0; i < chunk1_size && i < channel.samples.size(); i++) {
-            accumulator_.buffer(ch, write_idx + i) = src_ptr[i];
-        }
+        const auto& x = decimated_data.channels[ch].samples;
+        const size_t have = min(new_sample_count, x.size());
+        std::complex<float>* dst = accumulator_.channel(ch);
+        const size_t first = min(chunk1, have);
+        std::copy_n(x.data(), first, dst + write_idx);
+        std::copy_n(x.data() + first, have - first, dst);
     }
-    
-    // Second chunk (wrapped around to beginning)
-    if (chunk2_size > 0) {
-        for (int ch = 0; ch < num_elements_; ch++) {
-            auto& channel = decimated_data.channels[ch];
-            if (chunk1_size < channel.samples.size()) {
-                const std::complex<float>* src_ptr = channel.samples.data() + chunk1_size;
-                
-                size_t copy_size = min(chunk2_size, channel.samples.size() - chunk1_size);
-                for (size_t i = 0; i < copy_size; i++) {
-                    accumulator_.buffer(ch, i) = src_ptr[i];
-                }
-            }
-        }
-    }
-    
+
     // stream positions of these samples (talker DoA frame tap)
     acc_pos_.push_back({accumulator_.global_sample_index, decimated_data.stream_pos, new_sample_count});
 
@@ -377,9 +341,7 @@ uint64_t MUSICProcessor::streamPosOf(size_t g) const {
     return acc_pos_.empty() ? 0 : acc_pos_.front().pos;
 }
 
-bool MUSICProcessor::extractSnapshotsOptimized() {
-    lock_guard<mutex> lock(accumulator_.buffer_mutex);
-
+MUSICProcessor::FramePlan MUSICProcessor::planFrame() const {
     // Effective snapshot length. At narrow bandwidths even MIN_NARROW_SNAPSHOTS
     // configured-length snapshots can exceed the frame cap (4 x 2048 at 1 kHz
     // = 6.6 s per bearing): shorten them so MIN_NARROW_SNAPSHOTS fit in
@@ -395,8 +357,6 @@ bool MUSICProcessor::extractSnapshotsOptimized() {
             snap_len = fit_len;
         }
     }
-    eff_snapshot_len_ = snap_len;
-
     size_t step_size = (snap_len > overlap) ? (snap_len - overlap) : snap_len;
 
     // Snapshots per frame. At narrow bandwidths the configured minimum
@@ -415,173 +375,80 @@ bool MUSICProcessor::extractSnapshotsOptimized() {
         min_snaps = min(min_snaps, fit);
     }
 
-    size_t samples_needed = min_snaps * snap_len;
-    if (overlap > 0 && min_snaps > 1) {
-        samples_needed -= (min_snaps - 1) * overlap;
+    return {snap_len, step_size, min_snaps};
+}
+
+// A block that holds a full frame: more samples arrive per block than a frame
+// uses (one frame per block), so the accumulator would only fill up, overwrite
+// most of what was copied into it unread, and give frames a buffer length old.
+// The rest of the block goes unused, as it did there.
+bool MUSICProcessor::frameFromBlock(const SharedDecimator::MultiChannelDecimated& decimated_data) {
+    const FramePlan plan = planFrame();
+    const size_t count = config_.num_snapshots;
+    if (plan.len == 0 || count == 0 || count < plan.min_count) return false;
+    const size_t need = (count - 1) * plan.step + plan.len;
+    if (decimated_data.min_samples < need) return false;
+    for (int ch = 0; ch < num_elements_; ch++)
+        if (decimated_data.channels[ch].samples.size() < need) return false;
+
+    clearAccumulatorLocked();   // (what it holds is older than this block)
+    {
+        lock_guard<mutex> lock(accumulator_.buffer_mutex);
+        accumulator_.total_samples += decimated_data.min_samples;
+        accumulator_.global_sample_index += decimated_data.min_samples;
     }
-    
-    if (accumulator_.samples_available < samples_needed) {
+    eff_snapshot_len_ = plan.len;
+    frame_.count = count;
+    frame_.len = plan.len;
+    frame_.step = plan.step;
+    frame_.block = &decimated_data;
+    frame_a_ = decimated_data.stream_pos;
+    frame_b_ = decimated_data.stream_pos + need;
+    return true;
+}
+
+bool MUSICProcessor::extractFrame() {
+    lock_guard<mutex> lock(accumulator_.buffer_mutex);
+
+    const auto [snap_len, step_size, min_snaps] = planFrame();
+    eff_snapshot_len_ = snap_len;
+    const size_t samples_needed = min_snaps > 0 ? (min_snaps - 1) * step_size + snap_len : 0;
+
+    if (snap_len == 0 || accumulator_.samples_available < samples_needed) {
         return false;
     }
     
-    snapshot_mgr_.snapshots.clear();
-    snapshot_mgr_.snapshots.reserve(config_.num_snapshots);
-
-    size_t start_offset = 0;
-    
-    // Pre-check if working matrix needs resizing (do once, not in loop)
-    if (snapshot_working_matrix_.rows() != num_elements_ || 
-        snapshot_working_matrix_.cols() != static_cast<Eigen::Index>(snap_len)) {
-        snapshot_working_matrix_.resize(num_elements_, snap_len);
-    }
-    
-    for (size_t snap = 0; snap < config_.num_snapshots; snap++) {
-        if (start_offset + snap_len > accumulator_.samples_available) {
-            break;
-        }
-        
-        // Use optimized snapshot extraction
-        getSnapshotWindowOptimized(start_offset, snapshot_working_matrix_);
-        snapshot_mgr_.snapshots.emplace_back(snapshot_working_matrix_);
-        start_offset += step_size;
-    }
-    
-    snapshot_mgr_.snapshots_ready = (snapshot_mgr_.snapshots.size() >= min_snaps);
-    
-    if (snapshot_mgr_.snapshots_ready && snapshot_mgr_.snapshots.size() > 0) {
-        size_t consumed_samples = step_size * (snapshot_mgr_.snapshots.size() - 1) + snap_len;
-        consumed_samples = min(consumed_samples, accumulator_.samples_available);
-        // the frame's samples in the VFO stream (the oldest ones are consumed)
-        const size_t oldest = accumulator_.global_sample_index - accumulator_.samples_available;
-        frame_a_ = streamPosOf(oldest);
-        frame_b_ = streamPosOf(oldest + consumed_samples - 1) + 1;
-        accumulator_.samples_available -= consumed_samples;
-    }
-    
-    return snapshot_mgr_.snapshots_ready;
-}
-
-void MUSICProcessor::getSnapshotWindowOptimized(size_t start_offset, MatrixXcd& output) {
-    // OPTIMIZATION: Use bit masking and block copying to minimize per-sample operations
-    
-    const size_t mask = accumulator_.buffer_size_mask;
-    
-    // Calculate starting position using bit mask
-    size_t oldest_sample_idx = (accumulator_.write_index + accumulator_.buffer_size - 
-                               accumulator_.samples_available) & mask;
-    size_t start_idx = (oldest_sample_idx + start_offset) & mask;
-    
-    // Check if we can do a contiguous copy
-    size_t contiguous_samples = min(eff_snapshot_len_, 
-                                   accumulator_.buffer_size - start_idx);
-    
-    if (contiguous_samples == eff_snapshot_len_) {
-        // Fast path: All data is contiguous, copy entire block at once
-        for (int ch = 0; ch < num_elements_; ch++) {
-            output.row(ch) = accumulator_.buffer.block(ch, start_idx, 1, eff_snapshot_len_);
-        }
-    } else {
-        // Slow path: Data wraps around, need two copies
-        size_t wrap_samples = eff_snapshot_len_ - contiguous_samples;
-        
-        for (int ch = 0; ch < num_elements_; ch++) {
-            // Copy first part (from start_idx to end of buffer)
-            output.block(ch, 0, 1, contiguous_samples) = 
-                accumulator_.buffer.block(ch, start_idx, 1, contiguous_samples);
-            
-            // Copy second part (from beginning of buffer)
-            output.block(ch, contiguous_samples, 1, wrap_samples) = 
-                accumulator_.buffer.block(ch, 0, 1, wrap_samples);
-        }
-    }
-}
-
-
-
-bool MUSICProcessor::processSnapshotCollectionOptimized() {
-    if (!snapshot_mgr_.snapshots_ready || snapshot_mgr_.snapshots.empty()) {
+    // The frame: count windows of snap_len samples, step_size apart, from the
+    // oldest sample on. Only noted here - the covariance reads them in place
+    frame_ = Frame{};
+    while (frame_.count < config_.num_snapshots &&
+           frame_.count * step_size + snap_len <= accumulator_.samples_available)
+        frame_.count++;
+    frame_.len = snap_len;
+    frame_.step = step_size;
+    frame_.start = (accumulator_.write_index + accumulator_.buffer_size - accumulator_.samples_available) &
+                   accumulator_.buffer_size_mask;
+    if (frame_.count < min_snaps || frame_.count == 0) {
+        frame_ = Frame{};
         return false;
     }
-    
+
+    const size_t consumed_samples = min(step_size * (frame_.count - 1) + snap_len, accumulator_.samples_available);
+    // the frame's samples in the VFO stream (the oldest ones are consumed)
+    const size_t oldest = accumulator_.global_sample_index - accumulator_.samples_available;
+    frame_a_ = streamPosOf(oldest);
+    frame_b_ = streamPosOf(oldest + consumed_samples - 1) + 1;
+    accumulator_.samples_available -= consumed_samples;   // (their data stays until the next block is added)
+    return true;
+}
+
+bool MUSICProcessor::processFrame() {
     // Double-check we're still enabled (config might have changed)
-    if (!processing_enabled) {
-        return false;
-    }
-    
-    // Start timing measurement
-    //startTiming();
-    
-    // Calculate total samples needed and validate all snapshots
-    size_t total_samples = 0;
-    size_t expected_snapshot_length = eff_snapshot_len_;  // see extractSnapshotsOptimized
-    
-    for (const auto& snapshot : snapshot_mgr_.snapshots) {
-        if (snapshot.rows() != num_elements_) {
-            cout << "ERROR: Snapshot has wrong number of rows: " << snapshot.rows() 
-                 << " expected: " << num_elements_ << endl;
-            //endTiming();
-            return false;
-        }
-        
-        if (snapshot.cols() != static_cast<Eigen::Index>(expected_snapshot_length)) {
-            cout << "ERROR: Snapshot has wrong length: " << snapshot.cols() 
-                 << " expected: " << expected_snapshot_length << endl;
-            //endTiming();
-            return false;
-        }
-        
-        total_samples += snapshot.cols();
-    }
-    
-    // Ensure we have valid snapshots
-    if (total_samples == 0) {
-        cout << "ERROR: No valid snapshot data" << endl;
-        //endTiming();
-        return false;
-    }
-    
-    // Verify combined matrix can handle the data
-    if (combined_snapshots_.rows() != num_elements_ || 
-        combined_snapshots_.cols() < static_cast<Eigen::Index>(total_samples)) {
-        // Resize if needed
-        combined_snapshots_.resize(num_elements_, total_samples);
-    }
-    
-    // Copy snapshots to combined matrix with extra validation
-    size_t col_offset = 0;
-    for (const auto& snapshot : snapshot_mgr_.snapshots) {
-        size_t snap_cols = snapshot.cols();
-        
-        // Final bounds check before block operation
-        if (col_offset + snap_cols > total_samples || 
-            col_offset + snap_cols > static_cast<size_t>(combined_snapshots_.cols())) {
-            cout << "ERROR: Block operation would exceed bounds: " 
-                 << "offset=" << col_offset << ", cols=" << snap_cols 
-                 << ", total=" << total_samples 
-                 << ", matrix_cols=" << combined_snapshots_.cols() << endl;
-            //endTiming();
-            return false;
-        }
-        
-        // Safe block copy
-        combined_snapshots_.block(0, col_offset, num_elements_, snap_cols) = snapshot;
-        col_offset += snap_cols;
-    }
-    
-    // Use only the actual data portion
-    auto data_view = combined_snapshots_.leftCols(total_samples);
-
-    // Verify data view is valid
-    if (data_view.rows() != num_elements_ || data_view.cols() != static_cast<Eigen::Index>(total_samples)) {
-        cout << "ERROR: Invalid data view dimensions: " << data_view.rows() << "x" << data_view.cols() << endl;
-        //endTiming();
-        return false;
-    }
+    if (frame_.count == 0 || !processing_enabled) return false;
 
     frame_published_ = true;
 
-    // Compute correlation matrix using optimized BLAS operations
-    computeCorrelationMatrixOptimized(data_view);
+    computeCorrelationMatrix();
 
     // Run MUSIC algorithm (use 2D version for 3D arrays)
     if (current_topology == ArrayTopology::CUSTOM && is_3d_array_) {
@@ -591,44 +458,55 @@ bool MUSICProcessor::processSnapshotCollectionOptimized() {
     }
 
     // (not a noise-source frame: Debug on only - talker DoA keeps its noise gate)
-    if (frame_tap_ && !noise_input_ && frame_R_.rows() == num_elements_ && frame_b_ > frame_a_) {
+    if (frame_tap_ && !noise_input_ && !edu_offset_applied_ && frame_R_.rows() == num_elements_ && frame_b_ > frame_a_) {
         frame_tap_(frame_R_, frame_a_, frame_b_, last_input_rate_hz_, static_cast<double>(current_frequency),
                    eigenvalue_ratio_.load(std::memory_order_relaxed));
     }
-    
-    // End timing measurement
-    //endTiming();
-    
+
     // Update statistics
     {
         lock_guard<mutex> lock(stats_mutex_);
-        stats_.snapshots_processed += snapshot_mgr_.snapshots.size();
+        stats_.snapshots_processed += frame_.count;
     }
-    
+
     return true;
 }
 
-void MUSICProcessor::computeCorrelationMatrixOptimized(const MatrixXcd& X) {
-    int M = X.rows();  // Number of elements (full array)
-    int N = X.cols();  // Number of samples
-
-    if (N == 0) {
-        correlation_matrix_.setZero(M, M);
-        return;
-    }
+// R of the frame's windows, straight from the accumulator or the block (a sample two windows
+// share counts twice, as when the windows were copied out one by one)
+void MUSICProcessor::computeCorrelationMatrix() {
+    const int M = num_elements_;
+    const size_t total = frame_.count * frame_.len;
 
     // Ensure correlation matrix is right size
     if (correlation_matrix_.rows() != M || correlation_matrix_.cols() != M) {
         correlation_matrix_.resize(M, M);
     }
 
-    // Standard covariance: Use Eigen's selfadjointView with rankUpdate
-    // This is specifically optimized for R = X * X^H and uses BLAS syrk/herk
-    double scale = 1.0 / static_cast<double>(N);
-    correlation_matrix_.setZero();
-    correlation_matrix_.selfadjointView<Eigen::Lower>().rankUpdate(X, scale);
+    if (!simulateCovarianceLocked(static_cast<int>(total))) {   // (Educational mode's simulated source: no received sample is used)
+        cov::Sum sum;
+        const std::complex<float>* x[cov::COV_MAX];
+        for (size_t w = 0; frame_.block && w < frame_.count; w++) {
+            for (int ch = 0; ch < M; ch++) x[ch] = frame_.block->channels[ch].samples.data() + w * frame_.step;
+            cov::add(x, M, frame_.len, sum);
+        }
+        for (size_t w = 0; !frame_.block && w < frame_.count; w++) {
+            const size_t at = (frame_.start + w * frame_.step) & accumulator_.buffer_size_mask;
+            const size_t first = min(frame_.len, accumulator_.buffer_size - at);
+            for (int ch = 0; ch < M; ch++) x[ch] = accumulator_.channel(ch) + at;
+            cov::add(x, M, first, sum);
+            if (first < frame_.len) {   // the window wraps around
+                for (int ch = 0; ch < M; ch++) x[ch] = accumulator_.channel(ch);
+                cov::add(x, M, frame_.len - first, sum);
+            }
+        }
+        const double scale = 1.0 / static_cast<double>(total);
+        for (int j = 0; j < M; j++)
+            for (int i = j; i < M; i++)
+                correlation_matrix_(i, j) = {sum.re[i][j] * scale, i == j ? 0.0 : sum.im[i][j] * scale};
+    }
 
-    // Copy lower triangle to upper for consistency (selfadjointView only fills lower)
+    // Copy lower triangle to upper for consistency (only the lower one is computed)
     correlation_matrix_.triangularView<Eigen::StrictlyUpper>() =
         correlation_matrix_.triangularView<Eigen::StrictlyLower>().adjoint();
 
@@ -668,9 +546,199 @@ void MUSICProcessor::computeCorrelationMatrixOptimized(const MatrixXcd& X) {
         covariance_avg_valid_ = false;
     }
 
+    applyEduOffsetLocked();
+
     // Add small regularization to diagonal for numerical stability
     const double regularization = 1e-12;
     correlation_matrix_.diagonal().array() += regularization;
+}
+
+void MUSICProcessor::setEduSmoothing(int L) {
+    lock_guard<mutex> config_lock(config_mutex_);
+    edu_smooth_L_ = std::clamp(L, 0, DOA_NUM_ELEMENTS);
+}
+
+int MUSICProcessor::getEduSmoothing() const {
+    lock_guard<mutex> config_lock(config_mutex_);
+    return edu_smooth_L_;
+}
+
+// Educational part F (docs/dev/educational-doa.md): ULA spatial smoothing of R (the Bartlett / Capon /
+// MEM curves and a MUSIC curve from Rs), ESPRIT and Root-MUSIC (ULA, on Rs when smoothing), UCA-ESPRIT
+// (5+ elements), Root-MUSIC on every other planar array. Caller holds config_mutex_; S = MUSIC's azimuth steering (M x num_angles_)
+void MUSICProcessor::eduParametricLocked(int signal_dim, const Eigen::MatrixXcd& S) {
+    const int M = static_cast<int>(correlation_matrix_.rows());
+    if (M < 2 || current_frequency <= 0.0 || signal_dim < 1) return;
+    const double wl = 3e8 / static_cast<double>(current_frequency);
+    const Eigen::MatrixXcd* R = &correlation_matrix_;
+    Eigen::MatrixXcd Rs;
+    int d = std::min(signal_dim, M - 1);
+    const int L = edu_smooth_L_;
+    if (current_topology == ArrayTopology::ULA && L >= 2 && L < M) {
+        Eigen::MatrixXcd SL;
+        if (edu_param::spatial_smooth(correlation_matrix_, L, fb_averaging_enabled_, Rs) &&
+            edu_param::ula_subarray_steering(S, L, SL)) {
+            const double tr = Rs.trace().real();
+            if (tr > 1e-15) Rs *= 1.0 / tr;
+            Eigen::SelfAdjointEigenSolver<Eigen::MatrixXcd> es(Rs);   // ascending
+            if (es.info() == Eigen::Success) {
+                d = std::min(d, L - 1);
+                edu_doa::spectra(es.eigenvalues(), es.eigenvectors(), SL, edu_Bs_, edu_.bartlett, edu_.capon, edu_.mem);
+                edu_.music_s.resize(num_angles_);   // MUSIC on Rs: 1 / |En^H a|^2 (B = Vs^H SL from spectra)
+                for (int a = 0; a < num_angles_; a++) {
+                    double den = 0.0;
+                    for (int i = 0; i < L - d; i++) den += std::norm(edu_Bs_(i, a));
+                    edu_.music_s(a) = 1.0 / std::max(den, 1e-15);
+                }
+                edu_.smooth_L = L;
+                R = &Rs;
+            }
+        }
+    }
+    std::vector<edu_param::Estimate> out;
+    auto shown = [&](double az) {
+        return static_cast<float>(std::fmod(std::fmod(az + array_offset_deg_, 360.0) + 360.0, 360.0));
+    };
+    auto add = [&](uint8_t method, double max_bias_r) {
+        const ULAOutputMode half = activeOutputMode();
+        for (const auto& e : out) {
+            EduSpectra::Est x;
+            x.method = method;
+            x.source = static_cast<uint8_t>(std::clamp(e.source, 0, 255));
+            x.quality = static_cast<float>(e.quality);
+            x.flags = static_cast<uint8_t>((e.visible ? 1 : 0) | (e.alias > 0 ? 8 : 0) | (max_bias_r > 0.3 ? 4 : 0));
+            if (method == 3 || current_topology != ArrayTopology::ULA) { x.az = shown(e.az_a); edu_.est.push_back(x); continue; }
+            if (half != ULAOutputMode::BACKWARD) { x.az = shown(e.az_a); edu_.est.push_back(x); }
+            if (half != ULAOutputMode::FORWARD && std::fabs(e.az_b - e.az_a) > 1e-6) {
+                x.az = shown(e.az_b);
+                if (half == ULAOutputMode::BOTH) x.flags |= 2;
+                edu_.est.push_back(x);
+            }
+            if (edu_.est.size() >= 32) return;
+        }
+    };
+    if (current_topology == ArrayTopology::ULA) {
+        const double s = element_spacing_mm / 1000.0 / wl;
+        if (edu_param::esprit_ula(*R, d, s, out)) add(1, 0.0);
+        if (edu_param::root_music_ula(*R, d, s, out)) add(2, 0.0);
+    } else if (current_topology == ArrayTopology::UCA && M >= 5 && signal_dim <= (M - 1) / 2 - 1) {
+        const double r = array_radius_mm / 1000.0 / wl;
+        if (edu_param::esprit_uca(correlation_matrix_, signal_dim, r, uca_angle_sign(), out)) add(3, r);
+    }
+    if (current_topology != ArrayTopology::ULA &&
+        edu_param::root_music_fourier(correlation_matrix_, d, S, M + d, out)) {
+        const ULAOutputMode half = activeOutputMode();   // (a custom array's hidden half: MUSIC doesn't show it)
+        std::vector<edu_param::Estimate> keep;
+        for (const auto& e : out) {
+            const bool front = std::cos(e.az_a * M_PI / 180.0) >= 0.0;
+            if (half != ULAOutputMode::BOTH && front != (half == ULAOutputMode::FORWARD)) continue;
+            if (static_cast<int>(keep.size()) < d) keep.push_back(e);
+        }
+        for (size_t i = 0; i < keep.size(); i++) keep[i].source = static_cast<int>(i);
+        out.swap(keep);
+        add(2, 0.0);
+    }
+}
+
+void MUSICProcessor::EduOffset::activate() {
+    bool err = false;
+    for (double p : phase_deg) err = err || p != 0.0;
+    err = errors && (err || !gain_db.empty());
+    if (!std::isfinite(bearing_deg)) simulated = false;
+    on = simulated || err;
+}
+
+void MUSICProcessor::setEduOffset(const EduOffset& o) {
+    lock_guard<mutex> config_lock(config_mutex_);
+    const bool sim = o.on && o.simulated;
+    // (the average never mixes received and simulated frames, nor two simulated scenes)
+    if (sim || edu_simulated_.load(std::memory_order_relaxed)) {
+        covariance_avg_valid_ = false;
+        resetAutoSourceTracking();
+    }
+    edu_offset_ = o;
+    edu_simulated_.store(sim, std::memory_order_relaxed);
+}
+
+MUSICProcessor::EduOffset MUSICProcessor::getEduOffset() const {
+    lock_guard<mutex> config_lock(config_mutex_);
+    return edu_offset_;
+}
+
+// The steering vector's phases at a shown bearing (= array-frame angle + the array offset); a 3D
+// array: at the horizon. false: none for this array now
+bool MUSICProcessor::eduSteeringLocked(double shown_deg, Eigen::VectorXcd& a) const {
+    if (num_angles_ <= 0 || !std::isfinite(shown_deg)) return false;
+    const double az = std::fmod(std::fmod(shown_deg - array_offset_deg_, 360.0) + 360.0, 360.0);
+    const int col = static_cast<int>(std::lround(az / angular_resolution_)) % num_angles_;
+    if (current_topology == ArrayTopology::CUSTOM && is_3d_array_) {
+        const int el = static_cast<int>(std::lround(90.0 / elevation_resolution_));
+        const Eigen::Index c = static_cast<Eigen::Index>(col) * num_elevation_angles_ + el;
+        if (!steering_vectors_2d_valid_ || el >= num_elevation_angles_ || c >= steering_vectors_2d_.cols()) return false;
+        a = steering_vectors_2d_.col(c);
+    } else {
+        if (!steering_vectors_valid || col >= steering_vectors.cols()) return false;
+        a = steering_vectors.col(col);
+    }
+    for (Eigen::Index i = 0; i < a.size(); i++) a(i) = std::polar(1.0, std::arg(a(i)));
+    return true;
+}
+
+// What the source and its multipath put on the array (EduOffset's comment). false: no source
+bool MUSICProcessor::eduSourceLocked(Eigen::MatrixXcd& C) const {
+    Eigen::VectorXcd v, a;
+    if (!eduSteeringLocked(edu_offset_.bearing_deg, v)) return false;
+    C.setZero(v.size(), v.size());
+    for (const auto& p : edu_offset_.paths) {
+        if (!eduSteeringLocked(p.bearing_deg, a)) continue;
+        const double rho = std::clamp(p.coherence, 0.0, 1.0), g = std::pow(10.0, p.level_db / 20.0);
+        v += std::polar(rho * g, p.phase_deg * M_PI / 180.0) * a;
+        C.noalias() += (g * g * (1.0 - rho * rho)) * a * a.adjoint();
+    }
+    C.noalias() += v * v.adjoint();
+    return true;
+}
+
+bool MUSICProcessor::simulateCovarianceLocked(int snapshots) {
+    if (!edu_offset_.on || !edu_offset_.simulated || !doa_educational.load(std::memory_order_relaxed)) return false;
+    const int M = static_cast<int>(correlation_matrix_.rows());
+    Eigen::MatrixXcd C;
+    if (M < 1 || !eduSourceLocked(C) || C.rows() != M) return false;
+    C *= std::pow(10.0, edu_offset_.snr_db / 10.0);
+    C.diagonal().array() += 1.0;
+    const Eigen::LLT<Eigen::MatrixXcd> llt(C);
+    if (llt.info() != Eigen::Success) return false;
+    // R = L T T^H L^H / n: T lower triangular, |T_ii|^2 ~ Gamma(n - i), the rest complex normal
+    const int n = std::max(snapshots, M);
+    std::normal_distribution<double> gauss(0.0, std::sqrt(0.5));
+    Eigen::MatrixXcd T = Eigen::MatrixXcd::Zero(M, M);
+    for (int i = 0; i < M; i++) {
+        T(i, i) = std::sqrt(std::gamma_distribution<double>(n - i, 1.0)(edu_rng_));
+        for (int k = 0; k < i; k++) T(i, k) = std::complex<double>(gauss(edu_rng_), gauss(edu_rng_));
+    }
+    const Eigen::MatrixXcd B = llt.matrixL() * T;
+    correlation_matrix_.noalias() = (B * B.adjoint()) / static_cast<double>(n);
+    return true;
+}
+
+// Caller holds config_mutex_ (the processing pass). After the temporal average: covariance_avg_ keeps
+// the receiver's own R, so switching the offsets has no tail
+void MUSICProcessor::applyEduOffsetLocked() {
+    edu_offset_applied_ = false;
+    const EduOffset& o = edu_offset_;
+    const int M = static_cast<int>(correlation_matrix_.rows());
+    if (!o.on || !doa_educational.load(std::memory_order_relaxed) || M <= 0) return;
+    Eigen::VectorXcd d = Eigen::VectorXcd::Ones(M);
+    for (int i = 0; i < M && o.errors; i++) {
+        const double ph = (i < static_cast<int>(o.phase_deg.size()) ? o.phase_deg[i] : 0.0) * M_PI / 180.0;
+        // (a simulated source has no receiver gains to correct)
+        const double g = !o.simulated && i < static_cast<int>(o.gain_db.size()) ? std::pow(10.0, -o.gain_db[i] / 20.0) : 1.0;
+        d(i) = std::polar(std::isfinite(g) ? g : 1.0, ph);
+    }
+    correlation_matrix_ = d.asDiagonal() * correlation_matrix_ * d.conjugate().asDiagonal();
+    const double tr = correlation_matrix_.trace().real();
+    if (tr > 1e-15) correlation_matrix_ *= (1.0 / tr);
+    edu_offset_applied_ = true;
 }
 
 void MUSICProcessor::computeMUSICSpectrumOptimized() {
@@ -737,6 +805,7 @@ void MUSICProcessor::computeMUSICSpectrumOptimized() {
     // Also skips the (relatively costly) noise-subspace projection.
     if (publish_hold_.load(std::memory_order_relaxed)) {
         frame_published_ = false;
+        if (hold_steers_.load(std::memory_order_relaxed)) steerFromHeldLocked(signal_dimension, false);
         return;
     }
 
@@ -767,11 +836,84 @@ void MUSICProcessor::computeMUSICSpectrumOptimized() {
 
     // ULA front/back truncation and array orientation offset
     applyOutputTransforms();
+    steerFromPublishedLocked(false);
+
+    // Educational mode: Bartlett / Capon / MEM from this R (one atomic load when off)
+    updateEducationalLocked(eigensolver_->eigenvalues(), eigenvectors, signal_dimension,
+                            estimated_num_sources_.load(std::memory_order_relaxed), false);
+}
+
+void MUSICProcessor::updateEducationalLocked(const Eigen::VectorXd& lambda, const Eigen::MatrixXcd& V,
+                                             int signal_dim, int est_sources, bool use_2d) {
+    if (!doa_educational.load(std::memory_order_relaxed)) {
+        if (edu_valid_ || edu_B_.size()) {   // switched off: free the buffers
+            edu_valid_ = false;
+            edu_ = EduSpectra();
+            edu_B_.resize(0, 0);
+        }
+        return;
+    }
+    const Eigen::MatrixXcd& S = use_2d ? steering_vectors_2d_ : steering_vectors;
+    if (S.rows() != V.rows() || num_angles_ <= 0) {
+        edu_valid_ = false;
+        return;
+    }
+    edu_doa::spectra(lambda, V, S, edu_B_, edu_.bartlett, edu_.capon, edu_.mem);
+    edu_doa::channel_phases(lambda, V, edu_B_, S, signal_dim, edu_.phase_deg, edu_.coherence, edu_.expected_deg);
+    edu_.est.clear();
+    edu_.smooth_L = 0;
+    edu_.music_s.resize(0);
+    if (!use_2d) eduParametricLocked(signal_dim, S);   // (may replace the three curves: smoothing)
+    if (use_2d) {
+        // the maximum over elevation per azimuth, as marginalizeSpectrums does for MUSIC
+        for (Eigen::VectorXd* v : {&edu_.bartlett, &edu_.capon, &edu_.mem}) {
+            Eigen::VectorXd az(num_angles_);
+            for (int a = 0; a < num_angles_; a++)
+                az(a) = v->segment(static_cast<Eigen::Index>(a) * num_elevation_angles_, num_elevation_angles_).maxCoeff();
+            v->swap(az);
+        }
+    }
+    float residual = 0.0f;
+    applyOutputTransformsTo(edu_.bartlett, &residual);
+    applyOutputTransformsTo(edu_.capon, &residual);
+    applyOutputTransformsTo(edu_.mem, &residual);
+    if (edu_.music_s.size() == num_angles_) applyOutputTransformsTo(edu_.music_s, &residual);
+    const Eigen::Index M = lambda.size();
+    std::vector<double> ev(lambda.data(), lambda.data() + M);
+    std::sort(ev.begin(), ev.end(), std::greater<double>());
+    edu_.eig.assign(ev.begin(), ev.end());
+    edu_.signal_dim = signal_dim;
+    edu_.est_sources = est_sources;
+    edu_.offset_deg = array_offset_deg_;
+    edu_.topology = current_topology;
+    edu_.half = activeOutputMode();
+    edu_.is3d = use_2d;
+    edu_.noise = noise_input_ && !(edu_offset_applied_ && edu_offset_.simulated);
+    edu_.offsets = edu_offset_applied_;
+    edu_.R.resize(static_cast<size_t>(M * M));
+    if (correlation_matrix_.rows() == M && correlation_matrix_.cols() == M) {
+        for (Eigen::Index r = 0; r < M; r++)
+            for (Eigen::Index c = 0; c < M; c++)
+                edu_.R[static_cast<size_t>(r * M + c)] = std::complex<float>(correlation_matrix_(r, c));
+    } else {
+        edu_.R.clear();
+    }
+    edu_valid_ = true;
+}
+
+bool MUSICProcessor::getEducational(EduSpectra* out) const {
+    lock_guard<mutex> config_lock(config_mutex_);
+    if (!edu_valid_ || !doa_educational.load(std::memory_order_relaxed) ||
+        static_cast<int>(edu_.bartlett.size()) != num_angles_ || pseudospectrum.size() != num_angles_ ||
+        !(pseudospectrum.maxCoeff() > 0.0))
+        return false;
+    if (out) *out = edu_;
+    return true;
 }
 
 
 void MUSICProcessor::resetAccumulator() {
-    // config_mutex_ too: snapshot_mgr_ is used by the processing pass under it
+    // config_mutex_ too: frame_ is used by the processing pass under it
     lock_guard<mutex> config_lock(config_mutex_);
     clearAccumulatorLocked();
 }
@@ -781,8 +923,7 @@ void MUSICProcessor::clearAccumulatorLocked() {
     accumulator_.write_index = 0;
     accumulator_.samples_available = 0;
     acc_pos_.clear();
-    snapshot_mgr_.snapshots.clear();
-    snapshot_mgr_.snapshots_ready = false;
+    frame_ = Frame{};
 }
 
 size_t MUSICProcessor::getTotalSamplesProcessed() const {
@@ -854,6 +995,53 @@ float MUSICProcessor::getPeakAngle() const {
     if (max_val <= 0) return -1.0f;
 
     return interpolatePeakAngle(max_idx, max_val);
+}
+
+bool MUSICProcessor::getSteering(float* azimuth, float* elevation) const {
+    lock_guard<mutex> config_lock(config_mutex_);
+    if (!steer_valid_) return false;
+    *azimuth = steer_az_;
+    *elevation = steer_el_;
+    return true;
+}
+
+void MUSICProcessor::steerFromPublishedLocked(bool use_2d) {
+    if (pseudospectrum.size() == 0) return;
+    Eigen::Index i;
+    const double top = pseudospectrum.maxCoeff(&i);
+    // (even weak steering beats none: any peak above the mean counts)
+    if (!(top > 0.0) || !(peakConfidenceOf(pseudospectrum, top) > 0.001f)) return;
+    steer_az_ = wrap_degrees(interpolatePeakAngle(i, top) - spectrum_offset_deg_);
+    steer_el_ = use_2d ? peak_elevation_ * elevation_resolution_ - 90.0f : 0.0f;
+    steer_valid_ = true;
+}
+
+static bool keepHalfPlane(ULAOutputMode mode, float angle);   // below
+
+// A held frame: its peak, when the array hears a signal at all - on noise alone the beam stays
+// where the last station was. Noise's own largest eigenvalue over the others' mean is up to about
+// (1 + sqrt(M / samples))^2, a little more with unequal antennas
+void MUSICProcessor::steerFromHeldLocked(int signal_dimension, bool use_2d) {
+    const int M = static_cast<int>(eigensolver_->eigenvalues().size());
+    const double samples = static_cast<double>(std::max<size_t>(1, frame_.count * frame_.step));
+    const double noise = 1.0 + std::sqrt(M / samples);
+    if (eigenvalue_ratio_.load(std::memory_order_relaxed) < 1.07 * noise * noise) return;
+    const auto E = eigensolver_->eigenvectors().leftCols(M - signal_dimension);
+    const MatrixXcd& S = use_2d ? steering_vectors_2d_ : steering_vectors;
+    if (S.rows() != M || S.cols() == 0) return;
+    VectorXd p = (E.adjoint() * S).colwise().squaredNorm();
+    p = p.cwiseMax(1e-15).cwiseInverse();
+    const ULAOutputMode half = activeOutputMode();
+    const int per = use_2d ? num_elevation_angles_ : 1;
+    if (half != ULAOutputMode::BOTH)
+        for (int az = 0; az < num_angles_; az++)
+            if (!keepHalfPlane(half, az * angular_resolution_)) p.segment(static_cast<Eigen::Index>(az) * per, per).setZero();
+    Eigen::Index i;
+    const double top = p.maxCoeff(&i);
+    if (!(top > 0.0)) return;
+    steer_az_ = use_2d ? static_cast<float>(i / per) * angular_resolution_ : interpolatePeakAngleOf(p, i, top, 0.0f);
+    steer_el_ = use_2d ? static_cast<float>(i % per) * elevation_resolution_ - 90.0f : 0.0f;
+    steer_valid_ = true;
 }
 
 std::pair<float, float> MUSICProcessor::getPeakAngleWithConfidence() const {
@@ -1270,7 +1458,8 @@ bool MUSICProcessor::buildAzimuthSteeringLocked(double freq_hz, Eigen::MatrixXcd
             return false;
         }
         if (current_topology == ArrayTopology::ULA) {
-            // Element 0 at origin (leftmost), subsequent elements to the right
+            // Facing forward: element 0 leftmost, the others to its right (as the
+            // original krakensdr_doa). x_pos = the distance to the right
             double d = element_spacing_mm / 1000.0;
             for (int elem = 0; elem < M; elem++) {
                 x_pos[elem] = elem * d;  // 0, d, 2d, 3d, 4d, ...
@@ -1307,8 +1496,9 @@ bool MUSICProcessor::buildAzimuthSteeringLocked(double freq_hz, Eigen::MatrixXcd
             for (int elem = 0; elem < M; elem++) {
                 double phase;
                 if (current_topology == ArrayTopology::ULA) {
-                    // ULA: phase depends only on x position (linear array)
-                    phase = 2.0 * M_PI * x_pos[elem] * sin(theta_rad);
+                    // ULA: right is -90 deg (angles are counter-clockwise), hence the
+                    // minus. Beamformer::computeElementPositions must match
+                    phase = -2.0 * M_PI * x_pos[elem] * sin(theta_rad);
                 } else {
                     // UCA and CUSTOM: phase depends on both x and y positions (2D array);
                     // a calibrated element's cable delay lags it by 2 pi f tau
@@ -1454,17 +1644,17 @@ static bool keepHalfPlane(ULAOutputMode mode, float angle) {
 
 void MUSICProcessor::setArrayOffset(float degrees) {
     lock_guard<mutex> config_lock(config_mutex_);
-    // Normalize to [0, 360)
-    degrees = wrap_degrees(degrees);
+    // Clockwise in, added to counter-clockwise angles: negated, in [0, 360)
+    degrees = wrap_degrees(-degrees);
     if (abs(array_offset_deg_ - degrees) > 0.001f) {
         array_offset_deg_ = degrees;
-        cout << "MUSIC array offset angle set to " << degrees << " degrees" << endl;
+        cout << "MUSIC array offset angle set to " << wrap_degrees(-degrees) << " degrees clockwise" << endl;
     }
 }
 
 float MUSICProcessor::getArrayOffset() const {
     lock_guard<mutex> config_lock(config_mutex_);
-    return array_offset_deg_;
+    return wrap_degrees(-array_offset_deg_);
 }
 
 void MUSICProcessor::applyOutputTransforms() {
@@ -1800,6 +1990,7 @@ void MUSICProcessor::computeMUSICSpectrum2D() {
     // the 2D peak while held.
     if (publish_hold_.load(std::memory_order_relaxed)) {
         frame_published_ = false;
+        if (hold_steers_.load(std::memory_order_relaxed)) steerFromHeldLocked(signal_dimension, true);
         return;
     }
 
@@ -1844,6 +2035,11 @@ void MUSICProcessor::computeMUSICSpectrum2D() {
 
     // Array orientation offset (ULA truncation is a no-op for 3D custom arrays)
     applyOutputTransforms();
+    steerFromPublishedLocked(true);
+
+    // Educational mode: the extras on the same 2D grid, projected alike
+    updateEducationalLocked(eigensolver_->eigenvalues(), eigenvectors, signal_dimension,
+                            estimated_num_sources_.load(std::memory_order_relaxed), true);
 }
 
 void MUSICProcessor::marginalizeSpectrums(const Eigen::VectorXd& spectrum_2d) {
@@ -1917,6 +2113,9 @@ bool MUSICProcessor::publishFromCovariance(const Eigen::MatrixXcd& R) {
         pseudospectrum = pseudospectrum.cwiseMax(1e-15).cwiseInverse();
     }
     applyOutputTransforms();
+    steerFromPublishedLocked(use_2d);
+    // Educational mode: the extras from this R too (the Digital squelch publishes through here)
+    updateEducationalLocked(es.eigenvalues(), es.eigenvectors(), signal_dimension, auto_num_sources_ ? k : -1, use_2d);
     result_stale_.store(false, std::memory_order_relaxed);
     result_noise_.store(false, std::memory_order_relaxed);   // (talker DoA: never noise-source samples)
     result_stamp_ms_.store(std::chrono::duration_cast<std::chrono::milliseconds>(

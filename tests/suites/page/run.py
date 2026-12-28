@@ -1,0 +1,603 @@
+# SPDX-License-Identifier: MIT
+"""kraken_doa's page in headless Chromium, with real receivers behind it: no error from its first line on
+(loaded, with each panel opened, and reloaded with it open), the operating modes on the rig's real
+heimdall, journeys with real mouse events, and no command the receiver refuses.
+run.py <group> ... runs only those groups."""
+import glob
+import json
+import os
+import re
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', '..', 'rig'))
+import rig  # noqa: E402
+import receiver  # noqa: E402
+import cdp  # noqa: E402
+
+KD = receiver.KD
+VFOS = '0|50000.00,0,NBFM,0,15.00,0,0,OFF,,0,0,12500'
+SETTINGS = {'frequency_mhz': 446.0, 'gain_db': 49.6, 'topology': 'UCA', 'array_radius_mm': 120, 'operating_mode': 'coherent',
+            'decimators': VFOS}
+SCENE = {'channels': 5, 'topology': 'uca', 'radius_m': 0.12, 'center_hz': 446e6, 'noise': 4.0, 'seed': 5,
+         'signals': [{'f': 50000, 'az': 60, 'amp': 30, 'type': 'band', 'bw': 10000},
+                     {'f': -250000, 'az': 210, 'amp': 30, 'type': 'cw'}]}
+# the page has started, is connected and has its first answers
+READY = "document.readyState === 'complete' && bhReady && lrReady && ws && ws.readyState === 1 && !!bhStatus && decimatorInfo.length > 0"
+SHOWN = "(s => { const e = document.querySelector(s); if (!e) return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden' })"
+
+
+class Chrome:
+    """a browser with a fresh profile, stopped with the rest at the end"""
+
+    def __init__(self, run, name, **page):
+        self.b = cdp.Browser(run, name)
+        rig.running.append(self)
+        self.p = self.b.page(**page)
+        self.seen = 0
+
+    def ask_stop(self):
+        if self.b.p.poll() is None:
+            self.b.p.terminate()
+
+    def stop(self, sec=None):
+        if self in rig.running:
+            rig.running.remove(self)
+        self.b.close()
+
+    def check(self):
+        if self.b.closed or self.b.p.poll() is not None:
+            raise rig.Died('the browser ended by itself. The end of its log:\n' + rig.tail(self.b.log.name))
+
+    def wait(self, js, what, sec=60):
+        if not self.p.wait(js, sec):
+            self.check()
+            r.check() if (r := getattr(self, 'receiver', None)) else None
+            raise AssertionError('waited %d s for %s; %s; the page\'s errors: %s' % (sec, what, self.stuck(), self.p.errors()[self.seen:][:3]))
+
+    def stuck(self):
+        """what a page that didn't get there is doing"""
+        n = len(self.p.ws_rx)
+        try:
+            up = self.p.ev("[performance.now() | 0, ws && ws.readyState, document.visibilityState].join(' ')", timeout=10)
+        except cdp.CdpError as e:
+            return 'its main thread does not answer (%s), %d messages in 10 s' % (e, len(self.p.ws_rx) - n)
+        try:
+            return 'it runs (%s), screenshot %s' % (up, self.p.shot('stuck'))
+        except cdp.CdpError as e:
+            return 'it runs (%s), no screenshot: %s' % (up, e)
+
+    def frames(self, n=30):
+        """n more frames from the receiver drawn: what the page does with its data has run"""
+        want = len(self.p.ws_rx) + n
+        end = time.time() + 60
+        while len(self.p.ws_rx) < want:
+            self.check()
+            if time.time() > end:
+                raise AssertionError('waited 60 s for %d frames from the receiver' % n)
+            time.sleep(0.05)
+        self.p.ev("new Promise(f => requestAnimationFrame(() => requestAnimationFrame(f))).then(() => 1)")
+
+    def new_errors(self):
+        e = self.p.errors()
+        out, self.seen = e[self.seen:], len(e)
+        return [str(x)[:300] for x in out]
+
+    def open(self, r, what='the page to start'):
+        self.receiver = r
+        self.p.goto(r.url)
+        self.wait(READY, what)
+        self.frames()
+
+    def reload(self, what='the page to start again'):
+        self.p.ev("window.__old = 1")
+        self.p.cdp('Page.reload')
+        self.wait("!window.__old && " + READY, what)
+        self.frames()
+
+    def choose(self, sel, value):
+        """a <select>: its list is the browser's own window, so the choice is made as the browser reports it"""
+        self.p.ev("(() => { const s = document.querySelector(%s); s.focus(); s.value = %s; "
+                  "s.dispatchEvent(new Event('change', {bubbles: true})); return 1 })()" % (json.dumps(sel), json.dumps(value)))
+
+
+def start(name, port, settings=SETTINGS, **kw):
+    if 'heimdall' not in kw:
+        kw.setdefault('scene', SCENE)
+    return receiver.Receiver(os.path.join(OUT, name), 'kt_page_' + name, port, settings=settings, **kw).start()
+
+
+def nothing_refused(what, r):
+    r.check()
+    check(what + ': no command of the page refused', not r.refused(), r.refused()[:3])
+
+
+def commands():
+    """every command the page can send is one the receiver has"""
+    with open(os.path.join(KD, 'kraken_doa.html'), encoding='utf-8') as f:
+        page = f.read()
+    sent = set(re.findall(r"""\bsend(?!UI)\w*\(\s*[`'"]([A-Z][A-Z0-9_]*)[:`'"]""", page))
+    sent |= {'UI:' + k for k in re.findall(r"""\bsendUI\(\s*[`'"]([A-Z][A-Z0-9_]*)""", page)}
+    src = ''
+    for f in glob.glob(os.path.join(KD, 'src', '**', '*.cpp'), recursive=True) + glob.glob(os.path.join(KD, 'include', '**', '*.hpp'), recursive=True):
+        with open(f, encoding='utf-8', errors='replace') as g:
+            src += g.read()
+    known = set(re.findall(r'"((?:UI:)?[A-Z][A-Z0-9_]*):?"', src)) | {'UI'}    # ('UI:' + a variable)
+    check('the page\'s commands found', len(sent) > 150, len(sent))
+    check('the receiver has every command the page sends', not sent - known, sorted(sent - known))
+    # the harness: a server whose new child still shares its port is not "another process" on it
+    import socket, subprocess, stack
+    with socket.socket() as srv:
+        srv.bind(('127.0.0.1', PORT + 98))
+        srv.listen()
+        kid = subprocess.Popen(['sleep', '20'], pass_fds=[srv.fileno()])
+        me = type('Me', (), {'pid': os.getpid(), 'poll': staticmethod(lambda: None)})
+        try:
+            stack.Stack._wait_listen(me, [PORT + 98], 3, 'server', os.devnull)
+            err = ''
+        except RuntimeError as e:
+            err = str(e)
+        kid.kill()
+        kid.wait()
+    check('a server is seen listening while a child shares its port', not err, err)
+
+
+# --- loads and reloads -------------------------------------------------------------------------------
+
+BRG = "bhShown()"
+MAP = "document.body.classList.contains('rp-map')"
+
+
+def panel_map(c):
+    if not c.p.ev("rpOpen()"):
+        c.p.click('#map-btn')
+        c.wait("rpOpen()", 'the right pane to open')
+    c.p.click('#rp-tab-map')
+
+
+def panel_doa(c):
+    if not c.p.ev("rpOpen()"):
+        c.p.click('#map-btn')
+        c.wait("rpOpen()", 'the right pane to open')
+    c.p.click('#rp-tab-doa')
+
+
+def panel_brg(c):
+    if not c.p.ev(BRG):
+        c.p.click('#rail-brg')
+
+
+def panel_both(c):
+    panel_map(c)
+    c.wait(MAP, 'the map')
+    c.p.click('#rp-tab-both')
+
+
+def loads(port):
+    """each panel opened by clicks, then the page reloaded with it open"""
+    r = start('loads', port)
+    for name, steps, state in (
+            ('a fresh profile', (), 'true'),
+            ('the DoA display', (panel_doa,), "rpOpen() && !%s" % MAP),
+            ('the map', (panel_map,), "rpOpen() && " + MAP),
+            ('the map and the DoA display', (panel_both,), "rpOpen() && mapState.tab === 'both'"),
+            ('the Timeline', (panel_brg,), BRG),
+            ('the map and the Timeline', (panel_map, panel_brg), "%s && %s" % (MAP, BRG)),
+            ('the decoders', (lambda c: c.p.click('#rail-dec'),), "infoOpen('dec')")):
+        c = Chrome(r.run, 'load%d' % len(os.listdir(r.run)))
+        c.open(r)
+        for s in steps:
+            s(c)
+        c.wait(state, name + ' to open')
+        c.frames()
+        e = c.new_errors()
+        check('%s: no error' % name, not e, e)
+        c.reload()
+        c.wait(state, name + ' to be open after the reload')
+        c.frames()
+        e = c.new_errors()
+        check('%s, reloaded: still open, no error' % name, not e, e)
+        c.stop()
+    nothing_refused('loads', r)
+
+
+def phone(port):
+    r = start('phone', port)
+    c = Chrome(r.run, 'phone', w=400, h=800, mobile=True)
+    c.open(r)
+    e = c.new_errors()
+    check('phone: no error', not e, e)
+    c.p.ev("toggleSidebar(true)")
+    c.wait(SHOWN + "('.sb-section[data-sb=\"vfos\"]')", 'the drawer')
+    wide = c.p.ev("document.documentElement.scrollWidth - innerWidth")
+    check('phone: nothing wider than the screen', wide <= 0, wide)
+    c.p.ev("toggleSidebar(false); mapToggle(true); 1")
+    c.wait("rpOpen() && " + MAP, 'the map')
+    c.frames()
+    c.reload()
+    e = c.new_errors()
+    check('phone: reloaded after the map: no error', not e, e)
+    c.p.size(800, 400, True, 1, True)
+    c.frames()
+    e = c.new_errors()
+    check('phone: turned on its side: no error', not e, e)
+    c.stop()
+    nothing_refused('phone', r)
+
+
+# --- the operating modes, on the real heimdall -------------------------------------------------------
+
+def modes(port):
+    h = rig.Heimdall(rig.build(OUT), os.path.join(OUT, 'modes', 'heimdall'), port + 8).start()
+    h.do('set_stability_delay', delay_ms=200)
+    r = start('modes', port, heimdall=h)
+    c = Chrome(r.run, 'modes')
+    c.open(r)
+    ws = r.client()
+    for mode, page, state in (
+            ('independent', "opMode === 'independent'", lambda s: s['operating_mode'] == 'independent'),
+            ('wideband', "opMode === 'wideband'", lambda s: s['operating_mode'] == 'wideband'),
+            ('sweep', "opMode === 'sweep'", lambda s: s['operating_mode'] == 'sweep'),
+            ('educational', "opMode === 'coherent' && document.body.classList.contains('mode-edu')", rig.calibrated),
+            ('coherent', "opMode === 'coherent' && !document.body.classList.contains('mode-edu')", rig.calibrated)):
+        c.wait("!document.querySelector('#opmode option[value=%s]').disabled" % mode, 'the choice "%s"' % mode)
+        c.choose('#opmode', mode)
+        h.wait(state, 90, 'heimdall in ' + mode)
+        c.wait(page, 'the page in ' + mode)
+        c.frames()
+        e = c.new_errors()
+        check('%s: the page follows, no error' % mode, not e, e)
+        c.reload()
+        c.wait(page, 'the reloaded page in ' + mode)
+        c.wait("document.getElementById('opmode').value === '%s'" % mode, 'the mode selector to say ' + mode)
+        c.frames()
+        e = c.new_errors()
+        check('%s, reloaded: no error' % mode, not e, e)
+        if mode == 'sweep':   # (no audio or bearings here: what comes over UDP is the sweep's frames)
+            c.p.ev("rtcChoose('webrtc'); 1")
+            c.wait("rtc.state === 'on'", 'UDP in sweep mode', 20)
+            c.p.ev('window.g0 = rtc.got; 1')
+            time.sleep(3)
+            check('sweep, WebRTC chosen: a quick sweep comes over UDP', c.p.ev('rtc.got - g0') >= 40, c.p.ev('rtc.got - g0'))
+            c.p.ev("rtcChoose('tcp'); 1")
+    ws.wait(lambda: ws.status().get('phase_state') == 4, 60, 'the calibrated state')
+    check('back in coherent mode: bearings come', len(ws.bearings(0, 3)[0]) == 3)
+    c.stop()
+    nothing_refused('modes', r)
+
+
+# --- journeys ----------------------------------------------------------------------------------------
+
+def journeys(port):
+    r = start('clicks', port)
+    c = Chrome(r.run, 'clicks')
+    c.open(r)
+    ws = r.client()
+    p = c.p
+
+    def vfos():
+        return ws.json.get('decimator_info') or []
+
+    def vfo(cond, what):
+        """until the receiver's list says so (asked for: single changes are told in other messages)"""
+        end = time.time() + 20
+        while time.time() < end:
+            ws.send('GET_DECIMATOR_INFO')
+            try:
+                return ws.wait(lambda: vfos() and cond(vfos()), 0.5, what)
+            except AssertionError:
+                r.check()
+        raise AssertionError('waited 20 s for %s; the VFOs: %s' % (what, vfos()))
+
+    def on_air(mhz):
+        """the fake heimdall takes seconds to make its signals for a new frequency, and streams the old one till then"""
+        end = time.time() + 90
+        while True:
+            with open(os.path.join(r.run, 'run', 'fh.log')) as f:
+                built = re.findall(r'^scene built.*centre ([0-9.]+) MHz', f.read(), re.M)
+            if built and float(built[-1]) == mhz:
+                break
+            r.check()
+            if time.time() > end:
+                raise AssertionError('waited 90 s for the fake heimdall at %g MHz: %s' % (mhz, built))
+            time.sleep(0.1)
+        c.frames()
+        c.wait("currentCenterFreq === %g" % mhz, 'the page at %g MHz' % mhz)
+
+    # tune: the upper half of the 1 MHz digit (the page shows 100 MHz until the first spectrum comes)
+    c.wait("currentCenterFreq === 446", 'the receiver\'s frequency on the page')
+    x, y, hgt = p.ev("(() => { const b = document.querySelector('.freq-digit[data-pos=\"3\"]').getBoundingClientRect(); return [b.left + b.width / 2, b.top, b.height] })()")
+    p.mouse(x, y + hgt * 0.25)
+    ws.wait(lambda: ws.settings.get('FREQ', '').startswith('447'), 20, 'the receiver at 447 MHz')
+    with open(os.path.join(r.run, 'run', 'fh_cmds.jsonl')) as f:
+        got = [x for x in f if 'set_frequency' in x and '447000000' in x]
+    check('a click on a digit tunes the receiver', got)
+    on_air(447)
+    p.mouse(x, y + hgt * 0.75)
+    ws.wait(lambda: ws.settings.get('FREQ', '').startswith('446'), 20, 'the receiver back at 446 MHz')
+    on_air(446)
+
+    # a second VFO, and away with it
+    p.click('.sb-section[data-sb="vfos"] .btn.primary')
+    vfo(lambda v: len(v) == 2, 'a second VFO')
+    new = max(v['id'] for v in vfos())
+    c.wait("document.querySelectorAll('#decimator-list .dec-item').length === 2", 'its card')
+    check('+ Add VFO adds one', True)
+    p.click('#decimator-list .dec-item:has(#dec-demod-%d) .dec-x' % new)
+    vfo(lambda v: len(v) == 1 and v[0]['id'] != new, 'the VFO to go')
+    c.wait("document.querySelectorAll('#decimator-list .dec-item').length === 1", 'its card to go')
+    check('its x removes it', True)
+
+    # demodulator, bandwidth, frequency
+    v = vfos()[0]['id']
+    c.choose('#dec-demod-%d' % v, 'AM')
+    vfo(lambda v: v[0]['demod_mode'] == 'AM', 'AM')
+    c.wait("document.getElementById('dec-demod-%d').value === 'AM'" % v, 'the card to say AM')
+    p.fill('#dec-bw-%d' % v, '25', enter=True)
+    vfo(lambda v: v[0]['bandwidth_hz'] == 25000, '25 kHz')
+    p.click('#dec-freq-ed-%d' % v)
+    p.fill('#dec-actual-freq-%d' % v, '445.75', enter=True)
+    vfo(lambda v: abs(v[0]['freq_offset_hz'] + 250000) < 1, 'the VFO at 445.75 MHz')
+    check('demodulator, bandwidth and frequency of a VFO', True)
+    e = c.new_errors()
+    check('tuning and VFOs: no error', not e, e)
+
+    # a saved frequency
+    p.click('#decimator-list .dec-item [onclick^="sfNewFromVfo"]')
+    c.wait(SHOWN + "('#sf-dlg')", 'the editor')
+    check('Save opens the editor with the VFO\'s frequency', p.ev("document.getElementById('sf-f-mhz').value").startswith('445.75'),
+          p.ev("document.getElementById('sf-f-mhz').value"))
+    p.fill('#sf-f-name', 'KT <b>one</b>')
+    p.click('#sf-save')
+    row = "[...document.querySelectorAll('#sf-list .sf-row')].some(e => +e.dataset.hz === 445750000 && e.textContent.includes('KT <b>one</b>'))"
+    c.wait(row, 'the saved frequency in the list')
+    ws.close()
+    r.restart()
+    c.wait("ws && ws.readyState === 1", 'the page to connect again')
+    c.reload()
+    c.wait(row, 'the saved frequency after a restart')
+    ws = r.client()
+    vfo(len, 'the VFOs')
+    check('a saved frequency and the VFO are there after a restart', vfos()[0]['demod_mode'] == 'AM' and vfos()[0]['bandwidth_hz'] == 25000 and
+          abs(vfos()[0]['freq_offset_hz'] + 250000) < 1, vfos())
+    v = vfos()[0]['id']
+    p.click('#dec-freq-ed-%d' % v)
+    p.fill('#dec-actual-freq-%d' % v, '446.1', enter=True)
+    vfo(lambda v: abs(v[0]['freq_offset_hz'] - 100000) < 1, 'the VFO at 446.1 MHz')
+    p.click('#sf-list .sf-row')
+    vfo(lambda v: abs(v[0]['freq_offset_hz'] + 250000) < 1, 'the VFO on the saved frequency')
+    check('a click on a saved frequency tunes the VFO to it', True)
+    e = c.new_errors()
+    check('saved frequencies: no error', not e, e)
+
+    # every box of the sidebar
+    keys = p.ev("[...document.querySelectorAll('.sb-section[data-sb]')].filter(s => s.getClientRects().length).map(s => s.dataset.sb)")
+    bad = []
+    for k in keys:
+        s = '.sb-section[data-sb="%s"]' % k
+        for _ in range(2):          # (once to the other state, once back)
+            was = p.ev("document.querySelector('%s').classList.contains('collapsed')" % s)
+            p.click(s + ' .sb-header .sb-title')
+            if not p.wait("document.querySelector('%s').classList.contains('collapsed') === %s && (%s || %s('%s .sb-content'))" % (
+                    s, 'false' if was else 'true', 'false' if was else 'true', SHOWN, s), 10):
+                bad.append(k)
+    c.frames()
+    e = c.new_errors()
+    check('every box of the sidebar opens and closes', len(keys) >= 12 and not bad, (keys, bad))
+    check('sidebar: no error', not e, e)
+    c.stop()
+    nothing_refused('journeys', r)
+
+
+def early(port):
+    """before heimdall has sent anything the page doesn't know the frequency: a click on its digits tunes nothing"""
+    r = start('early', port, heimdall=False)
+    c = Chrome(r.run, 'early')
+    c.p.goto(r.url)
+    c.wait(READY, 'the page to start')
+    c.p.ev("window.sent = []; { const s = ws.send.bind(ws); ws.send = m => { sent.push(String(m)); s(m); }; } 1")
+    x, y = c.p.xy('.freq-digit[data-pos="3"]')
+    c.p.mouse(x, y - 8)
+    sent = [m for m in json.loads(c.p.ev('JSON.stringify(sent)')) if 'FREQ' in m]
+    check('no tuning by the digits before the first spectrum', not sent, sent)
+    c.stop()
+
+
+def saving(port):
+    """load saving at its last level: the top bar says so, the switch in the sidebar ends it"""
+    r = start('saving', port, settings=dict(SETTINGS, bin_doa=True, load_save=True), env={'KRAKEN_DOA_LOAD_LEVEL': '3'})
+    c = Chrome(r.run, 'saving')
+    c.open(r)
+    p, says = c.p, "document.getElementById('hw-stats').innerText.includes('Saving load')"
+    c.wait(says, 'the top bar to say it')
+    c.wait("document.body.innerText.includes(\"Paused: the computer can't keep up\")", 'the reason at the bearing spectrum')
+    check('load saving: the switch is on', p.ev("document.getElementById('load-save').checked") is True)
+    p.ev("document.getElementById('load-save').scrollIntoView({block: 'center'}); 1")
+    p.shot('saving.png')
+    p.click('#load-save')
+    c.wait('!' + says, 'the top bar without it')
+    c.frames()
+    check('load saving: switched off by a click, it stays off', p.ev("document.getElementById('load-save').checked") is False)
+    c.reload()
+    c.wait("document.getElementById('hw-stats').innerText.includes('CPU')", 'the computer\'s figures')
+    check('and after a reload', p.ev("document.getElementById('load-save').checked") is False and not p.ev(says))
+    e = c.new_errors()
+    check('load saving: no error', not e, e)
+    c.stop()
+    nothing_refused('load saving', r)
+
+
+def colours(port):
+    """the bearing spectrum: the page asks for its colours until the receiver's answer - a state the receiver
+    tells every page just before that is no answer (the page never asked, and stayed without colours)"""
+    r = start('colours', port, settings=dict(SETTINGS, bin_doa=True))
+    c = Chrome(r.run, 'colours')
+    c.open(r)
+    p, runs = c.p, "document.getElementById('bin-doa-status').textContent.startsWith('Running')"
+    c.wait(runs, 'the bearing spectrum to run')
+    # as a new connection: the receiver doesn't know the page yet, and says so to every page
+    p.ev("ws.send('BIN_DOA_VIEW:0'); 1")
+    c.wait("document.getElementById('bin-doa-status').textContent.includes('no page shows the spectrum')", 'the receiver to stop it')
+    p.ev("binDoaHello(true); binDoaOnState({on: true, state: 'idle', reason: 'no page shows the spectrum'}); 1")
+    check('the bearing spectrum starts although a state for every page came first', p.wait(runs, 20),
+          p.ev("document.getElementById('bin-doa-status').textContent"))
+    p.ev("{ window.asked = 0; const s = ws.send.bind(ws); ws.send = m => { if (String(m).startsWith('BIN_DOA_VIEW')) asked++; s(m); }; } 1")
+    time.sleep(4)
+    check('and once answered the page asks no more', p.ev('asked') == 0, p.ev('asked'))
+    e = c.new_errors()
+    check('bearing spectrum: no error', not e, e)
+    c.stop()
+    nothing_refused('colours', r)
+
+
+def udp(port):
+    """the live data over WebRTC: chosen in Setup Settings, what goes over which way, back to TCP when UDP
+    stops or it is switched off, and on again by itself"""
+    r = start('udp', port, settings=dict(SETTINGS, bin_doa=True, beamforming=True, squelch=False))
+    c = Chrome(r.run, 'udp')
+    c.open(r)
+    p = c.p
+    # every binary message by its type and its way
+    p.ev("""{ window.way = {}; const d = rtc.deliver, note = (w, b) => { if (typeof b !== 'string') { const k = w + new DataView(b).getUint32(0, true); way[k] = (way[k] || 0) + 1; } };
+              ws.onmessage = e => { note('tcp', e.data); d(e); }; rtc.deliver = e => { note('udp', e.data); d(e); }; } 1""")
+
+    def ways(sec=3):
+        p.ev('window.way = {}; 1')
+        time.sleep(sec)
+        return p.ev('way')
+    live = ('7', '1', '3', '9')   # spectrum, audio, bearings, their colours
+    w = ways()
+    check('TCP at first: all of it over the WebSocket', all(w.get('tcp' + t, 0) > 5 for t in live) and not any(k.startswith('udp') for k in w), w)
+    p.click('#settings-btn')
+    p.click('.set-tabs [data-t="net"]')
+    c.choose('#set-rtc', 'webrtc')
+    c.wait("rtc.state === 'on'", 'the UDP connection (%s)' % p.ev("document.getElementById('set-rtc-msg').textContent"), 20)
+    w = ways()
+    check('WebRTC chosen: spectrum, audio, bearings and colours over UDP, none over TCP',
+          all(w.get('udp' + t, 0) > 5 for t in live) and not any('tcp' + t in w for t in live), w)
+    check('spectrum and audio come at their rates', w.get('udp7', 0) >= 45 and w.get('udp1', 0) >= 65, w)
+    check('it says so', 'Streaming over UDP' in p.ev("document.getElementById('set-rtc-msg').textContent"), p.ev("document.getElementById('set-rtc-msg').textContent"))
+    print('packets', p.ev('[rtc.got, rtc.lost]'), 'inflated in order; audio floor', p.ev('audioEngine.base'))
+    # the packets carry no priority mark: libjuice's own (AF11) is WiFi's "background", behind everything else
+    import subprocess
+    if sys.platform == 'linux':
+        o = subprocess.run(['ss', '-uanpe', '--tos', 'sport = :%d' % r.ports['web']], capture_output=True, text=True).stdout
+        if 'tos:' in o:
+            check('UDP goes out at normal priority', ' tos:0 ' in o and 'tclass:0 ' in o, o[-160:])
+    # the computer's line at the top right: the network rate, about the 20 - 80 kB/s these streams make
+    net = "parseFloat((document.getElementById('hw-stats').textContent.split('Net')[1] || '').replace('≤', ''))"
+    time.sleep(5)
+    check('the network rate counts what comes over UDP', 15 < (p.ev(net) or 0) < 150, p.ev("document.getElementById('hw-stats').textContent"))
+    p.ev('window.l0 = rtc.lost; rtc.last.live = (rtc.last.live - 5) & 0xffff; 1')   # (as if 5 had not come)
+    tot = "document.getElementById('set-rtc-total').textContent"
+    check('lost packets: the total and its share',
+          p.wait("rtc.lost - l0 >= 5 && /^Lost: [1-9][0-9,]* .[0-9]+[.][0-9][0-9] %. of [0-9,]+ packets$/.test(" + tot + ")", 5), p.ev(tot))
+    p.ev('rtc.pc.close(); rtc.retryMs = 3000; 1')   # (as if UDP broke: nothing tells this side)
+    c.wait("rtc.state === 'failed'", 'the page to notice', 10)
+    w = ways()
+    check('UDP gone: everything over TCP again', all(w.get('tcp' + t, 0) > 5 for t in live) and not any('udp' + t in w for t in live), w)
+    c.wait("rtc.state === 'on'", 'the next try to connect', 30)
+    c.choose('#set-rtc', 'tcp')
+    w = ways()
+    check('TCP chosen: everything over TCP', all(w.get('tcp' + t, 0) > 5 for t in live) and not any(k.startswith('udp') for k in w), w)
+    c.choose('#set-rtc', 'webrtc')
+    c.reload()
+    c.wait("rtc.state === 'on'", 'UDP again after a reload', 20)
+    r.restart()
+    c.wait("ws && ws.readyState === 1 && rtc.state === 'on'", 'UDP again after the receiver restarted', 60)
+    # the page's channels can open before the receiver has seen all of them (an opening message lost on the way):
+    # its RTC_ON then comes first
+    p.ev("""{ const s = rtcSend; window.keepSend = s; rtcSend = m => { if (m.startsWith('RTC_ON:')) return; s(m); if (m.startsWith('RTC_OFFER:')) s('RTC_ON:' + rtc.id); }; } 1""")
+    c.choose('#set-rtc', 'tcp')
+    c.choose('#set-rtc', 'webrtc')
+    c.wait("rtc.state === 'on'", 'UDP with an early RTC_ON', 20)
+    p.ev('window.g0 = rtc.got; 1')
+    time.sleep(2)
+    check('RTC_ON before the channels are open here: it still switches', p.ev('rtc.got - g0') > 60, p.ev('rtc.got - g0'))
+    # an answer stuck behind a slow link's queue: a new connection, once, and it comes at once there
+    p.ev("{ const f = rtcOnMsg, s = ws; rtcOnMsg = m => { if (ws !== s) { rtcOnMsg = f; f(m); } }; window.ws0 = ws; } 1")
+    c.choose('#set-rtc', 'tcp')
+    c.choose('#set-rtc', 'webrtc')
+    c.wait("rtc.state === 'on'", 'UDP on a new connection', 20)
+    check('no answer for 4 s: connected again, and UDP came up', p.ev('ws !== ws0'))
+    # UDP that can't get through: the answer names a port nobody listens on
+    p.ev("""{ rtcSend = keepSend; const f = rtcOnMsg; rtcOnMsg = m => { if (m.answer) { m.answer = m.answer.replaceAll(' ' + m.port + ' typ', ' 9 typ'); m.port = 9; } return f(m); }; } 1""")
+    c.choose('#set-rtc', 'tcp')
+    c.choose('#set-rtc', 'webrtc')
+    p.ev("{ window.n7 = 0; const d = rtc.deliver; rtc.deliver = e => { if (typeof e.data !== 'string' && new DataView(e.data).getUint32(0, true) === 7) n7++; d(e); }; } 1")
+    c.wait("rtc.state === 'failed'", 'the page to give up', 20)
+    t = p.ev("document.getElementById('set-rtc-msg').textContent")
+    check('UDP blocked: said, with TCP in use and the next try', "can't be reached - using TCP, next try in" in t, t)
+    check('and the spectrum went on over TCP meanwhile', p.ev('n7') > 150, p.ev('n7'))
+    e = c.new_errors()
+    check('WebRTC: no error', not [x for x in e if 'WebSocket' not in str(x)], e)
+    c.stop()
+    nothing_refused('udp', r)
+
+
+def beam(port):
+    """the beam's angle in the sidebar and the one typed there are bearings as the DoA plots show them"""
+    r = start('beam', port, settings=dict(SETTINGS, beamforming=True, doa_enabled=True))
+    c = Chrome(r.run, 'beam')
+    c.open(r)
+    p, shown = c.p, "parseInt(document.getElementById('bf-steering').textContent)"
+    c.wait("Math.abs(%s - 300) <= 3" % shown, 'the beam at 300 degrees, a compass bearing (60 counter-clockwise)')
+    p.ev("setDoaConvention('unit'); 1")
+    check('the beam\'s angle follows the DoA angles\' setting', p.wait("Math.abs(%s - 60) <= 3" % shown, 10), p.ev(shown))
+    p.ev("setDoaConvention('compass'); { window.sent = []; const s = ws.send.bind(ws); ws.send = m => { sent.push(String(m)); s(m); }; } toggleManualSteering(); setManualSteeringAngle('90'); 1")
+    check('90 typed as a compass bearing steers to 270', p.ev("sent.includes('STEERING_ANGLE:270.0')"), p.ev("sent.join(' ')"))
+    check('and shows as 90, by hand and in the status', p.wait("Math.abs(%s - 90) <= 1 && document.getElementById('manual-steer-val').textContent === '90°'" % shown, 10),
+          p.ev("[%s, document.getElementById('manual-steer-val').textContent].join(' ')" % shown))
+    c.reload()
+    check('and after a reload', p.wait("document.getElementById('manual-steer-val').textContent === '90°'", 10), p.ev("document.getElementById('manual-steer-val').textContent"))
+    e = c.new_errors()
+    check('beam: no error', not e, e)
+    c.stop()
+    nothing_refused('beam', r)
+
+
+def decoder(port):
+    """Debug Playback, by clicks: a decoder's test signal made, played, decoded, and each talker at its bearing"""
+    r = start('decoder', port)
+    if not os.path.exists(os.path.join(KD, 'plugins', 'aprs', 'build')):
+        raise AssertionError('the aprs plugin is not built')
+    c = Chrome(r.run, 'decoder')
+    c.open(r)
+    p, one = c.p, '.pb-it[data-id="aprs-three-stations"]'
+    # (the sidebar still fills after the start: a click can meet a header that has just moved on)
+    shut = "document.querySelector('#pb-section').classList.contains('collapsed')"
+    for _ in range(3):
+        if p.ev(shut):
+            p.click('#pb-section .sb-header .sb-title')
+            p.wait('!' + shut, 5)
+    c.wait(SHOWN + "(%s)" % json.dumps(one), 'the list of test signals')
+    p.click(one + ' .pb-row button')
+    c.wait(SHOWN + "(%s) || !!(pbState.gen && pbState.gen.error)" % json.dumps(one + ' .pb-play'), 'the test signal to be made', 180)
+    p.click(one + ' .pb-play')
+    c.wait("pbState.active && pbState.id === 'aprs-three-stations'", 'the playback')
+    ok = p.wait("(r => r && r.length >= 3 && r.every(x => x.ok))(pbCheckRows())", 120)
+    check('a decoder\'s test signal: every talker decoded, at its bearing', ok, p.ev("document.getElementById('pb-check').innerText"))
+    p.click('#pb-state .pb-stop')
+    c.wait("!pbState.active", 'the playback to stop')
+    c.frames()
+    e = c.new_errors()
+    check('debug playback: no error', not e, e)
+    c.stop()
+    nothing_refused('decoder', r)
+
+
+OUT, PORT, check = rig.suite()
+# (8 ports a group, 'modes' 16: the suite has 100 of its own, the last one taken by tests/run.py)
+GROUPS = {'loads': (loads, 0), 'phone': (phone, 8), 'modes': (modes, 16), 'journeys': (journeys, 32), 'decoder': (decoder, 40),
+          'early': (early, 48), 'saving': (saving, 56), 'colours': (colours, 64), 'beam': (beam, 72), 'udp': (udp, 80)}
+want = sys.argv[1:] or ['commands'] + list(GROUPS)
+if 'commands' in want:
+    check.group('commands', commands)
+try:
+    cdp.find_chrome()
+except RuntimeError as e:
+    print('SKIP the page in a browser: %s' % e)
+else:
+    check.side_by_side([(n, GROUPS[n][0], PORT + GROUPS[n][1]) for n in want if n in GROUPS])
+check.exit()

@@ -533,7 +533,7 @@ private:
             det.push_back({"Unmodulated periods", fmt("%.0f", static_cast<double>(b.cw.size())) + fmt(", last %.1f s", b.cw.back().second)});
         for (const auto& [l, n] : b.morse)
             if (n >= 2) det.push_back({"Morse", "'" + l + "' (" + b.morse_code + ") heard " + fmt("%.0f x", n) + ", keyed " + b.morse_key});
-        det.push_back({"C/N0", fmt("%.1f dBHz", b.cn0) + fmt(" (strongest %.1f)", b.cn0_max)});
+        if (std::isfinite(b.cn0)) det.push_back({"C/N0", fmt("%.1f dBHz", b.cn0) + fmt(" (strongest %.1f)", b.cn0_max)});
         det.push_back({"First heard", utc(b.first_wall)});
         det.push_back({"Last heard", utc(b.last_wall)});
         if (std::isfinite(b.on_last) && std::isfinite(b.on_first)) det.push_back({"On the air", dur(b.on_last - b.on_first) + " (first to last heard)"});
@@ -598,7 +598,7 @@ private:
         for (const auto& [k, b] : beacons_) n_conf += confirmed(b);
         host.fact("Beacons heard", fmt("%.0f", n_conf) + (n_d ? fmt(" (%.0f ⚠ distress)", n_d) : "") + fmt(", %.0f on the air", n_on));
         host.fact("⚠ Distress", last_d ? describe(*last_d) + " - report it to the rescue coordination centre" : "");
-        host.fact("Strongest", strongest ? strongest->id + fmt(" · C/N0 %.1f dBHz", strongest->cn0) : "");
+        host.fact("Strongest", strongest ? strongest->id + (std::isfinite(strongest->cn0) ? fmt(" · C/N0 %.1f dBHz", strongest->cn0) : "") : "");
         std::string oth;
         int n_o = 0;
         for (const auto& [c, o] : others_) {
@@ -641,7 +641,8 @@ private:
             }
             if (confirmed(b) && !b.lost && gone > LOST_S) {
                 b.lost = true;
-                host.event("Beacon " + b.id + fmt(" not heard for %.0f s", gone) + fmt(" (last C/N0 %.0f dBHz)", b.cn0), 0.0);
+                host.event("Beacon " + b.id + fmt(" not heard for %.0f s", gone) +
+                               (std::isfinite(b.cn0) ? fmt(" (last C/N0 %.0f dBHz)", b.cn0) : ""), 0.0);
                 outputs(b);
             }
             if (gone > keep_s_) {
@@ -661,13 +662,10 @@ private:
 KRAKEN_PLUGIN(Beacon121, {.id = "beacon121",
                           .name = "121.5 / 243 MHz distress beacons (swept tone)",
                           .category = "Marine & distress",
-                          .description = "The swept-tone AM homing signal of ELTs, EPIRBs, PLBs and man-overboard devices "
-                                         "on 121.5 MHz (243 MHz military) - also the homer of every 406 MHz beacon: each "
-                                         "beacon by its carrier, sweep direction / range / rate, modulation factor and duty "
-                                         "cycle, pauses (406 MHz bursts), keying, Morse letter; a DoA per beacon. AM voice, "
-                                         "bare carriers and steady tones are not beacons. Picking it tunes the VFO to 121.500 "
-                                         "MHz at 32 kHz (243 MHz: tune the receiver there). A distress beacon must be reported "
-                                         "to the rescue coordination centre - this decoder reports nothing itself",
+                          .description = "The swept-tone homing signal of ELTs, EPIRBs and PLBs on 121.5 MHz (243"
+                                         " MHz military), a DoA per beacon. Picking it tunes to 121.500 MHz at 32"
+                                         " kHz. Report a distress beacon to the rescue coordination centre: this "
+                                         "decoder reports nothing",
                           .version = "1.0",
                           .sample_rate = FS,
                           .min_vfo_rate = FS,

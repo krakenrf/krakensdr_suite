@@ -1,4 +1,5 @@
 #include "rdf_mapper.hpp"
+#include "load_guard.hpp"
 
 #include "array_cal.hpp"
 #include "bearing_history.hpp"
@@ -644,8 +645,8 @@ void sampler() {
             // every heading source (a GPS with a compass: both, whichever one the station uses)
             bool gps_v = false, cmp_v = false;
             double gps_h = 0, cmp_h = 0;
-            if (sl.source == LocationSource::GPS) {
-                const GpsFix gf = gps_client.get();
+            if (source_moves(sl.source)) {   // GPS, the phone
+                const GpsFix gf = station_gps_fix(sl.source);
                 gps_v = gf.track_valid;
                 gps_h = gf.track;
                 cmp_v = gf.has_compass;
@@ -738,8 +739,8 @@ void sampler() {
         else if (!fixed && !sl.from_compass && !sl.manual_heading) cal_state = "no_heading";
         else if (!fixed && sl.speed > 1.0) cal_state = "moving";
         else if (doa_is_calibrating()) cal_state = "calibrating";
-        if (cal_on && sl.source == LocationSource::GPS) {
-            const GpsFix gf = gps_client.get();
+        if (cal_on && source_moves(sl.source)) {
+            const GpsFix gf = station_gps_fix(sl.source);
             if (gf.mode >= 3 && is_finite_value(gf.alt)) st_alt = gf.alt;
         }
         bool cal_noted = false;
@@ -1151,8 +1152,8 @@ void sampler() {
                 std::vector<tdoa::CalPacket> cps;
                 td->take_cal(&cps);
                 if (cal_on && std::strcmp(cal_state, "ok") == 0) {
-                    // steering angle = heading - array offset - compass bearing
-                    const double off = mp.getArrayOffset(), f_hz = mp.getEffectiveFrequency();
+                    // steering angle = heading - off - compass bearing (off counter-clockwise, the array offset clockwise)
+                    const double off = -mp.getArrayOffset(), f_hz = mp.getEffectiveFrequency();
                     for (const auto& c : cps)
                         array_cal::add(c.R, c.id, c.lat, c.lon, c.alt_m, sl.lat, sl.lon, st_alt, sl.heading,
                                        fixed || sl.manual_heading, off, f_hz);   // (heading_fixed: a typed heading)
@@ -1618,7 +1619,7 @@ void engine() {
         // grid messages (at most every 2 s per map) + estimate snapshots
         const int64_t t = now_ms();
         for (auto& [k, e] : ev) {
-            if (!e || !e->dirty || t - e->built_ms < 2000) continue;
+            if (!e || !e->dirty || t - e->built_ms < loadguard::pick<int64_t>(2000, 5000, 10000, 20000)) continue;
             e->dirty = false;
             e->built_ms = t;
             GridMsg msg = build_grid(k, *e);
@@ -1730,6 +1731,15 @@ std::string gate_json() {
            ",\"s\":" + num(g_gate_s, 1) + ",\"eff\":\"" + (g_gate_time || why != WHY_NONE ? "time" : "distance") +
            "\",\"why\":" + (why == WHY_FIXED ? "\"fixed\"" : why == WHY_NOPOS ? "\"no_position\"" : "null") +
            ",\"sql\":" + (g_gate_sql ? "true" : "false") + "}";
+}
+
+bool estimate(int vfo, double* lat, double* lon) {
+    std::lock_guard<std::mutex> lk(SH().mu);
+    const auto it = SH().v.find(Key{vfo, ""});
+    if (it == SH().v.end() || !it->second.est.valid) return false;
+    *lat = it->second.est.lat;
+    *lon = it->second.est.lon;
+    return true;
 }
 
 std::string status_message(bool peek, bool withhold_private) {

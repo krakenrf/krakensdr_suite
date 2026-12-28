@@ -36,6 +36,7 @@
 #include "receiver.hpp"
 
 #include <deque>
+#include <set>
 #include <map>
 #include <string>
 #include <utility>
@@ -71,6 +72,11 @@ struct SatInfo {
     double second_t = -1;
     Receiver::Second second;
     bool below = false, alike = false, dop_bad = false, raim = false;
+    // RAIM's outlier on a BOC side peak (spoof.cpp SIDE_*): the episode's first and last outlier (its
+    // channel's ms(); -1 none), the start of its run of fixes that leave it out, when the tracker's guard
+    // took it off (s; -1 not), the residual; out of the last fix
+    double side_ms0 = -1, side_last_ms = -1, side_run0 = -1, side_t = -1, side_resid0 = 0, side_resid = 0;
+    bool side_out = false;
     int time_jumps = 0;
     int geo_dop_n = 0;                     // SBAS: evaluations in a row its Doppler was off its orbit's
     double geo_dop = 0, geo_dop_tol = 0;   // ... by this much (Hz), and what its orbit's grade allows
@@ -114,11 +120,47 @@ public:
     // the band holds more than GPS C/A + SBAS (decoder.cpp): the per-system C/N0 drops in the
     // jamming verdict and their fact (with those two alone the GPS receiver's texts as they were)
     bool multi = false;
+    // the receiving antennas form an array (array.hpp: known, 2+): the direction checks run
+    // (the one direction, the GEOs' / audit's directions, the weak coherent in-band signal, the
+    // Spoofer talker; xsys.cpp's two signals' directions) - else none
+    bool array_on = true;
+    // the array's antennas changed: every signature and the fitted geometry are another
+    // array's - forgotten
+    void array_changed();
+    // A gap in the input at t (the decoder's clock; Receiver::gap_within): samples the host
+    // dropped and told of (told), or a loss the receiver inferred (3+ satellites lost at once:
+    // samples of unknown count missing). A gap explains only what it can (spoof_impl::straddles,
+    // reanchor_ok; the rule in spoof.cpp): told - nothing but the evidence that straddles the cut
+    // (a fix right after it, a bit-stream statistic whose span holds it); inferred - one common
+    // step of the signals' time AHEAD, and the fixes until the channels re-anchored. Any step
+    // back, unequal steps, the systems' offsets moving and GPS time ahead of this PC stay
+    // findings. The C/N0 collapse on every satellite within GAP_HOLD_S after a gap is the gap's
+    // (pre: how long before t the cut may have been - INF_PRE_S 3 s, a lost step's LOST_PRE_S)
+    void input_gap(double t, bool told, const std::vector<int>& coast_keys = {}, double pre = 3);
     const SatInfo* sat(int key) const;
     // a second signal of the satellite's PRN found lately (the "two signals of one PRN" finding)
     bool second_now(int key) const;
     void fix(const Fix& f, double t_s, const Fix* prev, double prev_t_s);
-    void pc_clock(double diff_s, double t);
+    // GPS time minus this PC's clock at t; late_s: how far the decoder runs behind its input then
+    // (GPS behind the PC by up to that is the pipeline's)
+    void pc_clock(double diff_s, double t, double late_s = 0);
+    // a forward step of every signal's time alike at t (xsys.cpp's timing solution, or the fix's
+    // clock - take_lost): what samples lost upstream look like, and a spoofer stepping every signal
+    // ahead at once is the same to a receiver with no clock of its own (GPS ahead of this PC is
+    // its bound). An inferred gap anchored on that step, counted (the "Input" fact). true: new
+    bool lost_samples(double t, double step_s, const std::vector<int>& coast_keys);
+    bool take_lost(double* t, double* step_s);
+    // the first sign of it: 2+ channels' times jumped ahead by one step, none otherwise (also run
+    // by evaluate; the decoder runs it before a fix's measurements are chosen)
+    void first_sign(const Receiver& rx, double t);
+    // a channel that coasted through an inferred gap / lost step and hasn't re-anchored: its time
+    // is the one kept from before - out of the fix until it decodes its time again
+    bool coasting(int key) const;
+    // a channel's latest time jump explained by a gap: a lost step's / inferred gap's re-anchor
+    // (SBAS's message timing modulo 1 s), or a told gap's coast slip (TOLD_SLIP_S)
+    bool reanchor_ch(const Channel* c);
+    // one registered (by any of them) since the last call: xsys.cpp's station time re-anchors on it
+    bool take_registered(double* t, double* step_s);
     // one system's transmit times off the others' (decoder.cpp's consistency test)
     void system_time(const std::string& what, double t);
     // a module's finding (NavCtx::hints): scored like the checks below while it keeps coming
@@ -164,14 +206,21 @@ private:
         std::string key, text;
         int weight = 0;
         double since = -1, last = -1, told = -1e9;
+        bool counted = false;   // (in the score: a time jump once JUMP_YOUNG_S old)
     };
     std::map<int, SatInfo> sats_;            // by satellite key
     std::deque<double> gap_t_;   // seconds most satellites dropped at once (the last minute)
     std::deque<double> jam_t_;   // seconds the monitor saw interference (the last minute)
+    std::deque<std::pair<double, double>> pw_;   // the band's power over the receiver's floor, dB (Monitor), a second each
     std::map<std::string, Check> checks_;   // active findings
+    int raim_key_ = 0;                      // the satellite the RAIM finding names
+    double raim_ok_t_ = -1;                 // ... consistent again since (s; -1 not)
     int score_ = 0;
     std::string verdict_ = "no data yet", jam_ = "", levels_ = "", drops_ = "";
-    double pc_diff_ = 0, pc_t_ = -1;
+    double pc_diff_ = 0, pc_t_ = -1, pc_late_ = 0;
+    std::deque<std::pair<double, double>> lost_;   // lost_samples: (t, step s), the last hour
+    double lost_pend_ = 0, lost_pend_t_ = -1;       // the fix's common clock step (take_lost)
+    double lost_reg_t_ = -1;                        // take_registered
     std::string systime_;
     double systime_t_ = -1;
     struct Hint {
@@ -182,6 +231,22 @@ private:
     std::string auth_;                      // the authentication fact ("" until a decoder authenticates)
     double pos_bad_s_ = 0, dist_m_ = -1;
     double clk_jump_ = 0, clk_jump_t_ = -1, drift_jump_ = 0, drift_jump_t_ = -1;
+    double coll_t_ = -1;                    // C/N0 down >= 6 dB on every satellite since (COLL_HOLD_S)
+    double in_gap_t_ = -1;                  // input_gap: the latest (-1: none)
+    struct InGap {
+        double t;
+        bool told;
+        double anchor;                      // an inferred one's common forward re-anchor (NaN: none yet)
+        std::set<int> coast;                // an inferred one's channels that coasted through it, still to re-anchor
+        double pre;                         // how long before t its cut may have been
+    };
+    std::deque<InGap> in_gaps_t_;           // ... the last 3 minutes
+    int in_gaps_ = 0, in_gaps_told_ = 0;    // ... how many (the Spoofing facts)
+    std::map<int, int> tj_base_;            // per satellite: its transmit-time jumps a gap explains
+    bool gap_recent() const;                // the C/N0 collapse's window
+    bool straddled(const std::string& key, double t) const;   // key's evidence at t straddles a gap (spoof_impl::straddles)
+    bool reanchor(double t, double jump_s);  // a time step an inferred gap explains (the common forward one)
+    bool settling() const;                  // a gap's straddle window is open now (said in the facts)
     std::vector<int> group_;                // satellites (keys) sharing one signature
     double group_rho_ = 0, group_sep_ = 0;
     std::vector<cd> group_cov_;
@@ -201,6 +266,7 @@ private:
     int zen_n_ = 0;
     static constexpr double ZEN_KEEP_S = 300;
     void flag(const std::string& key, int weight, const std::string& text);
+    // (a finding whose evidence straddles a gap in the input: none - input_gap)
     void spatial(int m);
     void direction(int m);
 };

@@ -79,7 +79,9 @@ documentation: |-
   heimdall web UI (port 8070).
 
   Stream tags on every output at frames whose metadata changed:
-  rx_freq (Hz), phase_state (4 = converged), noise_source (bool).
+  rx_freq (Hz, each output's own tuner), phase_state (4 = converged),
+  noise_source (bool). samples_missing: that many samples per channel are
+  missing right before the tagged item (-1 = reconnected, length unknown).
 
   Gain is a single value applied to all tuners by heimdall_v2 (negative
   enables AGC). Data-validity rule: samples are calibrated antenna data when

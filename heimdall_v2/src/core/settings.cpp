@@ -3,6 +3,7 @@
 #include "forward_comp.hpp"
 #include "fs_compat.hpp"
 #include "station_identity.hpp"
+#include "config.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -203,9 +204,16 @@ void load() {
             const bool on = parse_bool(val);
             periodic_recal_enabled.store(on, std::memory_order_release);
             std::cout << "Settings: periodic_recal_enabled = " << (on ? "ON" : "OFF") << std::endl;
+        } else if (key == "calibration_mode") {
+            // (saved until 2026-12-22) Manual calibration is a session's:
+            // kraken_doa's Educational mode sets it over 8092; heimdall always
+            // starts automatic (docs/dev/manual-calibration.md)
+            if (val == "manual")
+                std::cout << "Settings: calibration_mode manual not restored - heimdall starts with automatic "
+                             "calibration (manual is set by kraken_doa's Educational mode)" << std::endl;
         } else if (key == "periodic_recal_minutes") {
             try {
-                const int m = std::max(1, std::stoi(val));
+                const int m = std::clamp(std::stoi(val), 1, 1440);   // (the web UI's range)
                 periodic_recal_minutes.store(m, std::memory_order_release);
                 std::cout << "Settings: periodic_recal_minutes = " << m << std::endl;
             } catch (...) {

@@ -1,4 +1,5 @@
 #include "wb_board.hpp"
+#include "load_guard.hpp"
 #include "app_version.hpp"
 #include "antenna_bias.hpp"
 #include "cert_status.hpp"
@@ -492,6 +493,9 @@ string MessageBuilders::build_multi_doa_message() {
         float elevation_resolution;
         int peak_elevation;
         vector<float> elevation_spectrum;
+        // Educational mode: Bartlett / Capon / MEM from the same R (the trailer)
+        bool has_edu = false;
+        MUSICProcessor::EduSpectra edu;
     };
     vector<DecimatorData> valid_decimators;
 
@@ -538,6 +542,12 @@ string MessageBuilders::build_multi_doa_message() {
                 }
             }
 
+            // Educational mode (one atomic load when off; nothing else is read then)
+            if (doa_educational.load(std::memory_order_relaxed)) {
+                data.has_edu = decimator_inst->music_processor->getEducational(&data.edu) &&
+                               data.edu.bartlett.size() == num_angles;
+            }
+
             valid_decimators.push_back(std::move(data));
         } catch (const std::exception& e) {
             continue;
@@ -572,6 +582,99 @@ string MessageBuilders::build_multi_doa_message() {
         }
     }
 
+    // Educational mode's trailer (NATIVE_APP_API.md 5.4, docs/dev/educational-doa.md):
+    // after the last VFO block, only while the mode is on and only for VFOs that
+    // have the extras - a reader that stops after decimator_count blocks (an
+    // older page) never sees it. magic "EDU1" | count | per VFO: id, n, M,
+    // topology, half-plane, flags (1 = 3D: max over elevation), signal
+    // dimension, auto estimate (-1 manual), 2 reserved, offset deg, M
+    // eigenvalues (largest first), Bartlett[n], Capon[n], MEM[n] (linear f32);
+    // with flag 2: phase[M] (deg, each channel against element 0), coherence[M]
+    // (0..1), expected phase[M] (deg, a plane wave from MUSIC's peak; NaN: none);
+    // flag 4: the frame came from noise-source samples, flag 16: the Virtual
+    // source's offsets applied (neither has a payload). Flags 8 / 32 / 64 have
+    // their payloads in the "EDX1" block after every EDU1 entry (an older page
+    // walks the entries knowing only flag 2's payload, and stops after them):
+    // "EDX1" | count | per VFO: id, u32 bytes (skip what you don't know), then
+    // in flag order - 8: R[M*M] row-major as f32 re, im (MUSIC's covariance);
+    // 32: u8 count, u8 x3 0, per estimate u8 method, source, flags, 0, f32 az,
+    // quality; 64: u8 L, u8 x3 0, f32 MUSIC from the smoothed R [n]
+    // bytes of a VFO's entry in the EDX1 block (0: none)
+    auto edu_ext_bytes = [](const MUSICProcessor::EduSpectra& e) -> uint32_t {
+        const size_t Me = e.eig.size();
+        uint32_t b = 0;
+        if (Me > 0 && e.R.size() == Me * Me) b += static_cast<uint32_t>(8 * Me * Me);
+        if (!e.est.empty()) b += 4 + 12 * static_cast<uint32_t>(std::min<size_t>(e.est.size(), 32));
+        if (e.smooth_L > 0 && e.music_s.size() == e.bartlett.size()) b += 4 + 4 * static_cast<uint32_t>(e.music_s.size());
+        return b;
+    };
+    uint32_t n_edu = 0;
+    for (const auto& data : valid_decimators) n_edu += data.has_edu ? 1u : 0u;
+    if (n_edu) {
+        msg.add_value(uint32_t(0x31554445));   // "EDU1"
+        msg.add_value(n_edu);
+        for (const auto& data : valid_decimators) {
+            if (!data.has_edu) continue;
+            const auto& e = data.edu;
+            msg.add_value(data.id);
+            msg.add_value(data.num_angles);
+            msg.add_value(static_cast<uint8_t>(e.eig.size()));
+            msg.add_value(static_cast<uint8_t>(e.topology == ArrayTopology::ULA ? 1 : e.topology == ArrayTopology::CUSTOM ? 2 : 0));
+            msg.add_value(static_cast<uint8_t>(e.half == ULAOutputMode::FORWARD ? 1 : e.half == ULAOutputMode::BACKWARD ? 2 : 0));
+            const size_t Me = e.eig.size();
+            const bool ph = Me > 0 && e.phase_deg.size() == Me && e.coherence.size() == Me && e.expected_deg.size() == Me;
+            const bool cov = Me > 0 && e.R.size() == Me * Me;
+            const bool est = !e.est.empty(), sm = e.smooth_L > 0 && e.music_s.size() == e.bartlett.size();
+            msg.add_value(static_cast<uint8_t>((e.is3d ? 1 : 0) | (ph ? 2 : 0) | (e.noise ? 4 : 0) | (cov ? 8 : 0) |
+                                               (e.offsets ? 16 : 0) | (est ? 32 : 0) | (sm ? 64 : 0)));
+            msg.add_value(static_cast<int8_t>(std::clamp(e.signal_dim, -1, 127)));
+            msg.add_value(static_cast<int8_t>(std::clamp(e.est_sources, -1, 127)));
+            msg.add_value(uint16_t(0));
+            msg.add_value(e.offset_deg);
+            for (float l : e.eig) msg.add_value(l);
+            for (const Eigen::VectorXd* v : {&e.bartlett, &e.capon, &e.mem})
+                for (Eigen::Index i = 0; i < v->size(); i++) msg.add_value(static_cast<float>((*v)(i)));
+            if (ph)
+                for (const std::vector<float>* v : {&e.phase_deg, &e.coherence, &e.expected_deg})
+                    for (float x : *v) msg.add_value(x);
+        }
+        // The extension block (flags 8 / 32 / 64)
+        uint32_t n_ext = 0;
+        for (const auto& data : valid_decimators) n_ext += data.has_edu && edu_ext_bytes(data.edu) ? 1u : 0u;
+        if (n_ext) {
+            msg.add_value(uint32_t(0x31584445));   // "EDX1"
+            msg.add_value(n_ext);
+        }
+        for (const auto& data : valid_decimators) {
+            if (!data.has_edu) continue;
+            const uint32_t bytes = edu_ext_bytes(data.edu);
+            if (!bytes) continue;
+            const auto& e = data.edu;
+            const size_t Me = e.eig.size();
+            const bool cov = Me > 0 && e.R.size() == Me * Me;
+            const bool est = !e.est.empty(), sm = e.smooth_L > 0 && e.music_s.size() == e.bartlett.size();
+            msg.add_value(data.id);
+            msg.add_value(bytes);
+            if (cov)
+                for (const std::complex<float>& z : e.R) { msg.add_value(z.real()); msg.add_value(z.imag()); }
+            if (est) {
+                const size_t k = std::min<size_t>(e.est.size(), 32);
+                msg.add_value(static_cast<uint8_t>(k));
+                for (int z = 0; z < 3; z++) msg.add_value(uint8_t(0));
+                for (size_t j = 0; j < k; j++) {
+                    const auto& x = e.est[j];
+                    msg.add_value(x.method); msg.add_value(x.source); msg.add_value(x.flags); msg.add_value(uint8_t(0));
+                    msg.add_value(x.az); msg.add_value(x.quality);
+                }
+            }
+            if (sm) {
+                msg.add_value(static_cast<uint8_t>(e.smooth_L));
+                for (int z = 0; z < 3; z++) msg.add_value(uint8_t(0));
+                for (Eigen::Index i = 0; i < e.music_s.size(); i++) msg.add_value(static_cast<float>(e.music_s(i)));
+            }
+        }
+    }
+
     return msg.to_string();
 }
 
@@ -591,6 +694,8 @@ string MessageBuilders::build_system_status_message() {
     // generic RTL-SDRs, no KrakenSDR: no coherent mode (operating_mode has it too)
     json << ",\"generic_rtlsdr\":" << (server_generic_rtlsdr.load(std::memory_order_relaxed) ? "true" : "false");
     json << ",\"platform\":\"" << platform::os_name() << "\"";   // the UI's per-OS instructions
+    // Educational mode (EDU_DOA:): its state; the key itself tells the page this receiver has it
+    json << ",\"edu_doa\":" << (doa_educational.load(std::memory_order_relaxed) ? "true" : "false");
     // The suite's version (utils/version_info.hpp; the sidebar's footer line) and
     // heimdall's, from its control-port status (app_version.hpp; absent until heard)
     json << ",\"version\":" << appver::json();
@@ -616,8 +721,11 @@ string MessageBuilders::build_system_status_message() {
     // so the UI must warn when the server is uncalibrated or the calibration
     // went stale after a settings change. State derived from the masked phase
     // state + the header flag bits (see data_receiver.cpp).
+    // heimdall's manual calibration mode (header bit 14) gets the same
+    // cal_state, under its own flag (no KerberosSDR wording on the page)
     json << ",\"kerberos\":" << (server_kerberos_mode.load(std::memory_order_relaxed) ? "true" : "false");
-    if (server_kerberos_mode.load(std::memory_order_relaxed)) {
+    json << ",\"manual_cal\":" << (server_manual_cal.load(std::memory_order_relaxed) ? "true" : "false");
+    if (server_manual_calibration()) {
         const char* cal_state;
         if (phase_state == 4) {  // CONVERGED
             cal_state = server_cal_stale.load(std::memory_order_relaxed) ? "stale" : "calibrated";
@@ -681,6 +789,9 @@ string MessageBuilders::build_system_status_message() {
     host_log_tick(hw.cpu_temp_c, hw.cpu_usage_pct, hw.ram_used_mb, hw.ram_total_mb);
     json << host_log_json_fields();
     json << "}";
+
+    // load saving (load_guard.hpp): on, its level and why
+    json << ",\"load\":" << loadguard::state_json();
 
     // Include GPS status (from gpsd). Field names lat/lon/heading/speed/timestamp
     // are part of the API contract for downstream consumers.
@@ -808,6 +919,9 @@ bool MessageBuilders::beamformed_spectrum(int decimator_id, BeamformedSpectrum& 
             return false;
         }
         out.db = bf.averaged;
+        // Normalize to noise floor = 0dB, the squelch's
+        const float noise_floor = FFTProcessor::beam_floor_db(bf);
+        for (float& mag : out.db) mag -= noise_floor;
     }
 
     out.id = static_cast<uint32_t>(decimator_id);
@@ -818,20 +932,6 @@ bool MessageBuilders::beamformed_spectrum(int decimator_id, BeamformedSpectrum& 
     auto stats = inst->beamformer->getStats();
     out.steering_deg = stats.current_steering_angle;
     out.snr_boost_db = stats.estimated_snr_improvement_db;
-
-    // Normalize beamformed FFT to noise floor = 0dB
-    // Note: can't use FFTProcessor::calculate_noise_floor() here because it
-    // checks against current_fft_size which is the main FFT size, not the beamformed slice size.
-    {
-        static thread_local vector<float> bf_sorted;
-        bf_sorted = out.db;
-        size_t p10 = bf_sorted.size() / 10;
-        std::nth_element(bf_sorted.begin(), bf_sorted.begin() + p10, bf_sorted.end());
-        float noise_floor = bf_sorted[p10];
-        for (float& mag : out.db) {
-            mag -= noise_floor;
-        }
-    }
     return true;
 }
 

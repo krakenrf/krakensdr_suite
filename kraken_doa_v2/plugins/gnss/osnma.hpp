@@ -173,6 +173,14 @@ struct Summary {
     std::array<int64_t, 15> withheld_slot{};
     int64_t tags_ok = 0, tags_fail = 0, keys_ok = 0, keys_fail = 0;
     int64_t macseq_fail = 0, kroot_ok = 0, kroot_fail = 0, pkr_ok = 0, pkr_fail = 0;
+    // what is being collected (for the status line): the most complete DSM-KROOT / DSM-PKR being
+    // received - its blocks with all 13 bytes and the block count its block 0 gives (0: block 0 not yet
+    // complete) -, the PKID a complete DSM-KROOT waits for (no verified key: -1 none), the satellites
+    // that sent OSNMA in the last 10 min and the newest sub-frame with OSNMA on any satellite
+    int kroot_blocks = 0, kroot_nb = 0, kroot_wait_pkid = -1, pkr_blocks = 0, pkr_nb = 0;
+    int sv_osnma_10min = 0;
+    uint64_t sv_osnma_10min_mask = 0;            // ... which (bit SVID)
+    int64_t osnma_sf = -1;
 };
 
 // Sub-frames are processed once most live satellites' pages are 2 pages into the next one (or
@@ -212,6 +220,14 @@ public:
     // Some data of svid / adkd was authenticated within max_age_s (same conditions) - for display
     // only: it says nothing about the words a caller is using.
     bool recently_authenticated(int svid, int adkd, int64_t now_gst = -1, int64_t max_age_s = 600) const;
+    // Does svid send OSNMA (it is of the subset that does, [SIS] 1): 1 yes (a page with a non-zero
+    // OSNMA field), 0 no (8 nominal pages in a row without one: 16 s at least), -1 not known yet.
+    // Learnt page by page (no sub-frame lag), kept across a loss of its signal.
+    int sends_osnma(int svid) const;
+    // How much the engine needs the OSNMA satellites' data: 2 = every sender helps (no public key,
+    // no TESLA chain in force, NMA status stale, or keys stopped coming), 1 = chain in force and keys
+    // coming (one or two senders suffice). Cheap (no DSM walk), for the receiver's slot choice.
+    int needs_data() const;
     Summary summary() const;
     std::vector<Event> take_events();        // the events since the last call (<= 2000 kept, oldest dropped)
     std::vector<std::pair<std::string, int64_t>> stats() const;   // counters by name, non-zero only

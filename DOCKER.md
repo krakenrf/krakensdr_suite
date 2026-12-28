@@ -8,7 +8,7 @@ The whole suite runs from one Docker image, as two containers:
 | `kraken_doa` | DoA client (spectrum, audio, MUSIC DoA) | https://PI_IP_ADDR:8080 (DoA value page http://PI_IP_ADDR:8081) |
 
 Both use the host's network directly, so every port, URL and tool works the
-same as with `./run.sh`: 8070, 8080, 8081, 8091, 8092, 1234 (RTL-TCP), 8021
+same as with `./run.sh`: 8070, 8080 (TCP, and UDP for WebRTC), 8081, 8091, 8092, 1234 (RTL-TCP), 8021
 (local web mapper). gpsd on the host is reached on `localhost:2947`.
 
 The dongles are passed through as the host's whole USB bus. That doesn't
@@ -221,6 +221,8 @@ docker-data/kraken_doa/bearing_archive/       ... its older days, compressed (on
                                               keep it writable (a read-only folder: nothing is deleted from it) -
                                               known limits in kraken_doa_v2/docs/dev/bearing-history.md
 docker-data/kraken_doa/recordings/            📼 IQ (SigMF) and audio recordings
+docker-data/kraken_doa/offline_maps/          Offline maps: saved map areas and MBTiles files (one
+                                              <name>.mbtiles per map; copy one in to add a map)
 docker-data/codecs/                           optional self-built voice codecs (libmbe.so.1,
                                               cdecoder, sdecoder; libfdk-aac.so.2 for DAB+ -
                                               README "Digital voice codecs"; for Inmarsat Aero
@@ -338,6 +340,8 @@ services:
     rebuild the image to include them.
 - **`docker-compose.yml`**:
   - `network_mode: host`.
+  - `ipc: host`: both containers see the same `/dev/shm`, through which
+    kraken_doa reads heimdall's samples. Without it they use TCP.
   - `/dev/bus/usb` bind-mounted plus the cgroup rule `c 189:* rmw`, rather
     than a fixed device list. A dongle that re-enumerates gets a new
     `/dev/bus/usb/...` node: heimdall resets the USB devices at startup, and

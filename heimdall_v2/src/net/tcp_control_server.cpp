@@ -6,10 +6,13 @@
 #include "../sdr/sdr_pipeline.hpp"
 #include "../sdr/sweep.hpp"
 #include "../dsp/compensation.hpp"
+#include "../dsp/manual_calibration.hpp"
+#include "../dsp/lag_shift.hpp"
 #include "../core/config.hpp"
 #include "../core/version_info.hpp"
 #include "../core/station_identity.hpp"
 #include "../core/settings.hpp"
+#include "../core/restart.hpp"
 #include <iostream>
 #include <sstream>
 #include <algorithm>
@@ -31,6 +34,7 @@ constexpr size_t MAX_CONTROL_TX_BACKLOG = 256 * 1024;
 // reach select()'s FD_SETSIZE limit (on Windows: 16 + the listener stay well
 // inside the 64 sockets a Winsock fd_set holds).
 constexpr size_t MAX_CONTROL_CLIENTS = 16;
+constexpr size_t MAX_RX_BUFFER = 65536;   // unprocessed bytes kept per client
 
 // Push as much of the queued output as the socket will take right now. Assumes
 // a non-blocking socket: a full send buffer is normal back-pressure (retry when
@@ -113,6 +117,30 @@ size_t json_object_end(const std::string& buf, size_t start) {
     return std::string::npos;
 }
 
+// A command with the JSON whitespace outside string values removed, so
+// {"command": "set_operating_mode", "mode": "coherent"} (Python's json.dumps,
+// pretty-printed JSON) reads as {"command":"set_operating_mode","mode":"coherent"}:
+// the handlers match "key":"value" / "key":<n> in that compact form. Text
+// inside strings is kept byte for byte (escapes included: \" does not end one).
+std::string compact_json(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    bool in_string = false, escaped = false;
+    for (const char c : s) {
+        if (in_string) {
+            if (escaped)        escaped = false;
+            else if (c == '\\') escaped = true;
+            else if (c == '"')  in_string = false;
+        } else if (c == '"') {
+            in_string = true;
+        } else if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            continue;
+        }
+        out += c;
+    }
+    return out;
+}
+
 #ifdef _WIN32
 // Windows: a retune took ~0.45 s with 00606c0's librtlsdr (every USB control
 // transfer to the KrakenSDR costs ~4 ms on WinUSB, and the tuners are tuned
@@ -175,7 +203,7 @@ bool superseded_by_next(const std::string& rx, size_t from, const std::string& c
     const size_t end = json_object_end(rx, from);
     if (end == std::string::npos) return false;
     const std::string key = superseding_key(cmd);
-    return !key.empty() && key == superseding_key(rx.substr(from, end - from + 1));
+    return !key.empty() && key == superseding_key(compact_json(rx.substr(from, end - from + 1)));
 }
 
 // Everything the client has sent so far into rx_buffer (to its cap), so the
@@ -329,12 +357,12 @@ void TcpControlServer::stop() {
 // A setting that moves the hardware (frequency, mixer side, antenna ring) is
 // about to change: enter the retune cooldown first, so no frame taken while it
 // moves goes out flagged CONVERGED. Only from CONVERGED (the later retunes of a
-// drag are in the cooldown already); not with --kerberos (STALE would be
-// logged twice), during a recovery or a discrete scan (each call restarts /
+// drag are in the cooldown already); not with manual calibration (STALE
+// would be logged twice), during a recovery or a discrete scan (each call restarts /
 // defers again). The caller still runs begin_retune_cooldown() after the
 // change, which restarts the timer from the moment the hardware settled.
 static void cooldown_before_change(const char* what) {
-    if (kerberos_manual_cal_only() || discrete_scanner.enabled.load() ||
+    if (manual_cal_only() || discrete_scanner.enabled.load() ||
         recovery_in_progress.load(std::memory_order_acquire) ||
         get_phase_compensation_state() != PhaseCompensatorState::CONVERGED)
         return;
@@ -385,9 +413,14 @@ std::string TcpControlServer::build_status_json(bool as_reply) {
                     per_bin_cal.ready.load(std::memory_order_acquire) ? "true" : "false");
     if (kerberos_mode.load()) {
         status_json << ",\"kerberos_mode\":true"
-                    << ",\"kerberos_sw\":" << (kerberos_sw_mode.load() ? "true" : "false")
-                    << ",\"calibration_state\":\"" << kerberos_calibration_state() << "\"";
+                    << ",\"kerberos_sw\":" << (kerberos_sw_mode.load() ? "true" : "false");
     }
+    // Manual calibration (plain --kerberos, calibration_mode manual): the
+    // calibration state; the mode, the manual workflow's state and the
+    // per-channel lag / measured phase always (docs/dev/manual-calibration.md)
+    if (manual_cal_only())
+        status_json << ",\"calibration_state\":\"" << manual_calibration_state() << "\"";
+    status_json << manual_cal_status_fields();
 
     // KrakenSDR Wideband (downconverter) variant state. center_freq above is
     // the true RF; this reports the fixed IF, injection side and computed LO.
@@ -460,7 +493,14 @@ std::string TcpControlServer::build_status_json(bool as_reply) {
                << ",\"recovering\":" << (recovery_in_progress.load() ? "true" : "false")
                // channels whose lag calibration finds no correlation peak
                // (stream skew beyond +-NUM_SAMPLES; config.h LAG_NO_PEAK_*)
-               << ",\"lag_no_peak\":" << lag_no_peak_json();
+               << ",\"lag_no_peak\":" << lag_no_peak_json()
+               // whole sets dropped at L2-raw since the start (the conversion
+               // couldn't keep up; each told to the 8091 clients in the stream)
+               << ",\"raw_sets_dropped\":" << l2_raw_dropped_sets.load(std::memory_order_relaxed)
+               // times the conversion took realtime priority to catch up
+               << ",\"conversion_boosts\":" << convert_boosts.load(std::memory_order_relaxed)
+               // the last calibration check and whether one runs (web STATE: same object)
+               << ",\"cal_check\":" << cal_check_json();
 
     // Sweep mode's plan and progress (always present; sweep.hpp)
     status_json << ",\"sweep\":" << sweep_status_json();
@@ -633,7 +673,17 @@ void TcpControlServer::handle_client_data(TcpClient* client) {
         if (client->rx_buffer[start] != '{') {
             // Garbage before any object: drop up to the next newline
             size_t nl = client->rx_buffer.find('\n', start);
-            if (nl == std::string::npos) break;  // wait for more data
+            if (nl == std::string::npos) {
+                // ...of a sane length: an endless one is hung up on, not
+                // dropped piece by piece - the "HTTP/" looked for below could
+                // sit on a cut (a request line as long as the buffer)
+                if (client->rx_buffer.size() - start > MAX_RX_BUFFER) {
+                    client->rx_buffer.clear();
+                    client->active = false;
+                    return;
+                }
+                break;  // wait for more data
+            }
             // ...but an HTTP request is a web page (fetch/form POST to this
             // port): its header lines would be dropped and a JSON body run as
             // a command - a cross-protocol attack around 8070's origin and
@@ -656,7 +706,8 @@ void TcpControlServer::handle_client_data(TcpClient* client) {
         const size_t end = json_object_end(client->rx_buffer, start);
         if (end == std::string::npos) break;  // incomplete - wait for more data
 
-        std::string command = client->rx_buffer.substr(start, end - start + 1);
+        // compact: the handlers match "key":"value" with no whitespace
+        std::string command = compact_json(client->rx_buffer.substr(start, end - start + 1));
         start = end + 1;
 
 #ifdef _WIN32
@@ -681,7 +732,7 @@ void TcpControlServer::handle_client_data(TcpClient* client) {
 
     client->rx_buffer.erase(0, start);
     // A sender that never completes an object must not grow the buffer forever
-    if (client->rx_buffer.size() > 65536) client->rx_buffer.clear();
+    if (client->rx_buffer.size() > MAX_RX_BUFFER) client->rx_buffer.clear();
 }
 
 std::string TcpControlServer::process_command(const std::string& json_str) {
@@ -732,18 +783,10 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
     // restarts it on (run.sh's supervisor / headless loop, Docker's restart
     // policy, krakensdr.exe set it). Without one nothing would start heimdall
     // again, so it is refused.
+    // (core/restart.hpp, shared with the 8070 page's Restart button)
     if (json_str.find("\"restart\"") != std::string::npos) {
-        const char* e = std::getenv("KRAKEN_RESTART_EXIT");
-        char* end = nullptr;
-        const long code = e && *e ? std::strtol(e, &end, 10) : 0;
-        if (!e || !*e || !end || *end != '\0' || code < 2 || code > 125) {
-            std::cout << "Restart request refused: no supervisor restarts heimdall (KRAKEN_RESTART_EXIT unset or not 2-125)" << std::endl;
-            return "{\"status\":\"error\",\"message\":\"not started by a supervisor that restarts it (run.sh, Docker, "
-                   "krakensdr.exe)\"}";
-        }
-        std::cout << "Restart requested via control port - shutting down, exit status " << code << std::endl;
-        restart_exit_status.store(static_cast<int>(code));
-        global_running = false;
+        if (!request_supervised_restart("control port"))
+            return std::string("{\"status\":\"error\",\"message\":\"") + RESTART_REFUSED_REASON + "\"}";
         return "{\"status\":\"success\",\"message\":\"restarting\"}";
     }
 
@@ -1017,7 +1060,8 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
             }
         }).detach();
         return "{\"status\":\"success\",\"num_elements\":" + std::to_string(n) +
-               ",\"message\":\"reconfiguration started (devices reopen + full recalibration)\"}";
+               (manual_cal_only() ? ",\"message\":\"reconfiguration started (devices reopen; manual calibration: uncalibrated after it)\"}"
+                                  : ",\"message\":\"reconfiguration started (devices reopen + full recalibration)\"}");
     }
 
     // Per-port antenna bias tees (DC on the antenna ports, for active
@@ -1546,6 +1590,104 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
         return response.str();
     }
 
+    // ---- Manual calibration (docs/dev/manual-calibration.md). Each answers
+    // at once: started / done, or refused with the reason; a step's progress
+    // and outcome are in the status (manual_calibration). Names checked
+    // against the substring matching: none contains, or is contained in,
+    // another command's name.
+    //   {"command":"set_calibration_mode","mode":"auto"|"manual"}
+    //   {"command":"set_noise_source","enable":true|false}
+    //   {"command":"calibration_step","step":"lag"|"measure"|"phase"|"full"}
+    //   {"command":"apply_calibration"}   {"command":"clear_calibration"}
+    //   {"command":"shift_lags","samples":[0,s1,..],"ppm":50}   (lag_shift.hpp)
+    //   {"command":"scramble_lags","max_samples":100}   ("ppm": by the distance)
+    //   {"command":"cancel_lag_shift"}
+    {
+        auto manual_reply = [](const std::string& why, const std::string& msg) {
+            if (!why.empty())
+                return "{\"status\":\"error\",\"message\":\"" + station::json_escape(why) + "\"}";
+            return "{\"status\":\"success\",\"message\":\"" + station::json_escape(msg) +
+                   "\",\"calibration_mode\":\"" + (manual_cal_only() ? "manual" : "auto") + "\"}";
+        };
+        auto word_value = [&](const char* key) -> std::string {
+            // "key":"word" (whitespace tolerated around the colon)
+            const std::string k = std::string("\"") + key + "\"";
+            size_t p = json_str.find(k);
+            if (p == std::string::npos) return "";
+            p = json_str.find(':', p + k.size());
+            if (p == std::string::npos) return "";
+            p = json_str.find_first_not_of(" \t", p + 1);
+            if (p == std::string::npos) return "";
+            if (json_str[p] != '"') {
+                const size_t e = json_str.find_first_of(",} \t", p);
+                return json_str.substr(p, e == std::string::npos ? std::string::npos : e - p);
+            }
+            const size_t e = json_str.find('"', p + 1);
+            return e == std::string::npos ? "" : json_str.substr(p + 1, e - p - 1);
+        };
+        std::string msg;
+        if (json_str.find("\"set_calibration_mode\"") != std::string::npos) {
+            const std::string m = word_value("mode");
+            if (m != "auto" && m != "manual")
+                return "{\"status\":\"error\",\"message\":\"mode must be \\\"auto\\\" or \\\"manual\\\"\"}";
+            const std::string why = manual_cal_set_mode(m == "manual", msg);
+            return manual_reply(why, msg);
+        }
+        if (json_str.find("\"set_noise_source\"") != std::string::npos) {
+            const std::string v = word_value("enable");
+            if (v != "true" && v != "false")
+                return "{\"status\":\"error\",\"message\":\"enable must be true or false\"}";
+            const std::string why = manual_cal_set_noise(v == "true", msg);
+            return manual_reply(why, msg);
+        }
+        if (json_str.find("\"calibration_step\"") != std::string::npos) {
+            const std::string v = word_value("step");
+            const ManualStep st = v == "lag" ? ManualStep::LAG : v == "phase" ? ManualStep::PHASE
+                                : v == "full" ? ManualStep::FULL : v == "measure" ? ManualStep::MEASURE : ManualStep::NONE;
+            if (st == ManualStep::NONE)
+                return "{\"status\":\"error\",\"message\":\"step must be \\\"lag\\\", \\\"measure\\\", \\\"phase\\\" or \\\"full\\\"\"}";
+            const std::string why = manual_cal_start_step(st, msg);
+            return manual_reply(why, msg);
+        }
+        if (json_str.find("\"apply_calibration\"") != std::string::npos)
+            return manual_reply(manual_cal_apply(msg), msg);
+        if (json_str.find("\"clear_calibration\"") != std::string::npos)
+            return manual_reply(manual_cal_clear(msg), msg);
+
+        // Lag shift / scramble: the reply adds samples (as applied), seconds
+        // (the longest span) and ppm (register-quantised)
+        auto shift_reply = [&](const std::string& why, const std::string& fields) {
+            std::string r = manual_reply(why, msg);
+            if (why.empty()) r.insert(r.size() - 1, fields);
+            return r;
+        };
+        // an optional positive number field: absent -> def; present and not a number -> NaN
+        auto opt_num = [&](const char* key, double def) {
+            if (json_str.find(std::string("\"") + key + "\":") == std::string::npos) return def;
+            double v = NAN;
+            return num_field(key, v) ? v : static_cast<double>(NAN);
+        };
+        if (json_str.find("\"shift_lags\"") != std::string::npos) {
+            std::vector<double> samples;
+            std::string perr, fields;
+            if (!json_number_list(json_str, "samples", samples, perr))
+                return "{\"status\":\"error\",\"message\":\"" +
+                       station::json_escape(perr.empty() ? "samples must be a list of numbers ([0, s1, ...], per channel)" : perr) + "\"}";
+            const std::string why = manual_cal_shift_lags(samples, opt_num("ppm", LAG_SHIFT_DEFAULT_PPM), msg, fields);
+            return shift_reply(why, fields);
+        }
+        if (json_str.find("\"scramble_lags\"") != std::string::npos) {
+            std::string fields;
+            double ppm = opt_num("ppm", -1.0);
+            if (ppm == 0) ppm = NAN;               // (a 0 asked for is not a rate)
+            else if (ppm == -1.0) ppm = 0;         // not given: by the distance
+            const std::string why = manual_cal_scramble_lags(opt_num("max_samples", 100.0), ppm, msg, fields);
+            return shift_reply(why, fields);
+        }
+        if (json_str.find("\"cancel_lag_shift\"") != std::string::npos)
+            return manual_reply(manual_cal_cancel_lag_shift(msg), msg);
+    }
+
     // On-demand calibration check (the web UI's "Check Calibration"): the
     // periodic monitor measures the residual lag/phase at its next tick and
     // recalibrates only if drifted. Result in the web STATE (cal_check).
@@ -1554,8 +1696,14 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
         if (kerberos_manual_cal_only()) {
             return "{\"status\":\"error\",\"message\":\"not available in KerberosSDR manual mode\"}";
         }
+        // manual calibration mode: measures and reports only, never recalibrates
+        if (manual_calibration_mode() && manual_step_running() != ManualStep::NONE)
+            return "{\"status\":\"error\",\"message\":\"a calibration step is running\"}";
+        if (lag_shift_active())
+            return "{\"status\":\"error\",\"message\":\"a lag shift is running - wait for it to end or cancel it (cancel_lag_shift)\"}";
         calibration_check_requested.store(true, std::memory_order_release);
-        return "{\"status\":\"success\",\"message\":\"calibration check requested\"}";
+        return std::string("{\"status\":\"success\",\"message\":\"calibration check requested") +
+               (manual_calibration_mode() ? " (manual mode: report only)" : "") + "\"}";
     }
 
     // Reset lag compensation
@@ -1566,6 +1714,12 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
     // trim just vanished, and mid-VERIFYING it could latch a false CONVERGED.
     if (json_str.find("\"reset_lag_compensation\"") != std::string::npos) {
         if (generic_rtlsdr()) return GENERIC_NO_CALIBRATION_REPLY;
+        if (manual_calibration_mode()) {   // manual mode: the full step, answered now
+            std::string msg;
+            const std::string why = manual_cal_start_step(ManualStep::FULL, msg);
+            if (!why.empty()) return "{\"status\":\"error\",\"message\":\"" + station::json_escape(why) + "\"}";
+            return "{\"status\":\"success\",\"message\":\"" + station::json_escape(msg) + "\"}";
+        }
         force_recalibration.store(true, std::memory_order_release);
         std::cout << "Lag reset requested via control port (full recalibration)" << std::endl;
         return "{\"status\":\"success\",\"message\":\"Full recalibration (lag + phase) started\"}";
@@ -1679,7 +1833,9 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
         // and recalibrate once the scan stops. Under state_mutex so one can't
         // start in between. (A periodic check in flight - CONVERGED - stands
         // itself down; a pending cooldown waits for the scan to stop.)
-        if (phase_compensation && !kerberos_manual_cal_only()) {
+        // (manual calibration: nothing to defer - a manual step running is
+        // cancelled by its supervisor, with the noise source as before it)
+        if (phase_compensation && !manual_cal_only()) {
             std::lock_guard<std::mutex> sl(phase_compensation->state_mutex);
             if (phase_compensation->state != PhaseCompensatorState::CONVERGED &&
                 bias_tee_enabled.load(std::memory_order_acquire)) {

@@ -301,6 +301,8 @@ const char* const CNT_NAME[C_N] = {
 
 enum Res : int { RS_OK, RS_FAIL, RS_REJECT, RS_PENDING };
 
+constexpr int SENDS_ZERO_PAGES = 8;              // nominal pages in a row with a zero OSNMA field: the satellite doesn't send it
+constexpr int64_t KEYS_FLOWING_S = 300;          // the chain's newest verified key this recent: keys keep coming
 constexpr int ECDSA_PER_SUBFRAME = 16;           // bounds the work junk DSMs can cause (P-521: ~2.7 ms each)
 constexpr int64_t DSM_GEN_S = 3600;              // a DSM block not received for this long: an earlier broadcast's
 
@@ -400,6 +402,13 @@ struct Engine::Impl {
     std::deque<DsmDone> done;
     std::map<int64_t, uint8_t> hdr_t;
     int last_hdr = -1, verified_hdr = -1;
+    int64_t hdr_last_T = INT64_MIN;                  // newest sub-frame with an NMA header (OSNMA on any satellite)
+    std::array<int64_t, MAX_SVID + 1> osn_last{};    // per satellite: its newest sub-frame with OSNMA
+    int nokey_pkid = -1;                             // a complete DSM-KROOT waits for this PKID's public key
+    // per satellite, page by page (sends_osnma): its newest page with a non-zero OSNMA field, the
+    // nominal pages since with a zero one
+    std::array<int64_t, MAX_SVID + 1> osn_page_t{};
+    std::array<uint8_t, MAX_SVID + 1> osn_zero_pages{};
     int64_t kroot_check = -1;
     int ecdsa_budget = 0;
     std::array<std::array<AdkdState, 3>, MAX_SVID + 1> auth{};
@@ -443,6 +452,8 @@ struct Engine::Impl {
         }
         roots.clear();
         for (const MerkleRoot& r : cfg.roots) roots.push_back({r, true});
+        osn_last.fill(INT64_MIN);
+        osn_page_t.fill(INT64_MIN);
         sv_newest.fill(INT64_MIN);
         sv_rx.fill(NAN);
     }
@@ -616,6 +627,10 @@ struct Engine::Impl {
             if (p.osnma[0] | p.osnma[1] | p.osnma[2] | p.osnma[3] | p.osnma[4]) {   // all zero = none ([SIS] 2)
                 std::memcpy(s.f[j], p.osnma.data(), 5);
                 s.osn = static_cast<uint16_t>(s.osn | (1u << j));
+                osn_page_t[svi] = t;
+                osn_zero_pages[svi] = 0;
+            } else if (osn_zero_pages[svi] < 255) {
+                osn_zero_pages[svi]++;
             }
         }
         close_ready();
@@ -701,6 +716,7 @@ struct Engine::Impl {
                     if ((held >> j) & 1u) withheld_slot[j]++;
             }
             if (miss & ~s.seen) cnt[C_sf_lost]++;
+            osn_last[static_cast<size_t>(sv)] = T;
             if (!complete && !cfg.partial_subframes) continue;
             use[sv] = true;
             nos++;
@@ -725,6 +741,7 @@ struct Engine::Impl {
             hdr_t[T] = static_cast<uint8_t>(best);
             if (best != last_hdr) emit(Ev::NmaHeader, T, 0, 0, -1, best, "NMA header " + hdr_txt(best));
             last_hdr = best;
+            hdr_last_T = T;
             for (Chain& c : chains)
                 if (c.cid == ((best >> 4) & 3)) c.last_hdr = T;
         }
@@ -990,6 +1007,7 @@ struct Engine::Impl {
                 return true;
             }
         pks.push_back(p);
+        if (nokey_pkid == pkid) nokey_pkid = -1;
         emit(Ev::PkrVerified, T, 0, 0, -1, pkid,
              fmt("%s verified: new public key PKID %d (%s, Merkle leaf %d, root %d)", src, pkid,
                  npkt == 3 ? "ECDSA P-521" : "ECDSA P-256", mid, root));
@@ -1017,6 +1035,12 @@ struct Engine::Impl {
                     if (c->applied) {
                         cnt[C_kroot_repeat]++;
                         kroot_status(T, H);
+                        // its chain gone meanwhile (pruned): learnt again from the verified repeat
+                        if (!has_chain(buf))
+                            if (const Pk* p = pk_get(c->pkid, c->root)) {
+                                const Pk key = *p;
+                                apply_kroot(T, id, buf, key, H);
+                            }
                     } else if (const Pk* p = pk_get(c->pkid, c->root)) {   // verified while its header wasn't broadcast
                         const Pk key = *p;
                         c->applied = true;
@@ -1043,6 +1067,7 @@ struct Engine::Impl {
             if (p.pkid == pkid && roots[static_cast<size_t>(p.root)].live) keys.push_back(p);
         if (keys.empty()) {
             cnt[C_kroot_wait]++;
+            nokey_pkid = pkid;
             if (!((nokey_told >> pkid) & 1u)) {
                 nokey_told = static_cast<uint16_t>(nokey_told | (1u << pkid));
                 emit(Ev::KrootNoKey, T, 0, 0, -1, pkid, fmt("DSM-KROOT (DSM ID %d) needs public key PKID %d: waiting for its DSM-PKR", id, pkid));
@@ -1121,6 +1146,19 @@ struct Engine::Impl {
             apply_kroot(T, id, buf, key, signed_hdr);
         }
         return RS_OK;
+    }
+
+    // the chain a verified DSM-KROOT (buf) gives is held (CID, alpha, its parameters), or revoked
+    bool has_chain(const uint8_t* buf) const {
+        const int cidkr = static_cast<int>(getbits(buf, 8, 2)), hf = static_cast<int>(getbits(buf, 12, 2));
+        const int mf = static_cast<int>(getbits(buf, 14, 2)), mlt = static_cast<int>(getbits(buf, 24, 8));
+        const int lk = ks_bits(static_cast<int>(getbits(buf, 16, 4))), lt = ts_bits(static_cast<int>(getbits(buf, 20, 4)));
+        std::array<uint8_t, 6> alpha;
+        std::memcpy(alpha.data(), buf + 7, 6);
+        if (std::find(revoked_alpha.begin(), revoked_alpha.end(), alpha) != revoked_alpha.end()) return true;
+        for (const Chain& c : chains)
+            if (c.cid == cidkr && c.alpha == alpha && c.lk == lk && c.lt == lt && c.hf == hf && c.mf == mf && c.maclt == mlt) return true;
+        return false;
     }
 
     // GST0 = WNK weeks + TOWHK hours ([SIS] 5.5.1); its week is mod 4096: put it into T's 4096-week era
@@ -1676,11 +1714,15 @@ struct Engine::Impl {
                 it = drop ? c.keys.erase(it) : std::next(it);
             }
         }
-        // chains: expired once their CID left the header for 15 min ([SIS] 5.5.3 step 2), a never
-        // used one after 3 days; above 8 the least recently broadcast go (never broadcast first)
+        // chains: expired once their CID left the header for 15 min ([SIS] 5.5.3 step 2) - headers
+        // carrying ANOTHER CID for 15 min, not 15 min of sub-frames without OSNMA: with the one
+        // satellite sending it set or lost (the roof's sky, 2026-12-16: E02 alone for 5 min of 20),
+        // the chain in force was dropped and never learnt again (the DSM-KROOT's repeats only
+        // re-checked the status) - "stale · chain -1" with tags verified before -; a never used one
+        // after 3 days; above 8 the least recently broadcast go (never broadcast first)
         for (size_t i = 0; i < chains.size();) {
             const Chain& c = chains[i];
-            const bool expired = c.last_hdr >= 0 ? c.last_hdr < T - 900 : c.created < T - 3 * 86400;
+            const bool expired = c.last_hdr >= 0 ? hdr_last_T - c.last_hdr > 900 : c.created < T - 3 * 86400;
             if (expired) chains.erase(chains.begin() + static_cast<std::ptrdiff_t>(i));
             else i++;
         }
@@ -1691,6 +1733,27 @@ struct Engine::Impl {
                 if (use(chains[i]) < use(chains[w])) w = i;
             chains.erase(chains.begin() + static_cast<std::ptrdiff_t>(w));
         }
+    }
+
+    // sends_osnma: 1 / 0 / -1 unknown. A satellite of the OSNMA subset sends a non-zero field in
+    // every nominal page but the withheld ones (0.5 % of the sub-frames, spread over the pages): 8
+    // nominal pages in a row without (16 s at least) = it doesn't; one page with = it does. Kept
+    // across a loss of the signal (the subset changes seldom: a reacquired sender is known at once)
+    int sends(int sv) const {
+        const size_t i = static_cast<size_t>(sv);
+        if (osn_zero_pages[i] >= SENDS_ZERO_PAGES) return 0;
+        return osn_page_t[i] != INT64_MIN ? 1 : -1;
+    }
+    // needs_data: 2 = every satellite sending OSNMA helps (no public key, no TESLA chain in force,
+    // the NMA status stale, or the keys stopped coming - the DSM blocks come one per satellite and
+    // sub-frame); 1 = the chain is in force and keys keep coming (one or two senders suffice)
+    int needs_data() const {
+        if (pks.empty() || last_hdr < 0 || last_sf < 0 || nma_stale(last_sf)) return 2;
+        const int cid = (last_hdr >> 4) & 3;
+        int64_t key = INT64_MIN;
+        for (const Chain& c : chains)
+            if (c.cid == cid && !c.keys.empty() && c.keys.rbegin()->first >= c.gst0) key = std::max(key, c.keys.rbegin()->first);
+        return key != INT64_MIN && last_sf - key <= KEYS_FLOWING_S ? 1 : 2;
     }
 
     Summary summary() const {
@@ -1748,6 +1811,34 @@ struct Engine::Impl {
         s.kroot_fail = cnt[C_kroot_fail];
         s.pkr_ok = cnt[C_pkr_ok];
         s.pkr_fail = cnt[C_pkr_fail];
+        // what is being collected: per DSM its blocks with every byte, the count block 0 gives
+        double best_k = -1, best_p = -1;
+        for (int id = 0; id < 16; id++) {
+            const Dsm& d = dsm[static_cast<size_t>(id)];
+            if (!d.any()) continue;
+            const bool pkr = id >= 12;
+            int nb = 0, full = 0;
+            for (int i = 0; i < d.nc[0]; i++)
+                if (d.c[0][i].valid & 1u) nb = std::max(nb, pkr ? nbdp_blocks(d.c[0][i].b[0] >> 4) : nbdk_blocks(d.c[0][i].b[0] >> 4));
+            for (int b = 0; b < (nb ? nb : 16); b++)
+                for (int i = 0; i < d.nc[b]; i++)
+                    if (d.c[b][i].valid == 0x1FFF) { full++; break; }
+            const double score = full + (nb ? 0.5 : 0);
+            if (pkr ? score > best_p : score > best_k) {
+                (pkr ? best_p : best_k) = score;
+                (pkr ? s.pkr_blocks : s.kroot_blocks) = full;
+                (pkr ? s.pkr_nb : s.kroot_nb) = nb;
+            }
+        }
+        bool have_key = false;
+        for (const Pk& p : pks) have_key = have_key || p.pkid == nokey_pkid;
+        s.kroot_wait_pkid = have_key ? -1 : nokey_pkid;
+        for (int sv = 1; sv <= MAX_SVID; sv++)
+            if (osn_last[static_cast<size_t>(sv)] != INT64_MIN && last_sf - osn_last[static_cast<size_t>(sv)] <= 600) {
+                s.sv_osnma_10min++;
+                s.sv_osnma_10min_mask |= uint64_t{1} << sv;
+            }
+        s.osnma_sf = hdr_last_T == INT64_MIN ? -1 : hdr_last_T;
         return s;
     }
 
@@ -1840,6 +1931,8 @@ const AdkdState& Engine::state(int svid, int adkd) const {
     if (svid < 1 || svid > MAX_SVID || (adkd != 0 && adkd != 4 && adkd != 12)) return none;
     return d_->auth[static_cast<size_t>(svid)][static_cast<size_t>(adkd_index(adkd))];
 }
+int Engine::sends_osnma(int svid) const { return svid < 1 || svid > MAX_SVID ? -1 : d_->sends(svid); }
+int Engine::needs_data() const { return d_->needs_data(); }
 bool Engine::data_authenticated(int svid, int adkd, uint64_t data_id, int64_t now_gst, int64_t max_age_s) const {
     return d_->authenticated(svid, adkd, &data_id, now_gst, max_age_s);
 }

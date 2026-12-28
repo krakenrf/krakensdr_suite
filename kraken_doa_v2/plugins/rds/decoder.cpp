@@ -990,12 +990,8 @@ KRAKEN_PLUGIN(RdsDecoder,
               {.id = "rds",
                .name = "RDS / RBDS + SCA (FM broadcast)",
                .category = "Broadcast & cellular",
-               .description = "Wideband FM broadcast subcarriers: RDS / RBDS on 57 kHz (PI, call sign, PS, programme "
-                              "type, RadioText, RT+, eRT, Long PS, clock time, alternative frequencies, country, EON, "
-                              "ODAs / TMC / DAB links), RDS2 streams, the pilot and every SCA subcarrier (FM audio - "
-                              "reading services, background music -, FSK data, DARC). Demod Digital plays an SCA's audio, or "
-                              "the main programme in mono. A DoA per station (PI). VFO 240 kHz for RDS, 400 kHz for "
-                              "SCA at 92 kHz",
+               .description = "FM broadcast data: RDS / RBDS (station name, programme type, RadioText, clock) and"
+                              " SCA subcarriers; a DoA per station. VFO 240 kHz for RDS, 400 kHz for SCA",
                .version = "1.0",
                .sample_rate = 0,
                .min_vfo_rate = 150000,
