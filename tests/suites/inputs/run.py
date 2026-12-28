@@ -53,7 +53,7 @@ TARGETS = {
     'roadfile': ('src/roads_file.cpp src/roads_preamble.cpp', '-lz', 40000),
     'pbf': ('src/roads_import.cpp src/osm_pbf.cpp src/roads_file.cpp src/roads_preamble.cpp src/utils/platform.cpp src/utils/fs_compat.cpp',
             '-lz -lpthread', 2500),
-    'archive': ('src/bearing_archive.cpp src/utils/fs_compat.cpp', '-lsqlite3 -lz', 40000),
+    'archive': ('src/bearing_archive.cpp src/bearing_ids.cpp src/utils/fs_compat.cpp', '-lsqlite3 -lz', 40000),
     'gpsd': ('src/networking/gpsd_client.cpp', '-lpthread', 60000),
     'catalog': ('src/geo_address.cpp src/roads_store.cpp src/https_client.cpp src/utils/fs_compat.cpp src/utils/process_posix.cpp', '-lz -lssl -lcrypto -lpthread', 15000),
     'settings': ('src/settings_store.cpp src/geo_address.cpp src/utils/fs_compat.cpp', '-lpthread', 600),

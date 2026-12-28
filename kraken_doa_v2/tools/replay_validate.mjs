@@ -39,7 +39,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import {spawn} from 'child_process';
+import {execFileSync, spawn} from 'child_process';
 
 const arg = k => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : null; };
 const only = arg('--only'), part = n => !only || only.split(',').includes(String(n));

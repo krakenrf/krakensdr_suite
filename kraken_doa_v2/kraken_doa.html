@@ -4485,7 +4485,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <label>Heading</label>
           <input type="number" id="gps-heading" min="0" max="360" step="any" placeholder="GPS" style="width:80px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="setGpsHeading(this)">
           <span class="u">°</span>
-          <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">For a GPS station that stands still and whose array heading you know: the direction ANT0 (the array's front) faces, degrees from true north, clockwise. The position stays the GPS's; the bearings, the map's lobes and the heat map then use this heading (it takes a bearing every few seconds on its own - MUSIC DoA → Heat map). Empty = from the GPS (a compass, else the course while moving). Only true while the array stands: while the GPS says it moves, no bearings go into the heat map - clear it to drive.</span></span>
+          <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">For a GPS station that stands still: the direction ANT0 (the array's front) faces, degrees from true north, clockwise. Empty: from the GPS. While it moves, no bearings go into the heat map - clear it to drive.</span></span>
         </div>
         <!-- GPS (gpsd): the fix and what the receiver reports - updateGpsStatus() -->
         <div class="sec" id="gps-sec">
@@ -64743,9 +64743,8 @@ function bhPhLine() {
   const nw = bhPh.wait || J && (!sh || sh.job.sk !== J.sk);   // (another subject on its way: named at once, the image before kept)
   const S = nw ? J.S : sh.job.S, t = nw ? (J.fill ? S.t1 : J.s0) : sh.t, W = {none: 'nothing recorded', nopos: 'no position then', nohdg: 'no heading then', err: 'not available'};
   const ph = bhLnPhone(), w = nw ? 'loading…' : W[sh.st] || '', nm = ph ? S.name.split(' ')[0] : S.name;   // (a phone: its time in sight)
-  // (the second's middle, as the moment's label: Past 14:22:55)
   if (S.sel) return `${ph ? '' : 'Heat map · '}${escapeHtml(nm)} · <b>selected ranges</b>` + (w ? ` · <span class="mp-w">${escapeHtml(w)}</span>` : '');
-  const tt = S.file ? lrFmtT(lrClk((t + 0.5) * 1000)) : bhTime(t + 0.5, true, !bhSameDay(t, bhNow()));   // (loaded data: its own clock)
+  const tt = S.file ? lrFmtT(lrClk((t + 0.5) * 1000)) : bhTime(Math.floor(bhClk.t) === t ? bhClk.t : t + 0.5, true, !bhSameDay(t, bhNow()));   // (loaded data: its own clock; the playhead's second: the very words of "Past 14:22:55")
   return `${ph ? '' : 'Heat map · '}${escapeHtml(nm)} · to <b>${escapeHtml(tt)}</b>` +
          (w ? ` · <span class="mp-w">${escapeHtml(w)}</span>` : '');
 }

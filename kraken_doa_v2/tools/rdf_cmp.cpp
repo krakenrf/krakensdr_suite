@@ -78,7 +78,7 @@ static int gate_cmp(int argc, char** argv) {
     }
     std::fclose(o);
     std::fclose(f);
-    std::printf("%u %d %d\n", recs, g.late(), g.far());
+    std::printf("%u %d %d\n", recs, g.late(), g.beyond());
     return 0;
 }
 
@@ -158,7 +158,7 @@ static int gate2_cmp(int argc, char** argv) {
             a.frames != b.frames || std::memcmp(a.p.data(), b.p.data(), sizeof(float) * rdf::BINS))
             differ++;
     }
-    std::printf("%u %d %d %zu %d\n", recs, g.late(), g.far(), r0.size(), differ);
+    std::printf("%u %d %d %zu %d\n", recs, g.late(), g.beyond(), r0.size(), differ);
     return 0;
 }
 

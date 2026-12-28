@@ -133,7 +133,7 @@ TESTS = [('road tags', roads('t_tags')), ('road shapes', roads('t_shapes')),
          ('heat map across north', exits_0('north_seam')), ('fast_log2', exits_0('fast_log')), ('block-wise conversion', convert_blocks), ('per-bin equalizer design', exits_0('per_bin_design')),
          ('drive simulations', drives)]
 JS = [('log replay: a 120 km drive = the C++ engine', replay('5')), ('log replay: a 120 km drive', replay('3')),
-      ('log replay: log formats, damaged files, = the C++ engine', replay('1,2,4')), ('the two record gates and the recording'"'"'s rows = the C++ engine', replay('6')), ('range from signal strength', js('range_validate.mjs')),
+      ('log replay: log formats, damaged files, = the C++ engine', replay('1,2,4')), ('the record gates and the recorded rows = the C++ engine', replay('6')), ('range from signal strength', js('range_validate.mjs')),
       ('path loss', js('pathloss_validate.mjs', '--no-refs'))]
 
 

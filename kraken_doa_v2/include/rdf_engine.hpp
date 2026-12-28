@@ -227,7 +227,7 @@ public:
     int64_t end_ms() const { return t0_ + static_cast<int64_t>(cfg_.period_s * 1000); }
     int64_t closed_until_ms() const { return closed_until_; }
     int late() const { return late_; }     // time mode: frames dropped as older than an open / closed window
-    int far() const { return far_; }       // time mode: frames left out beyond the distance gate
+    int beyond() const { return far_; }     // time mode: frames left out beyond the distance gate
 
 private:
     bool add_time(int64_t t_ms, double lat, double lon, const Lobe* p, float conf, double est_range_m, Record* out,

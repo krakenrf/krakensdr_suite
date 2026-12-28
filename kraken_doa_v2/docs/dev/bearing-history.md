@@ -7854,6 +7854,17 @@ and back); `lowdisk2.sh` (a 1300 MB disk: 300 MB left - nothing deleted, recordi
 go and recording goes on). Click suites on the same build: `t_journey_m1` 41 of 41, `t_rrec` 75, `t_banner3` 24, `t_tlset`
 19, `t_sets` 14 twice, `t_spec_acc` 13. Not run on a Pi.
 
+## Merged with main (2026-12-28)
+
+What needed more than keeping both sides: the location source Phone counts as moving here as GPS does
+(`source_moves()`), but a typed heading (`GPS_HEADING:`) belongs to a GPS station alone, never to a phone; the cells a
+hair under north (main's fix: the fraction goes round with the index) in all of this branch's faster heat map loops, C++
+and page; a packet number is left out for bytes lost before a packet only when heimdall did not tell how many sets are
+missing; the Timeline's spectrum is tapped on every tick, load saving or not. `far` is a macro on Windows: no such names.
+`tests/run.py final`, then its engines, inputs and Windows suites again after fixes: all passed; the Timeline's own click
+suites too. `lp_drive` (live against past heat map on a drive): 76 of 77, one moment with one record more - seen now and
+then before the merge as well.
+
 ## By size or by time (2026-12-21, work order W24)
 
 **What.** Recording settings has **Limits: By size / By time**. By size (the default) is the MB limits as before
