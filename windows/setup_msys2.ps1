@@ -1,15 +1,30 @@
 # windows/setup_msys2.ps1 - find MSYS2, or install it (no administrator rights
 # needed): the build toolchain of the Windows build. Called by
-# build_windows.bat; prints "MSYS2_ROOT=<folder>" as its last line.
+# build_windows.bat; the last thing it gives is "MSYS2_ROOT=<folder>": into
+# -ResultFile, or printed without one. The caller must not capture this
+# script's output to get it: powershell.exe sends its errors and its questions
+# to stdout too, so a captured run fails without a word.
 #
 #   MSYS2_ROOT=<folder>  use / install MSYS2 there, as it is (default: an
 #                        existing %LOCALAPPDATA%\msys64 or C:\msys64 that is
 #                        this account's, else a new C:\msys64)
-param([switch]$NoUpdate)
+param([switch]$NoUpdate, [string]$ResultFile)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-# messages to stderr: stdout carries only the MSYS2_ROOT= line the batch file reads
+# messages to stderr: without -ResultFile stdout carries the MSYS2_ROOT= line
 function Say([string]$m) { [Console]::Error.WriteLine($m) }
+
+# any error that stops the script: what it was doing, and the error itself
+$Step = 'looking for MSYS2'
+$tmp = $null
+trap {
+    Say ""
+    Say "Error while $($Step):"
+    Say "   $($_.Exception.Message)"
+    Say "   (setup_msys2.ps1 line $($_.InvocationInfo.ScriptLineNumber))"
+    if ($tmp) { Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue }
+    exit 1
+}
 
 # The build runs the bash, make, gcc and libraries of the MSYS2 it finds, as
 # this user. A folder found by looking (not named in MSYS2_ROOT) must be
@@ -87,7 +102,8 @@ function Find-Msys2 {
 function Invoke-Msys([string]$root, [string]$cmd) {
     $env:MSYSTEM = 'UCRT64'
     $env:CHERE_INVOKING = '1'
-    & (Join-Path $root 'usr\bin\bash.exe') -lc $cmd
+    # Out-Host: shown, and not part of what the function returns
+    & (Join-Path $root 'usr\bin\bash.exe') -lc $cmd | Out-Host
     return $LASTEXITCODE
 }
 
@@ -114,13 +130,23 @@ if (-not $root) {
     $parent = Split-Path $root -Parent
     $leaf = Split-Path $root -Leaf
     Say "==> MSYS2 not found - installing it to $root (the build toolchain, ~1 GB with the packages)"
+    $Step = 'making a temporary folder'
     $tmp = Join-Path $env:TEMP ('msys2-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force $tmp | Out-Null
     $sfx = Join-Path $tmp 'msys2-base.sfx.exe'
-    Invoke-WebRequest -Uri 'https://repo.msys2.org/distrib/msys2-x86_64-latest.sfx.exe' -OutFile $sfx
+    $url = 'https://repo.msys2.org/distrib/msys2-x86_64-latest.sfx.exe'
+    $Step = "downloading $url"
+    # -UseBasicParsing: without it Windows PowerShell may ask before it
+    # downloads (updates since December 2025), and Enter means no
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $sfx
     # the archive holds a "msys64" folder
-    & $sfx -y "-o$tmp" | Out-Null
-    if (-not (Test-Path (Join-Path $tmp 'msys64\usr\bin\bash.exe'))) { throw "MSYS2 archive did not unpack" }
+    $Step = 'unpacking MSYS2'
+    $out = & $sfx -y "-o$tmp"
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $tmp 'msys64\usr\bin\bash.exe'))) {
+        $out | ForEach-Object { Say "   $_" }
+        throw "the MSYS2 archive did not unpack (exit code $LASTEXITCODE)"
+    }
+    $Step = "moving MSYS2 to $root"
     New-Item -ItemType Directory -Force $parent | Out-Null
     if (Test-Path $root) {
         # an (empty) folder the user named: the files go into it
@@ -128,18 +154,26 @@ if (-not $root) {
     } else {
         Move-Item (Join-Path $tmp 'msys64') (Join-Path $parent $leaf)
     }
-    Remove-Item -Recurse -Force $tmp
+    # only a leftover: a file a virus scanner still holds must not stop the build
+    Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue
+    $tmp = $null
+    $Step = "setting the permissions of $root"
     # this account's (others may read and run it): a folder under C:\ or a
     # copy to another drive would otherwise be writable by every account
     & icacls $root @PrivateAcl /Q | Out-Null
     if ($LASTEXITCODE -ne 0) { Say "   ! could not set the permissions of $root (icacls exit $LASTEXITCODE)" }
     # first start: keyring + profile, then the core update (twice: the first
     # one may update pacman / the msys runtime itself and stop there)
-    Invoke-Msys $root 'exit 0' | Out-Null
+    $Step = "starting MSYS2 for the first time ($root\usr\bin\bash.exe)"
+    $code = Invoke-Msys $root 'exit 0'
+    if ($code -ne 0) { throw "its bash ended with exit code $code" }
+    $Step = 'updating MSYS2 (pacman -Syuu)'
     Invoke-Msys $root 'pacman -Syuu --noconfirm' | Out-Null
-    Invoke-Msys $root 'pacman -Syuu --noconfirm' | Out-Null
+    $code = Invoke-Msys $root 'pacman -Syuu --noconfirm'
+    if ($code -ne 0) { Say "   ! MSYS2 could not be updated (pacman exit code $code, its error is above) - going on" }
     Say "   MSYS2 installed: $root"
 } elseif (-not $NoUpdate) {
     Say "==> Using MSYS2 at $root"
 }
-"MSYS2_ROOT=$root"
+$Step = 'handing the MSYS2 folder to build_windows.bat'
+if ($ResultFile) { [IO.File]::WriteAllText($ResultFile, "MSYS2_ROOT=$root`r`n") } else { "MSYS2_ROOT=$root" }

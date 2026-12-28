@@ -262,6 +262,11 @@ librtlsdr fork and its tools, libusb). Pass the folder on with the package
 
 ## Troubleshooting
 
+- **"MSYS2 could not be found or installed"**: the lines above it say which
+  step failed and why. Whatever it was, you can install MSYS2 yourself from
+  <https://www.msys2.org> into `C:\msys64` and run `build_windows.bat` again.
+  "An Application Control policy has blocked this file" is Windows 11's Smart
+  App Control, which can block the programs the build makes as well.
 - **"Build FAILED"**: the build runs one job per CPU thread, and a failing
   job's error can scroll up above the jobs still running (the decoder
   plugins). `build_windows.bat` then builds the failed part again one job at

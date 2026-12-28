@@ -285,7 +285,23 @@ def contribution_terms():
            ['not in ' + f for f, t in (('CONTRIBUTING.md', flat[1]), ('contribution-terms.yml', flat[2])) if flat[0].strip() not in t])
 
 
-for check in (existing, shared_copies, pins, flags, sources, docker, settings, contribution_terms):
+def windows_build():
+    """build_windows.bat shows why it failed. powershell.exe writes its errors to stdout: captured, they were lost."""
+    bat = '\n'.join(x for x in read('build_windows.bat').split('\n') if not re.match(r'\s*rem\b', x, re.I))
+    ps1 = without_comments(read('windows', 'setup_msys2.ps1'), '#')
+    wrong = []
+    calls = [x for x in bat.split('\n') if re.search(r'\bpowershell\b', x, re.I)]
+    if not calls:
+        wrong.append('build_windows.bat does not run powershell')
+    wrong += ['its output is captured: ' + x.strip() for x in calls if re.search(r'\bfor\b.*/f|[|>]', x, re.I)]
+    if re.search(r'\bif errorlevel 1\b', bat, re.I):
+        wrong.append('"if errorlevel 1" misses negative exit codes')
+    wrong += ['a download without -UseBasicParsing (may ask first)' for x in ps1.split('\n')
+              if 'Invoke-WebRequest' in x and '-UseBasicParsing' not in x]
+    result('build_windows.bat shows the errors', wrong)
+
+
+for check in (existing, shared_copies, pins, flags, sources, docker, settings, contribution_terms, windows_build):
     try:
         check()
     except (OSError, ValueError, AttributeError, IndexError) as e:

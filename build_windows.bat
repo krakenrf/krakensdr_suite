@@ -14,11 +14,21 @@ cd /d "%~dp0"
 rem the build scripts print UTF-8 (check marks, arrows)
 chcp 65001 >nul
 
-for /f "usebackq tokens=1,* delims==" %%a in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0windows\setup_msys2.ps1"`) do (
-    if "%%a"=="MSYS2_ROOT" set "MSYS2_DIR=%%b"
+rem the folder comes back in a file: PowerShell writes its errors to stdout, so
+rem reading its output here (for /f) would hide them
+set "MSYS2_DIR="
+set "MSYS2_RESULT=%TEMP%\kraken_msys2_%RANDOM%%RANDOM%.txt"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0windows\setup_msys2.ps1" -ResultFile "%MSYS2_RESULT%"
+set "CODE=%errorlevel%"
+if exist "%MSYS2_RESULT%" (
+    for /f "usebackq tokens=1,* delims==" %%a in ("%MSYS2_RESULT%") do if "%%a"=="MSYS2_ROOT" set "MSYS2_DIR=%%b"
+    del "%MSYS2_RESULT%"
 )
 if not defined MSYS2_DIR (
-    echo Error: MSYS2 could not be found or installed - see WINDOWS.md
+    echo.
+    echo Error: MSYS2 could not be found or installed, exit code %CODE% - the reason is above.
+    echo You can also install it yourself: https://www.msys2.org, into C:\msys64, then
+    echo run build_windows.bat again. More in WINDOWS.md, Troubleshooting.
     goto :fail
 )
 
@@ -26,7 +36,13 @@ if /i "%~1"=="clean" set CLEAN=1
 set MSYSTEM=UCRT64
 set CHERE_INVOKING=1
 "%MSYS2_DIR%\usr\bin\bash.exe" -lc "windows/build.sh"
-if errorlevel 1 goto :fail
+rem not "if errorlevel 1": the code of a program Windows stopped is negative
+set "CODE=%errorlevel%"
+if not "%CODE%"=="0" (
+    echo.
+    echo Error: windows/build.sh ended with exit code %CODE%
+    goto :fail
+)
 echo.
 echo Done. Start the stack with run.bat
 endlocal
