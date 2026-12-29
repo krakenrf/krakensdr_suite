@@ -4429,7 +4429,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- Station Information -->
     <div class="sb-section edu-hide" data-sb="station">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-antenna"/></svg><span>Station Information</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Callsign and location are published to DOA_value.html and the API. <b>Mobile device</b>: a phone, tablet or laptop with this page open. <b>Static</b>: the values above. <span class="os-lin"><b>KrakenPi GPS</b>: the receiver's GPS.</span> A typed <b>Heading</b> makes the station a fixed one.<span class="os-win"><b>Receiver GPS</b>: a gpsd on the network (KRAKEN_GPSD_HOST).</span></span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-antenna"/></svg><span>Station Information</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Callsign and location are published to DOA_value.html and the API. <b>Mobile device</b>: a phone, tablet or laptop with this page open. <b>Static</b>: the values above. <span class="os-lin"><b>Server GPS</b>: the receiver's GPS.</span> A typed <b>Heading</b> makes the station a fixed one.<span class="os-win"><b>Server GPS</b>: a gpsd on the network (KRAKEN_GPSD_HOST).</span></span></span></h3>
         <span class="sb-toggle"></span>
       </div>
       <div class="sb-content">
@@ -4448,7 +4448,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <select id="location-source" onchange="setLocationSource(this.value); phOnChoose(this.value)" style="flex:1">
             <option value="mobile">Mobile device</option>
             <option value="static">Static</option>
-            <option value="gps" selected>KrakenPi GPS</option>
+            <option value="gps" selected>Server GPS</option>
           </select>
         </div>
         <!-- the location source Phone: this device's position and heading for the station (PHONE POSITION in the script) -->
@@ -4491,7 +4491,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <span id="get-gps-status" class="sb-note"></span>
           </div>
         </div>
-        <!-- a GPS station's typed array heading (GPS_HEADING:): only for KrakenPi GPS, when the receiver has it - gpsHdgRender() -->
+        <!-- a GPS station's typed array heading (GPS_HEADING:): only for Server GPS, when the receiver has it - gpsHdgRender() -->
         <div class="ctrl-row" id="gps-heading-row" style="display:none">
           <label>Heading</label>
           <input type="number" id="gps-heading" min="0" max="360" step="any" placeholder="GPS" style="width:80px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="setGpsHeading(this)">
@@ -21778,7 +21778,7 @@ function addTouchHandlers(el, down, move, up) {
     if (sf) sf.style.display = mapTypedPos() ? '' : 'none';
     for (const id of ['static-heading-row', 'static-gps-row']) { const e = $id(id); if (e) e.style.display = mapStaticSource() ? '' : 'none'; }
   }
-  // A GPS station's typed heading (GPS_HEADING:<auto|deg>): the row only while Location is KrakenPi
+  // A GPS station's typed heading (GPS_HEADING:<auto|deg>): the row only while Position source is Server
   // GPS and the receiver has the setting; the field drawn from the status (no optimistic update);
   // empty = from the GPS. st: system_status.station (undefined: keep the last one)
   function gpsHdgRender(st) {
@@ -21789,7 +21789,7 @@ function addTouchHandlers(el, down, move, up) {
     row.style.display = has && ($id('location-source') || {}).value === 'gps' ? '' : 'none';
     if (has && document.activeElement !== f) f.value = typeof stnGpsHdg === 'number' ? String(stnGpsHdg) : '';
   }
-  // the typed heading is the one used (Location KrakenPi GPS and a number set)
+  // the typed heading is the one used (Position source Server GPS and a number set)
   function gpsHdgTyped() {
     return typeof stnGpsHdg === 'number' && ($id('location-source') || {}).value === 'gps';
   }
@@ -51919,8 +51919,6 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
     serverPkg = pkg;
     document.body.classList.toggle('os-windows', win);
     document.body.classList.toggle('win-pkg', pkg);
-    const gps = document.querySelector('#location-source option[value="gps"]');
-    if (gps) gps.textContent = win ? 'Receiver GPS (gpsd)' : 'KrakenPi GPS';
     if (digCodecsLast) digOnCodecs(digCodecsLast);
     const aiModelLbl = $id('ai-dk-model') && $id('ai-dk-model').parentElement;
     if (aiModelLbl) aiModelLbl.title = aiModelLbl.title.replace(win ? 'python3 ai/kraken_ai.py setup --model' : 'py -3 ai\\kraken_ai.py setup --model',

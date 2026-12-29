@@ -672,7 +672,7 @@ Direction finding needs Coherent mode.
   the page open; it keeps the screen on.
 - **A fixed station** - a **Static** location with its heading, or a GPS
   standing still with the array's heading typed in (Station Information →
-  **Heading**, shown for KrakenPi GPS; empty = from the GPS) - builds its
+  **Heading**, shown for Server GPS; empty = from the GPS) - builds its
   heat map by time on its own, a data point every second (**A data point
   every** changes it); nothing else to set. Its heat map shows the direction (a
   wedge), not a position. A typed heading is only true while the array

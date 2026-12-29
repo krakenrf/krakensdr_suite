@@ -737,7 +737,7 @@ heatmap should also be plotted for stationary stations."
     heading, then the Map: "1 bearing · next in 10 s · one place: a
     direction only" 8.8 s after opening it; the sidebar group by time / 10
     s, disabled, the note; 5 there -> the DF panel's field 5, the receiver
-    5 s, records 5 s apart; KrakenPi GPS: by distance, enabled; a typed
+    5 s, records 5 s apart; Server GPS: by distance, enabled; a typed
     heading: by time, records; cleared: distance, none; the DF panel
     collapsed: the sidebar still sets the mode. This page on a 063009aa
     receiver (selects enabled, "Static location: lobe only" with the by
@@ -853,7 +853,7 @@ location, and knows the heading of the array."
   `ONE_PLACE_M` the map says "one place: a direction only".
 - Page (Station Information): a row "Heading" (number field + °,
   placeholder `GPS` = empty = from the GPS) after the static fields, shown
-  only while the Position source is KrakenPi GPS and the status has
+  only while the Position source is Server GPS and the status has
   `station.gps_heading` (an older receiver: hidden, nothing sent). Enter /
   blur sends `GPS_HEADING:<v>` or `GPS_HEADING:auto`; the field redraws from
   the status (no optimistic update; not a heading: back to the receiver's).
