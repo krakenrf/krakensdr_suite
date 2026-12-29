@@ -645,7 +645,7 @@ sends):
 | Bearings, File's "Archived days": Delete | confirm (danger) | Delete archived day (trash) | Delete the archived day `<name>` (size, rows) on the receiver? This cannot be undone. | Delete | `BRG_ARCH_DELETE:<name>` |
 | Bearings, the gear's popover: an archive limit out of range | alert | Archive limit / Archive days | 0 (no archives) or 20 - 1000000 MB. / 0 (no day limit) or 1 - 36500 days. | OK | - (the field shows the receiver's value again) |
 | Bearings: Replay while a file's replay is shown; a log file not read (too big, a -wal alone, a read error) - added 2026-11-24, the replay in the Bearings window | no dialog | - | Replay is off (`aria-disabled`), its title says why ("A DoA log's replay is shown - close it ..."); a file not read: the reason in red in the replay's controls under the graph (`lrOpenFail`, which opens the window) - as the map's strip said it before | - | - |
-| Map menu: Set station here (GPS / mobile) | confirm | Use a fixed location (harmless) | The station's position comes from the GPS / the phone now. Use a fixed location here instead? | Use fixed location | `LOCATION_SOURCE:static`, then `STATIC_LOCATION:...` |
+| Map menu: Set station here (GPS / mobile) | confirm | Use a fixed location (harmless) | The station's position comes from the GPS / the mobile device now. Use a fixed location here instead? | Use fixed location | `LOCATION_SOURCE:static`, then `STATIC_LOCATION:...` |
 | DF panel Reset, drive mode's Reset | 2 x confirm | Reset bearings | Forget the bearings collected for `<kind> <radio>` / `D<n>` and its radios / every VFO and radio? | Reset | `RDF_RESET:<vfo>:<tid>` / `:<vfo>` / `:-1` |
 | Map marker: Delete | confirm | Delete marker | `"<name>"?` Its N saved frequencies stay in the list, without a location. | Delete | `SF_LOC_DEL:<id>` |
 | Map marker editor: leaving it changed | confirm (guard) | Discard changes | Discard the changes to the marker `"<name>"`? | Discard / Keep editing | the switch / new marker goes on |
@@ -706,8 +706,8 @@ lost the box too; the section is reached through the cog there as well.
 
 - **GPS status** is the last part of *Station Information* (`#gps-sec`: the
   "GPS" row with the old box's `?`, then `#gps-details`; `updateGpsStatus`
-  is unchanged). It is shown for every Location source: "From GPS" of a
-  static location uses the same fix.
+  is unchanged). It is hidden while the Position source is a Mobile device
+  (2026-12-29); shown for Static: its "From GPS" uses the same fix.
 - **FFT size, Slow link, Points sent** are in *Display* (FFT size first).
 - **Digital Decoders** is the Decoders tab of Setup Settings.
 - **Voice to Text** is the Voice to Text tab of Setup Settings (below).

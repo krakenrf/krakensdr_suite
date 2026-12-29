@@ -2167,7 +2167,7 @@ void ControlHandler::handle_message_impl(string_view message) {
     else if (message.starts_with("PHONE_USE:")) {
         const string v(message.substr(10));
         if (!mobilepos::set_use(v)) throw CommandRejected("phone use must be gps, both or compass");
-        cout << "Phone: uses its " << (v == "gps" ? "GPS" : v == "both" ? "GPS and compass" : "compass at the typed position") << endl;
+        cout << "Mobile device: uses its " << (v == "gps" ? "GPS" : v == "both" ? "GPS and compass" : "compass at the typed position") << endl;
     }
     else if (message.starts_with("STATIC_LOCATION:")) {
         // Format: <lat>,<lon>,<heading>. A malformed value throws in stod and is

@@ -264,6 +264,8 @@ def sensors(port):
     w.wait(lambda: near(st().get('lat', 0), AKL[0], 1e-6) and st()['heading_source'] == 'None', 10, 'the GPS alone: a position, no heading')
     check('Phone chosen: the position is the phone\'s, its compass not used', phone()['use'] == 'gps' and phone()['cmp'] == 'none', phone())
 
+    check('the receiver\'s own GPS is not shown with it', not p.shown('#gps-sec'))
+
     c.choose('#phone-use', 'both')
     w.wait(lambda: st().get('heading_source') == 'Compass', 10, 'the compass heading')
     check('GPS + compass: the heading is from true north', near(st()['heading'], 90 + AKL[2]) and near(st()['lat'], AKL[0], 1e-6), st())
@@ -341,6 +343,8 @@ def sensors(port):
     d.wait("document.querySelector('#phone-hdg-st').textContent === 'This device has no compass'", 'a PC without a compass to say so')
     e = d.new_errors()
     check('Safari\'s question, a device without a compass: said, no error', not e, e)
+    d.choose('#location-source', 'gps')
+    check('the receiver\'s GPS chosen: shown again', d.p.shown('#gps-sec') and not d.p.shown('#phone-pos-fields'))
     d.stop()
     check('the refused choice is the only refusal', [x for x in r.refused() if 'PHONE_USE:north' not in x and 'phone use' not in x] == [], r.refused())
     log = r.log_text()

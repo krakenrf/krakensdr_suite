@@ -4429,7 +4429,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- Station Information -->
     <div class="sb-section edu-hide" data-sb="station">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-antenna"/></svg><span>Station Information</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Callsign and location are published to DOA_value.html and the API. <b>Phone</b>: a phone or tablet with this page open. <b>Static</b>: the values above. <span class="os-lin"><b>KrakenPi GPS</b>: the receiver's GPS.</span> A typed <b>Heading</b> makes the station a fixed one.<span class="os-win"><b>Receiver GPS</b>: a gpsd on the network (KRAKEN_GPSD_HOST).</span></span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-antenna"/></svg><span>Station Information</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Callsign and location are published to DOA_value.html and the API. <b>Mobile device</b>: a phone, tablet or laptop with this page open. <b>Static</b>: the values above. <span class="os-lin"><b>KrakenPi GPS</b>: the receiver's GPS.</span> A typed <b>Heading</b> makes the station a fixed one.<span class="os-win"><b>Receiver GPS</b>: a gpsd on the network (KRAKEN_GPSD_HOST).</span></span></span></h3>
         <span class="sb-toggle"></span>
       </div>
       <div class="sb-content">
@@ -4444,9 +4444,9 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                title="The station's colour: the tab's icon, the badge in the top bar and a band along the window's top edge - to tell this receiver's tabs from another's. Its heimdall page shows it too."></div>
         </div>
         <div class="ctrl-row">
-          <label>Location</label>
+          <label for="location-source">Position source</label>
           <select id="location-source" onchange="setLocationSource(this.value); phOnChoose(this.value)" style="flex:1">
-            <option value="mobile">Phone</option>
+            <option value="mobile">Mobile device</option>
             <option value="static">Static</option>
             <option value="gps" selected>KrakenPi GPS</option>
           </select>
@@ -4462,8 +4462,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             </select>
           </div>
           <div class="ctrl-row">
-            <label for="phone-feed-cb" style="flex:1" title="Sends this phone's or tablet's position and heading to the receiver while this page is open.">Use this device</label>
-            <input type="checkbox" class="sw" id="phone-feed-cb" onchange="phSwitch(this.checked)" title="Sends this phone's or tablet's position and heading to the receiver while this page is open.">
+            <label for="phone-feed-cb" style="flex:1" title="Sends this device's position and heading to the receiver while this page is open.">Use this device</label>
+            <input type="checkbox" class="sw" id="phone-feed-cb" onchange="phSwitch(this.checked)" title="Sends this device's position and heading to the receiver while this page is open.">
           </div>
           <div class="sb-note" id="phone-pos-st" role="status"></div>
           <div class="sb-note" id="phone-hdg-st"></div>
@@ -21768,8 +21768,11 @@ function addTouchHandlers(el, down, move, up) {
     locFieldsRender();
     gpsHdgRender();
   }
-  // Latitude and Longitude: a static location's, and a phone's compass alone (its heading is the phone's)
+  // Latitude and Longitude: a static location's, and a phone's compass alone (its heading is the phone's).
+  // The GPS (gpsd): not with a mobile device, which has nothing to do with it (Static: "From GPS" uses it)
   function locFieldsRender() {
+    const gs = $id('gps-sec');
+    if (gs) gs.style.display = ($id('location-source') || {}).value === 'mobile' ? 'none' : '';
     const sf = $id('static-location-fields');
     if (sf) sf.style.display = mapTypedPos() ? '' : 'none';
     for (const id of ['static-heading-row', 'static-gps-row']) { const e = $id(id); if (e) e.style.display = mapStaticSource() ? '' : 'none'; }
@@ -22118,21 +22121,21 @@ function addTouchHandlers(el, down, move, up) {
   const PH_LOCAL_TEXT = {insecure: 'Needs HTTPS', nogeo: 'This browser has no location',
                          denied: 'Location is blocked for this page', prompt: 'Press to allow location'};
   function phText() {
-    if (!phRx) return 'This receiver can\u2019t take a phone\u2019s position - update it';
+    if (!phRx) return 'This receiver can\u2019t take a device\u2019s position - update it';
     const st = phRx, acc = Number.isFinite(st.acc) ? Math.round(st.acc) : null;
     if (!phWantsGps()) {
       if (phErr) return phErr;
-      if (!phOn && st.feeder && st.feeder !== phPage) return st.state === 'lost' ? 'Phone compass lost' : 'Another device gives the heading';
+      if (!phOn && st.feeder && st.feeder !== phPage) return st.state === 'lost' ? 'Device compass lost' : 'Another device gives the heading';
       if (!phOn) return phLocal ? PH_LOCAL_TEXT[phLocal] || '' : 'No device gives the heading';
       return phTypedPosSet() ? '' : 'Enter the position below';
     }
     if (phOn) {
       if (st.feeder === phPage && acc !== null && st.state === 'ok') return 'Position \u00b1' + acc + ' m';
-      if (st.feeder === phPage && acc !== null && st.state === 'poor') return 'Poor GPS: \u00b1' + acc + ' m';
-      return 'Waiting for GPS\u2026';
+      if (st.feeder === phPage && acc !== null && st.state === 'poor') return 'Poor position: \u00b1' + acc + ' m';
+      return 'Waiting for the position\u2026';
     }
     if (phErr) return phErr;
-    if (st.feeder && st.feeder !== phPage) return st.state === 'lost' ? 'Phone position lost' : 'Another device gives the position';
+    if (st.feeder && st.feeder !== phPage) return st.state === 'lost' ? 'Device position lost' : 'Another device gives the position';
     if (phLocal) return PH_LOCAL_TEXT[phLocal] || '';
     return 'No device gives the position';
   }
@@ -22144,7 +22147,7 @@ function addTouchHandlers(el, down, move, up) {
     if (!phRx || !phWantsHdg()) return '';
     if (phOn && phHdgWhy) return PH_HDG_TEXT[phHdgWhy] || '';
     if (phRx.cmp === 'ok' && phHdgNow !== null) return 'Heading ' + Math.round(phHdgNow) % 360 + '\u00b0 (true north)';
-    if (phRx.cmp === 'lost' && phWantsGps()) return 'Phone compass lost';
+    if (phRx.cmp === 'lost' && phWantsGps()) return 'Device compass lost';
     return phOn && !phHdg ? 'Waiting for the compass\u2026' : '';
   }
   // the station's heading in the status (its source Compass: the phone's)
@@ -29030,8 +29033,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function mapSelectObj(w) {
     const st = w === 'st', pl = w && w.startsWith('pl:') ? w.slice(3) : null, vs = w && !st && !pl ? w : null;
     if (st && !mapStSel) mapStatusFlash(mapStaticSource() ? 'Station selected: drag it to move it, drag the round handle to turn its heading (Esc: done)' :
-      mapTypedPos() ? 'Station selected: drag it to move it; the phone turns it (Esc: done)' :
-      `The station's position comes from ${(($id('location-source') || {}).value) === 'gps' ? 'the GPS' : 'the phone'} - right-click the map → "Set station here" to place it by hand`);
+      mapTypedPos() ? 'Station selected: drag it to move it; the device turns it (Esc: done)' :
+      `The station's position comes from ${(($id('location-source') || {}).value) === 'gps' ? 'the GPS' : 'the mobile device'} - right-click the map → "Set station here" to place it by hand`);
     if (vs && vs !== vsSel) { const it = vsGet(vs); if (it) mapStatusFlash(`“${it.name}” selected: drag it to move its viewshed (Esc: done${it.st ? '' : ', Del: delete'})`); }
     if (pl && pl !== plSel) mapStatusFlash(`The link's ${plEnds() && plEnds().tx.site ? 'RX' : 'TX'} selected: drag it to move it (Esc: done${pl === 'far' ? ', Del: delete the link' : ''})`);
     mapStSel = st;
@@ -29121,7 +29124,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const sel = $id('location-source');
     if (sel && !mapTypedPos()) {
       uiConfirm({title: 'Use a fixed location', icon: 'antenna', ok: 'Use fixed location',
-                 text: `The station's position comes from ${sel.value === 'gps' ? 'the GPS' : 'the phone'} now. Use a fixed location here instead?`}).then(yes => {
+                 text: `The station's position comes from ${sel.value === 'gps' ? 'the GPS' : 'the mobile device'} now. Use a fixed location here instead?`}).then(yes => {
         if (!yes || !mkOnline()) return;
         if (sel.value !== 'static') { sel.value = 'static'; setLocationSource('static'); }
         mapSetStationNow(at);
@@ -29136,7 +29139,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     mapSelectObj(null);
     mapStSel = true;
     mapStatusFlash(mapStaticSource() ? 'Station set here - drag it to adjust, drag the round handle to turn its heading (Esc: done)' :
-                                       'Station set here - drag it to adjust; the phone turns it (Esc: done)');
+                                       'Station set here - drag it to adjust; the device turns it (Esc: done)');
     vsFollowStation(true);
     mapDraw();
   }
@@ -29898,7 +29901,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   // [what the panel says, the tooltip]
   const RDF_STATE = {
-    no_fix: ['No station position', 'The map needs the station location: Station Information in the sidebar (a static location, GPS or a phone)'],
+    no_fix: ['No station position', 'The map needs the station location: Station Information in the sidebar (a static location, GPS or a mobile device)'],
     no_heading: ['No heading yet - drive a little', 'The GPS course is only known while moving. Standing still: type the array\'s heading or use a static location (Station Information) - its heat map then takes a bearing every few seconds with nothing else to set; or fit a compass and set the recording\'s data points to by time (the DF panel\'s line)'],
     slow: ['Too slow: bearings paused', 'Below 7 km/h the GPS course is unreliable - no heading. Standing still: type the array\'s heading or use a static location (Station Information) - its heat map then takes a bearing every few seconds with nothing else to set; or fit a compass and set the recording\'s data points to by time (the DF panel\'s line)'],
     manual_moving: ['Moving: the typed heading is paused', 'The GPS says the station moves: a typed heading is only true while the array stands, so no bearings go into the heat map. To drive, clear the Heading in Station Information (the GPS course or a compass gives it then)'],
@@ -45722,7 +45725,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function rgNoSource() {
     if (opMode !== 'coherent') return '<span title="It needs a DoA lobe">Coherent mode only</span>';
     if (!rdfStatus) return 'Waiting for the DoA lobes…';
-    if (!rdfStatus.station) return '<span title="Station Information in the sidebar: a static location, GPS or a phone">No station position</span>';
+    if (!rdfStatus.station) return '<span title="Station Information in the sidebar: a static location, GPS or a mobile device">No station position</span>';
     const s = rgSource();
     if (!s) return '<span title="Add a VFO in coherent mode with DoA on">No VFO with DoA</span>';
     return `<span title="A heading is needed (Station Information), the signal on and its squelch open">${digEsc(s.name)}: no DoA lobe yet</span>`;
@@ -54966,7 +54969,7 @@ const DRIVE_DEG_TIP = 'The signal\'s bearing from north, degrees clockwise: the 
 function driveDegTip() {
   const st = rdfStatus && rdfStatus.station;
   return DRIVE_DEG_TIP + (st && st.src === 'manual' ? 'the heading typed in Station Information (true north): true while the vehicle stands - clear it to drive'
-                                                    : phSrc() === 'mobile' ? 'true north, by the phone'
+                                                    : phSrc() === 'mobile' ? 'true north, by the mobile device'
                                                                           : 'true north by the GPS course, magnetic north by a compass');
 }
 function driveRender(force) {
@@ -60803,7 +60806,7 @@ function bhRvKeep() {
 const BH_FRAMES = {rec: ['As recorded', 'from north, as recorded', 'From north, by the heading the receiver used then'],
                    rel: ['Relative', 'relative to the array', "The array's own angle, from its front"],
                    gps: ['By GPS course', 'from north by the GPS course', 'From north, by the GPS course then'],
-                   cmp: ['By compass', 'from north by the compass', 'From north, by the compass heading then (a phone: true north, else magnetic)'],
+                   cmp: ['By compass', 'from north by the compass', 'From north, by the compass heading then (a mobile device: true north, else magnetic)'],
                    fix: ['By fixed heading', 'from north by the fixed heading', "From north, by the station's fixed heading"]};
 // [[key, label, rows of the signal it covers]] - as recorded always; the others where a replay is shown and
 // any of its signal's rows has that heading (relative: every row; fixed: the station is fixed now)

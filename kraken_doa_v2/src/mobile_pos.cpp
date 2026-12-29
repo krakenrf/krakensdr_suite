@@ -150,7 +150,7 @@ void tell_if_changed() {
         const int64_t now = steady_ms();
         // the source is no longer Phone: nobody feeds (rule M14)
         if (!S.page.empty() && station_info.getSource() != LocationSource::MOBILE) {
-            std::cout << "Phone position: the location source is no longer Phone - the device's feeding ended" << std::endl;
+            std::cout << "Mobile device: no longer the position source" << std::endl;
             clear_feeder(S);
         }
         if (body(S, now) == S.told && !S.due) return;
@@ -188,7 +188,7 @@ std::string feed(const std::string& j, bool from_page) {
         return answer("bad request");
     ensure_timer();
     if (on == "1") {
-        if (station_info.getSource() != LocationSource::MOBILE) return answer("The location is not Phone");
+        if (station_info.getSource() != LocationSource::MOBILE) return answer("The position source is not Mobile device");
         bool took = false;
         {
             std::lock_guard<std::mutex> lk(mu);
@@ -200,8 +200,8 @@ std::string feed(const std::string& j, bool from_page) {
                 S.sock = g_cur_sock;
             }
         }
-        std::cout << (took ? "Phone position: another device takes over giving the position"
-                           : "Phone position: a device gives the position") << std::endl;
+        std::cout << (took ? "Mobile device: another one takes over giving the position"
+                           : "Mobile device: one gives the position") << std::endl;
     } else {
         bool was = false;
         {
@@ -211,14 +211,14 @@ std::string feed(const std::string& j, bool from_page) {
                 was = true;
             }
         }
-        if (was) std::cout << "Phone position: the device stopped giving the position" << std::endl;
+        if (was) std::cout << "Mobile device: it stopped giving the position" << std::endl;
     }
     return answer("");
 }
 
 std::string take_fix(const std::string& j, bool from_page) {
     if (!from_page || g_cur_sock == 0) return "Only a page can give the position";
-    if (station_info.getSource() != LocationSource::MOBILE) return "The location is not Phone";
+    if (station_info.getSource() != LocationSource::MOBILE) return "The position source is not Mobile device";
     std::string page;
     if (!json_find(j, "page", page) || !id_ok(page, 8, 32)) return "bad fix";
     bool bad = false;
@@ -293,7 +293,7 @@ std::string take_fix(const std::string& j, bool from_page) {
 // heading kept is from true north: turned by the declination at the station (rule M22)
 std::string take_heading(const std::string& j, bool from_page) {
     if (!from_page || g_cur_sock == 0) return "Only a page can give the heading";
-    if (station_info.getSource() != LocationSource::MOBILE) return "The location is not Phone";
+    if (station_info.getSource() != LocationSource::MOBILE) return "The position source is not Mobile device";
     std::string page;
     if (!json_find(j, "page", page) || !id_ok(page, 8, 32)) return "bad heading";
     bool bad = false;
@@ -394,7 +394,7 @@ void socket_closed(uint64_t id) {
         if (S.page.empty() || S.sock != id) return;
         clear_feeder(S);
     }
-    std::cout << "Phone position: the page giving the position closed" << std::endl;
+    std::cout << "Mobile device: the page giving the position closed" << std::endl;
     tell_if_changed();
 }
 

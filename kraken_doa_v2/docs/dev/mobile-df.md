@@ -853,7 +853,7 @@ location, and knows the heading of the array."
   `ONE_PLACE_M` the map says "one place: a direction only".
 - Page (Station Information): a row "Heading" (number field + °,
   placeholder `GPS` = empty = from the GPS) after the static fields, shown
-  only while Location is KrakenPi GPS and the status has
+  only while the Position source is KrakenPi GPS and the status has
   `station.gps_heading` (an older receiver: hidden, nothing sent). Enter /
   blur sends `GPS_HEADING:<v>` or `GPS_HEADING:auto`; the field redraws from
   the status (no optimistic update; not a heading: back to the receiver's).

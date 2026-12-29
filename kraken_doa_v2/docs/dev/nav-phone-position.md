@@ -6,6 +6,12 @@ them to the receiver, which treats them as a gpsd fix (with a compass).
 Contract: `navigation.md` section 12 (rules M1 - M23). This file holds the design, the wire, the places that
 follow a moving station, the measurements and what is not verified.
 
+**The names on the page** (2026-12-29, the user's wish): the row Location is
+**Position source** (Static is no sensor), Phone is **Mobile device** (tablets
+and laptops too); the GPS (gpsd) block is hidden with it - "gpsd offline" there
+read as a fault of the phone. The code, the wire (`mobile`, `PHONE_*`) and
+these files keep the name Phone.
+
 ## Design
 
 - **Receiver** (`src/mobile_pos.cpp`, `include/mobile_pos.hpp`,
@@ -68,7 +74,7 @@ follow a moving station, the measurements and what is not verified.
 ## The compass (2026-12-28; rules M21 - M23)
 
 `PHONE_USE:gps|both|compass` (settings key `phone_use`, default `gps`),
-the **Use** row under Location. The pages draw it from `phone_pos.use`; no
+the **Use** row under Position source. The pages draw it from `phone_pos.use`; no
 such key = an older receiver, the row hidden.
 
 - **GPS + compass**: `fix()` carries `has_compass` / `compass_heading`
@@ -189,7 +195,7 @@ numbers below).
 4. Page journeys, fresh profiles, real presses (desktop and 400 x 800
    touch): every M11 state reached and its text compared with the
    contract's table; feeder closed -> "No device gives the position" in
-   ~0.1 s; feeder frozen -> "Phone position lost" 5 - 6.6 s after its
+   ~0.1 s; feeder frozen -> "Device position lost" 5 - 6.6 s after its
    last fix; drive mode keeps feeding, heading 90 deg once moving.
 5. Playback: the station is the recording's, fixes meanwhile not kept;
    privacy: four live positions searched (text at 4 - 7 decimals and the
@@ -208,12 +214,12 @@ numbers below).
 A 10-minute checklist, on the receiver's Wi-Fi with the receiver's
 certificate trusted (or the page accepted):
 
-1. Android Chrome: open the page, Station Information -> Location ->
-   Phone. The browser asks for the location once; allow. The box says
+1. Android Chrome: open the page, Station Information -> Position source ->
+   Mobile device. The browser asks for the location once; allow. The box says
    "Position ±n m" (n a few metres outdoors).
 2. Walk 50 m: the station on the map follows; the heading shows once
    walking (course needs ~0.5 m/s).
-3. Lock the screen for 10 s: a second device shows "Phone position lost";
+3. Lock the screen for 10 s: a second device shows "Device position lost";
    unlock: feeding again without a press.
 4. Close the tab: the second device says "No device gives the position"
    at once.
@@ -227,7 +233,7 @@ certificate trusted (or the page accepted):
 9. A second phone takes over: the first one's switch goes off, "Another
    device gives the position".
 10. Background behaviour: Android may stop Geolocation in a hidden tab;
-    the other pages then say "Phone position lost" after 5 s.
+    the other pages then say "Device position lost" after 5 s.
 11. **Use** → GPS + compass, on Android and iPhone: the heading in the box
     against a known direction, flat, upright and on its side.
 12. **Use** → Compass: the station stays where it was entered and the DoA

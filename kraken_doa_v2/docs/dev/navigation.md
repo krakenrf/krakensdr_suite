@@ -1364,7 +1364,9 @@ receiver is part D's own (both ends are its); the rules are what it must
 do.
 
 M1. The option's value stays `mobile` (saved settings, the 8081 page and
-    the Android app keep working); its label becomes **Phone**. With
+    the Android app keep working); its label becomes **Phone** (since 2026-12-29
+    **Mobile device**, the row **Position source**, was Location; this
+    section keeps the name Phone). With
     Phone chosen and no device giving a position the station has no
     position (0, 0, as before).
 M2. **One device gives the position** at a time - the *feeder*: the page
@@ -1424,18 +1426,18 @@ M11. **What the user sees** (the Station Information box, under
 | The switch | Use this device |
 | Its tooltip | Sends this phone's or tablet's position and heading to the receiver while this page is open. |
 | Feeding | Position ±`<n>` m |
-| Feeding, accuracy worse than 100 m | Poor GPS: ±`<n>` m |
-| Waiting for the first fix | Waiting for GPS… |
+| Feeding, accuracy worse than 100 m | Poor position: ±`<n>` m |
+| Waiting for the first fix | Waiting for the position… |
 | Another device feeds | Another device gives the position |
 | Nobody feeds | No device gives the position |
 | The browser refused | Location is blocked for this page |
 | No secure context | Needs HTTPS |
 | No Geolocation in this browser | This browser has no location |
 | Allowed before, must be asked again | Press to allow location |
-| The feeder's page is hidden for over 5 s (told on the other pages) | Phone position lost |
+| The feeder's page is hidden for over 5 s (told on the other pages) | Device position lost |
 
-    The box's `?` tip, its Phone sentence: "Phone: the position of a
-    phone or tablet that has this page open."
+    The box's `?` tip, its Phone sentence: "Mobile device: a
+    phone, tablet or laptop with this page open."
 M12. Drive mode on the feeder keeps feeding (the screen stays awake
     there already). In drive mode a lost phone position shows as the
     readout's existing "No station position" reason.

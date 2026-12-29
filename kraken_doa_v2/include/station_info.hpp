@@ -15,7 +15,7 @@
 // Information" settings.
 //
 // Location sources:
-//   MOBILE  - "Phone": the Geolocation of a phone or tablet that has the page
+//   MOBILE  - "Mobile device" (called Phone in the code and docs/dev): the Geolocation of a phone or tablet that has the page
 //             open (mobile_pos.hpp, docs/dev/navigation.md section 12) - a
 //             moving station like GPS; 0's while no device gives a position.
 //             With PHONE_USE:both / compass its compass gives the heading;
