@@ -668,8 +668,8 @@ Direction finding needs Coherent mode.
   the heading follows every turn at once), **GPS + compass** or
   **Compass** alone, which turns a station whose position you enter or drag
   on the map. Point the top of its screen the way the array's front
-  (ANT0) faces, away from metal: in a car the compass is unreliable, GPS
-  alone is better. Keep the page open; it keeps the screen on.
+  (ANT0) faces, away from metal; in a car the compass is unreliable. Keep
+  the page open; it keeps the screen on.
 - **A fixed station** - a **Static** location with its heading, or a GPS
   standing still with the array's heading typed in (Station Information →
   **Heading**, shown for KrakenPi GPS; empty = from the GPS) - builds its
