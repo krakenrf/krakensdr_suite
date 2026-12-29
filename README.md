@@ -663,7 +663,7 @@ Direction finding needs Coherent mode.
   row at most every 90 s, off the map (also with a compass).
 - **A phone, tablet or laptop as the GPS and compass** (Station Information →
   **Position source** → **Mobile device**): open the page on it, switch **Use
-  this device** on and allow what the browser asks. **Use** chooses **GPS**, **GPS + compass** or
+  this device** on and allow what the browser asks. **Sensor** chooses **GPS**, **GPS + compass** or
   **Compass** alone, which turns a station whose position you enter or drag
   on the map. Point the top of its screen the way the array's front
   (ANT0) faces, away from metal: in a car the compass is unreliable, GPS

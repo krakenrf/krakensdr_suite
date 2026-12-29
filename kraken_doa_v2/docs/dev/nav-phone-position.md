@@ -74,7 +74,7 @@ these files keep the name Phone.
 ## The compass (2026-12-28; rules M21 - M23)
 
 `PHONE_USE:gps|both|compass` (settings key `phone_use`, default `gps`),
-the **Use** row under Position source. The pages draw it from `phone_pos.use`; no
+the **Sensor** row (Use until 2026-12-30) under Position source. The pages draw it from `phone_pos.use`; no
 such key = an older receiver, the row hidden.
 
 - **GPS + compass**: `fix()` carries `has_compass` / `compass_heading`
@@ -234,7 +234,7 @@ certificate trusted (or the page accepted):
    device gives the position".
 10. Background behaviour: Android may stop Geolocation in a hidden tab;
     the other pages then say "Device position lost" after 5 s.
-11. **Use** → GPS + compass, on Android and iPhone: the heading in the box
+11. **Sensor** → GPS + compass, on Android and iPhone: the heading in the box
     against a known direction, flat, upright and on its side.
-12. **Use** → Compass: the station stays where it was entered and the DoA
+12. **Sensor** → Compass: the station stays where it was entered and the DoA
     lobe on the map turns with the phone.
