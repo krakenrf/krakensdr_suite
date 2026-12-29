@@ -1,15 +1,32 @@
 # windows/setup_msys2.ps1 - find MSYS2, or install it (no administrator rights
 # needed): the build toolchain of the Windows build. Called by
-# build_windows.bat; prints "MSYS2_ROOT=<folder>" as its last line.
+# build_windows.bat; the last thing it gives is "MSYS2_ROOT=<folder>": into
+# -ResultFile, or printed without one. The caller must not capture this
+# script's output to get it: powershell.exe sends its errors and its questions
+# to stdout too, so a captured run fails without a word.
 #
 #   MSYS2_ROOT=<folder>  use / install MSYS2 there, as it is (default: an
 #                        existing %LOCALAPPDATA%\msys64 or C:\msys64 that is
-#                        this account's, else a new C:\msys64)
-param([switch]$NoUpdate)
+#                        this account's, else a new C:\msys64; C: = the drive
+#                        Windows is on)
+param([switch]$NoUpdate, [string]$ResultFile)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-# messages to stderr: stdout carries only the MSYS2_ROOT= line the batch file reads
+# messages to stderr: without -ResultFile stdout carries the MSYS2_ROOT= line
 function Say([string]$m) { [Console]::Error.WriteLine($m) }
+
+# any error that stops the script: what it was doing, and the error itself
+$Step = 'looking for MSYS2'
+$tmp = $null
+$Default = "$env:SystemDrive\msys64"
+trap {
+    Say ""
+    Say "Error while $($Step):"
+    Say "   $($_.Exception.Message)"
+    Say "   (setup_msys2.ps1 line $($_.InvocationInfo.ScriptLineNumber))"
+    if ($tmp) { Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue }
+    exit 1
+}
 
 # The build runs the bash, make, gcc and libraries of the MSYS2 it finds, as
 # this user. A folder found by looking (not named in MSYS2_ROOT) must be
@@ -53,7 +70,8 @@ function Get-Trust([string]$root) {
     return 'mine'
 }
 
-function Test-Msys2([string]$root) { return Test-Path (Join-Path $root 'usr\bin\bash.exe') }
+# not Join-Path: it stops with an error for a drive this PC does not have
+function Test-Msys2([string]$root) { return Test-Path -LiteralPath "$root\usr\bin\bash.exe" }
 
 function Find-Msys2 {
     # named by the user: used as it is (and installed there when missing)
@@ -61,9 +79,8 @@ function Find-Msys2 {
         if (Test-Msys2 $env:MSYS2_ROOT) { return $env:MSYS2_ROOT }
         return $null
     }
-    # this account's own folder first; D:\msys64 only through MSYS2_ROOT (any
-    # account can create it too, and it may be a removable drive)
-    foreach ($c in (Join-Path $env:LOCALAPPDATA 'msys64'), 'C:\msys64') {
+    # this account's own folder first; other drives only through MSYS2_ROOT
+    foreach ($c in "$env:LOCALAPPDATA\msys64", $Default) {
         if (-not (Test-Msys2 $c)) { continue }
         $trust = Get-Trust $c
         if ($trust -eq 'mine') { return $c }
@@ -87,20 +104,14 @@ function Find-Msys2 {
 function Invoke-Msys([string]$root, [string]$cmd) {
     $env:MSYSTEM = 'UCRT64'
     $env:CHERE_INVOKING = '1'
+    # straight to the console; the caller reads $LASTEXITCODE. Not through a
+    # pipe: pacman's key agent stays running and would hold it open for ever
     & (Join-Path $root 'usr\bin\bash.exe') -lc $cmd
-    return $LASTEXITCODE
 }
 
 $root = Find-Msys2
 if (-not $root) {
-    # no second MSYS2 behind the back of one in D:\msys64 either
-    if (-not $env:MSYS2_ROOT -and (Test-Msys2 'D:\msys64')) {
-        Say "Error: D:\msys64 holds an MSYS2, which is only used when named (any account can create it, and"
-        Say "       it may be a removable drive): set MSYS2_ROOT=D:\msys64 to build with it, or"
-        Say "       MSYS2_ROOT=C:\msys64 to install a new one there, and run build_windows.bat again."
-        exit 1
-    }
-    $root = if ($env:MSYS2_ROOT) { $env:MSYS2_ROOT } else { 'C:\msys64' }
+    $root = if ($env:MSYS2_ROOT) { $env:MSYS2_ROOT } else { $Default }
     # never into a folder that is there already (refused above, or not an
     # MSYS2): one someone else made would stay theirs. Only an empty one the
     # user named
@@ -112,34 +123,61 @@ if (-not $root) {
         exit 1
     }
     $parent = Split-Path $root -Parent
-    $leaf = Split-Path $root -Leaf
     Say "==> MSYS2 not found - installing it to $root (the build toolchain, ~1 GB with the packages)"
+    $Step = 'making a temporary folder'
     $tmp = Join-Path $env:TEMP ('msys2-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force $tmp | Out-Null
     $sfx = Join-Path $tmp 'msys2-base.sfx.exe'
-    Invoke-WebRequest -Uri 'https://repo.msys2.org/distrib/msys2-x86_64-latest.sfx.exe' -OutFile $sfx
+    $url = 'https://repo.msys2.org/distrib/msys2-x86_64-latest.sfx.exe'
+    $Step = "downloading $url"
+    # -UseBasicParsing: without it Windows PowerShell may ask before it
+    # downloads (updates since December 2025), and Enter means no
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $sfx
     # the archive holds a "msys64" folder
-    & $sfx -y "-o$tmp" | Out-Null
-    if (-not (Test-Path (Join-Path $tmp 'msys64\usr\bin\bash.exe'))) { throw "MSYS2 archive did not unpack" }
-    New-Item -ItemType Directory -Force $parent | Out-Null
+    $Step = 'unpacking MSYS2'
+    $out = & $sfx -y "-o$tmp"
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $tmp 'msys64\usr\bin\bash.exe'))) {
+        $out | ForEach-Object { Say "   $_" }
+        throw "the MSYS2 archive did not unpack (exit code $LASTEXITCODE)"
+    }
+    $Step = "moving MSYS2 to $root"
+    # only a missing one: Windows PowerShell can't "create" C:\, -Force or not
+    # ("The path is not of a legal form")
+    if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force $parent | Out-Null }
+    $src = Join-Path $tmp 'msys64'
     if (Test-Path $root) {
         # an (empty) folder the user named: the files go into it
-        Get-ChildItem -Force (Join-Path $tmp 'msys64') | Move-Item -Destination $root
+        Copy-Item (Join-Path $src '*') $root -Recurse -Force
     } else {
-        Move-Item (Join-Path $tmp 'msys64') (Join-Path $parent $leaf)
+        # a move fails to another drive, and while a virus scanner holds a file
+        try { Move-Item $src $root }
+        catch {
+            Say "   could not move it ($($_.Exception.Message)) - copying it"
+            # a half copy would pass for an MSYS2 the next time
+            try { Copy-Item $src $root -Recurse -Force }
+            catch { Remove-Item -Recurse -Force -LiteralPath $root -ErrorAction SilentlyContinue; throw }
+        }
     }
-    Remove-Item -Recurse -Force $tmp
+    # only a leftover: a file a virus scanner still holds must not stop the build
+    Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue
+    $tmp = $null
+    $Step = "setting the permissions of $root"
     # this account's (others may read and run it): a folder under C:\ or a
     # copy to another drive would otherwise be writable by every account
     & icacls $root @PrivateAcl /Q | Out-Null
     if ($LASTEXITCODE -ne 0) { Say "   ! could not set the permissions of $root (icacls exit $LASTEXITCODE)" }
     # first start: keyring + profile, then the core update (twice: the first
     # one may update pacman / the msys runtime itself and stop there)
-    Invoke-Msys $root 'exit 0' | Out-Null
-    Invoke-Msys $root 'pacman -Syuu --noconfirm' | Out-Null
-    Invoke-Msys $root 'pacman -Syuu --noconfirm' | Out-Null
+    $Step = "starting MSYS2 for the first time ($root\usr\bin\bash.exe)"
+    Invoke-Msys $root 'exit 0'
+    if ($LASTEXITCODE -ne 0) { throw "its bash ended with exit code $LASTEXITCODE" }
+    $Step = 'updating MSYS2 (pacman -Syuu)'
+    Invoke-Msys $root 'pacman -Syuu --noconfirm'
+    Invoke-Msys $root 'pacman -Syuu --noconfirm'
+    if ($LASTEXITCODE -ne 0) { Say "   ! MSYS2 could not be updated (pacman exit code $LASTEXITCODE, its error is above) - going on" }
     Say "   MSYS2 installed: $root"
 } elseif (-not $NoUpdate) {
     Say "==> Using MSYS2 at $root"
 }
-"MSYS2_ROOT=$root"
+$Step = 'handing the MSYS2 folder to build_windows.bat'
+if ($ResultFile) { [IO.File]::WriteAllText($ResultFile, "MSYS2_ROOT=$root`r`n") } else { "MSYS2_ROOT=$root" }

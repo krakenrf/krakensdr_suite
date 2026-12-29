@@ -21,12 +21,13 @@ apps the way `run.sh` does on Linux.
    dongles* in README.md) need the same driver; most have the same USB ID and
    are covered already, one with another ID needs its own Zadig run.
 2. **Build.** Double-click `build_windows.bat` (or run it in a terminal). The
-   first run installs [MSYS2](https://www.msys2.org) into `C:\msys64` if it is
+   first run installs [MSYS2](https://www.msys2.org) into `C:\msys64` (`C:`
+   here is the drive Windows is on) if it is
    not there (no administrator rights needed; ~1 GB with the compilers), then
    builds everything - 10-20 minutes the first time, incremental afterwards.
    An existing MSYS2 is used from `%LOCALAPPDATA%\msys64` or `C:\msys64`, or
-   from the folder `set MSYS2_ROOT=...` names (e.g. `D:\msys64`, no longer
-   looked for by itself). One that belongs to another account is not used (it
+   from the folder `set MSYS2_ROOT=...` names (e.g. `D:\msys64`: other
+   drives are not searched). One that belongs to another account is not used (it
    may have been planted there), and one every account can change - what
    `C:\` gives its folders, so most `C:\msys64` installs - builds with a
    warning that shows the `icacls` command making it yours (others can still
@@ -262,6 +263,11 @@ librtlsdr fork and its tools, libusb). Pass the folder on with the package
 
 ## Troubleshooting
 
+- **"MSYS2 could not be found or installed"**: the lines above it say which
+  step failed and why. Whatever it was, you can install MSYS2 yourself from
+  <https://www.msys2.org> into `C:\msys64` and run `build_windows.bat` again.
+  "An Application Control policy has blocked this file" is Windows 11's Smart
+  App Control, which can block the programs the build makes as well.
 - **"Build FAILED"**: the build runs one job per CPU thread, and a failing
   job's error can scroll up above the jobs still running (the decoder
   plugins). `build_windows.bat` then builds the failed part again one job at

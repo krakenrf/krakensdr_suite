@@ -25,6 +25,20 @@ launcher `krakensdr.exe` (repo root, from `windows/krakensdr.cpp`).
   runs without MSYS2). Dongles need the WinUSB driver (Zadig, interface 0 of
   an RTL2832U `0BDA:2838`; one Zadig run covers every tuner with that USB ID,
   as Windows binds the driver by hardware ID)
+- `build_windows.bat` must not capture `setup_msys2.ps1`'s output (it did, with
+  `for /f`): powershell.exe writes its errors and prompts to stdout, so a failed
+  MSYS2 install showed only "could not be found or installed". The folder comes
+  back through `-ResultFile`; the script's `trap` names the step that failed.
+  What it had hidden: `Join-Path 'D:\msys64' ...` is an error on a PC without a
+  D: drive, so MSYS2 was never installed there. Paths that may be on a missing
+  drive are joined as strings; only the Windows drive is looked at and used.
+  Then `New-Item -Force 'C:\'` ("not of a legal form" in Windows PowerShell 5.1,
+  fine in PowerShell 7): PowerShell 7 does not stand in for 5.1 in such tests.
+  The Windows job of `.github/workflows/build.yml` runs `build_windows.bat` with
+  the runner's MSYS2 moved away, so the install runs in 5.1 there at every push
+  to main (`release.yml` sets MSYS2 up with `msys2/setup-msys2`)
+  Tested 2026-12-29 with the batch file under Wine and the script in PowerShell
+  7 on Linux, not on Windows itself
 - `krakensdr.exe`: Windows Terminal split (`wt -w krakensdr new-tab ... ;
   split-pane -H ...`, the tmux layout) or two console windows; supervisors
   (`__supervise`, crash -> restart after RESTART_DELAY; no restart loop on
