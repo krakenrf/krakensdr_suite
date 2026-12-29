@@ -5,7 +5,8 @@
 // tablet gives its browser's Geolocation and / or its compass to the receiver,
 // and the station moves and turns with it as it does with a GPS receiver (with
 // a compass) on gpsd. PHONE_USE: says which: the GPS, both, or the compass
-// alone - the position is then the typed one (STATIC_LOCATION:).
+// alone - the position is then the typed one (STATIC_LOCATION:) - or the GPS and
+// a heading the page makes of its gyroscope and the GPS course.
 //
 // One page feeds at a time (the feeder). Its fixes count for
 // MOBILE_POS_MAX_AGE_S from their arrival by the receiver's clock, and only
@@ -40,7 +41,7 @@ public:
 private:
     uint64_t prev_;
 };
-// PHONE_USE:<gps|both|compass>, a setting (control_handler): false = no such
+// PHONE_USE:<gps|both|compass|gyro>, a setting (control_handler): false = no such
 // value. Tells the pages. uWS loop
 bool set_use(std::string_view v);
 // The station stands at the typed position and turns with the phone's compass

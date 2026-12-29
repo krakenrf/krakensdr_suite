@@ -32,8 +32,9 @@ constexpr int64_t MAX_AGE_MS = static_cast<int64_t>(MOBILE_POS_MAX_AGE_S) * 1000
 constexpr int64_t STATE_MIN_MS = 1000;   // a change is told at most once a second (rule M10)
 
 // what the station takes from the phone (PHONE_USE:, rule M21)
-enum class Use { GPS, BOTH, COMPASS };
-const char* use_word(Use u) { return u == Use::GPS ? "gps" : u == Use::BOTH ? "both" : "compass"; }
+// GYRO: the GPS and a heading from true north the page works out from its gyroscope and the GPS course (rule M24)
+enum class Use { GPS, BOTH, COMPASS, GYRO };
+const char* use_word(Use u) { return u == Use::GPS ? "gps" : u == Use::BOTH ? "both" : u == Use::GYRO ? "gyro" : "compass"; }
 
 struct State {
     Use use = Use::GPS;
@@ -93,9 +94,11 @@ bool num(const std::string& j, const char* key, double& out, bool& bad) {
     return true;
 }
 
+int64_t hdg_max_age(Use u) { return u == Use::GYRO ? MOBILE_GYRO_MAX_AGE_MS : MAX_AGE_MS; }
+
 const char* compass_word(const State& s, int64_t now) {
     if (s.page.empty() || s.use == Use::GPS || !s.hdg_seen) return "none";
-    return now - s.hdg_ms > MAX_AGE_MS ? "lost" : "ok";
+    return now - s.hdg_ms > hdg_max_age(s.use) ? "lost" : "ok";
 }
 
 const char* state_word(const State& s, int64_t now) {
@@ -290,23 +293,28 @@ std::string take_fix(const std::string& j, bool from_page) {
 }
 
 // the phone's compass: degrees from magnetic north, as every phone gives it. The
-// heading kept is from true north: turned by the declination at the station (rule M22)
+// heading kept is from true north: turned by the declination at the station (rule M22).
+// "hdg" in its place: from true north already, by its gyroscope and the GPS course;
+// null: the page has none now (the GPS course counts again at once)
 std::string take_heading(const std::string& j, bool from_page) {
     if (!from_page || g_cur_sock == 0) return "Only a page can give the heading";
     if (station_info.getSource() != LocationSource::MOBILE) return "The position source is not Mobile device";
     std::string page;
     if (!json_find(j, "page", page) || !id_ok(page, 8, 32)) return "bad heading";
     bool bad = false;
-    double mag = NAN;
-    if (!num(j, "mag", mag, bad) || bad || mag < 0 || mag > 360) return "bad heading";
+    double v = NAN;
+    std::string word;
+    const bool gyro = json_find(j, "hdg", word);
+    const bool none = gyro && word == "null";
+    if (!none && (!num(j, gyro ? "hdg" : "mag", v, bad) || bad || v < 0 || v > 360)) return "bad heading";
     const bool overridden = station_info.overridden();   // a recording plays (rule M8)
     double lat = 0, lon = 0, typed_heading = 0;
     station_info.getStatic(lat, lon, typed_heading);
     {
         std::lock_guard<std::mutex> lk(mu);
         if (S.page != page || S.sock != g_cur_sock) return "Another device gives the position";
-        if (S.use == Use::GPS) return "";   // (sent before the page heard of the choice)
-        S.hdg_seen = true;
+        if (S.use == Use::GPS || gyro != (S.use == Use::GYRO)) return "";   // (sent before the page heard of the choice)
+        S.hdg_seen = !none;
         S.hdg_ms = steady_ms();
         const bool at = S.use == Use::COMPASS ? !(lat == 0.0 && lon == 0.0) : S.at_known;
         if (S.use == Use::BOTH) {
@@ -314,8 +322,10 @@ std::string take_heading(const std::string& j, bool from_page) {
             lon = S.at_lon;
         }
         S.hdg = NAN;
-        if (at && !overridden) {
-            const double h = std::fmod(mag + geomag::declination(lat, lon, 0.0, geomag::year_now()) + 720.0, 360.0);
+        if (gyro) {
+            if (!none && !overridden) S.hdg = std::fmod(v, 360.0);
+        } else if (at && !overridden) {
+            const double h = std::fmod(v + geomag::declination(lat, lon, 0.0, geomag::year_now()) + 720.0, 360.0);
             if (is_finite_value(h)) S.hdg = h;
         }
     }
@@ -359,12 +369,13 @@ bool set_use(std::string_view v) {
     if (v == "gps") u = Use::GPS;
     else if (v == "both") u = Use::BOTH;
     else if (v == "compass") u = Use::COMPASS;
+    else if (v == "gyro") u = Use::GYRO;
     else return false;
     std::string out;
     {
         std::lock_guard<std::mutex> lk(mu);
         // what is not used any more counts no longer; the feeder stays
-        if (u == Use::GPS) {
+        if (u != S.use) {
             S.hdg_seen = false;
             S.hdg = NAN;
         }
@@ -425,7 +436,7 @@ GpsFix fix() {
         if (S.have_good && now - S.good_ms <= MAX_AGE_MS) f = S.g;
         else f.connected = f.device_present = true;   // a feeder without a position that counts: gpsd's "no fix"
     }
-    if (S.use != Use::GPS && !S.page.empty() && is_finite_value(S.hdg) && now - S.hdg_ms <= MAX_AGE_MS) {
+    if (S.use != Use::GPS && !S.page.empty() && is_finite_value(S.hdg) && now - S.hdg_ms <= hdg_max_age(S.use)) {
         f.has_compass = true;
         f.compass_heading = S.hdg;
     }

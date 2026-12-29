@@ -255,7 +255,7 @@ bool write_file_atomic(const char* path, const std::string& data) {
         {"station_color",            "STATION_COLOR:",            VType::STRING, "none"},
         {"location_source",          "LOCATION_SOURCE:",          VType::STRING, "gps"},
         {"static_location",          "STATIC_LOCATION:",          VType::STRING, "0,0,0"},
-        // what the location source Phone takes from the phone: gps, both or compass
+        // what the location source Phone takes from the phone: gps, both, compass or gyro
         {"phone_use",                "PHONE_USE:",                VType::STRING, "gps"},
         // a GPS station's typed array heading: auto (from the GPS) or degrees
         {"gps_heading",              "GPS_HEADING:",              VType::STRING, "auto"},

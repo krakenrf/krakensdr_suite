@@ -232,13 +232,61 @@ def phone(port):
 AKL = (-36.85, 174.76, 20.35)   # Auckland: magnetic north lies 20.35 degrees east of true north (WMM2025, 2027)
 
 
-def turn_phone(p, alpha, beta=0, gamma=0):
+def turn_phone(p, alpha, beta=0, gamma=0, sensor='absolute-orientation'):
     """the phone's attitude as Android's sensor reports it: degrees, against magnetic north"""
     a, b, g = (math.radians(v) / 2 for v in (alpha, beta, gamma))
     ca, sa, cb, sb, cg, sg = math.cos(a), math.sin(a), math.cos(b), math.sin(b), math.cos(g), math.sin(g)
     q = {'x': ca * sb * cg - sa * cb * sg, 'y': ca * cb * sg + sa * sb * cg,
          'z': ca * sb * sg + sa * cb * cg, 'w': ca * cb * cg - sa * sb * sg}   # Rz(alpha) Rx(beta) Ry(gamma)
-    p.cdp('Emulation.setSensorOverrideReadings', type='absolute-orientation', reading={'quaternion': q})
+    p.cdp('Emulation.setSensorOverrideReadings', type=sensor, reading={'quaternion': q})
+
+
+def gyro(port):
+    """Sensor: GPS + gyroscope - a phone in its mount, 80 degrees tilted, in a car: driven east, then a turn"""
+    r = start('gyro', port)
+    w = r.client()
+    c = Chrome(r.run, 'gyro', w=400, h=800, mobile=True)
+    c.b.send('Browser.grantPermissions', permissions=['geolocation', 'sensors'])
+    p, rel = c.p, 'relative-orientation'
+    p.cdp('Emulation.setSensorOverrideEnabled', enabled=True, type=rel)
+    turn_phone(p, 200, 80, 0, rel)
+    c.open(r)
+    c.choose('#location-source', 'mobile')
+    c.choose('#phone-use', 'gyro')
+    st = lambda: w.status().get('station', {})
+    is_at = lambda h, tol=3: st().get('heading_source') == 'Compass' and abs((st()['heading'] - h + 540) % 360 - 180) <= tol
+    where = {'n': 0}
+
+    def go(cond, sec, alpha, what, course=90, speed=12, tilt=80):
+        """the car goes on, a GPS fix every half second, the phone at alpha, until cond"""
+        end = time.time() + sec
+        while not cond():
+            if time.time() > end:
+                c.check()
+                raise AssertionError('waited %d s for %s: %s %s' % (sec, what, st(), p.ev("JSON.stringify([phGy.off, phGy.hist.length, phLast, phHdgWhy])")))
+            where['n'] += 1
+            p.cdp('Emulation.setGeolocationOverride', latitude=AKL[0], longitude=AKL[1] + where['n'] * 7e-5, accuracy=5,
+                  **({} if course is None else {'heading': course, 'speed': speed}))
+            for k in range(5):
+                turn_phone(p, alpha + 0.3 * (k % 2), tilt, 0, rel)
+                time.sleep(0.1)
+    go(lambda: w.json.get('phone_pos', {}).get('state') == 'ok' and st()['heading_source'] == 'GPS', 20, 200, 'the GPS course, before the gyroscope knows its heading')
+    check('GPS + gyroscope: the GPS course until the heading is learned', True)
+    go(lambda: is_at(90), 25, 200, 'the heading learned, driving east')
+    check('the heading learned, whatever way the phone is mounted', w.json['phone_pos']['use'] == 'gyro', st())
+    t0 = time.time()
+    turn_phone(p, 155, 80, 0, rel)
+    w.wait(lambda: is_at(135), 5, 'the turn, 45 degrees clockwise')
+    check('a turn is followed with no new GPS fix', time.time() - t0 < 2.5, time.time() - t0)
+    go(lambda: st().get('heading_source') == 'GPS', 10, 155, 'the GPS course again', course=135, tilt=20)
+    check('taken out of its mount: the GPS course at once', True)
+    e = c.new_errors()
+    check('gyroscope: no error', not e, e)
+    # a device whose angles are the compass': no gyroscope
+    p.ev("window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', {alpha: 1, beta: 2, gamma: 3, absolute: true})); 1")
+    check('angles made with the compass are not a gyroscope', p.ev("(g => { phOnHdg({type: 'deviceorientation', absolute: true, alpha: 77, beta: 2, gamma: 3}); return g === phGy.t })(phGy.t)"))
+    c.stop()
+    nothing_refused('gyro', r)
 
 
 def sensors(port):
@@ -349,6 +397,9 @@ def sensors(port):
     check('the refused choice is the only refusal', [x for x in r.refused() if 'PHONE_USE:north' not in x and 'phone use' not in x] == [], r.refused())
     log = r.log_text()
     check('no position of the phone in the log', '36.85' not in log and '174.76' not in log)
+    w.close()
+    r.stop()
+    gyro(port)   # (on the same ports)
 
 
 # --- the operating modes, on the real heimdall -------------------------------------------------------

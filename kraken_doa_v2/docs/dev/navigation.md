@@ -1470,12 +1470,16 @@ M21. **What the station takes from the phone** (2026-12-28, asked for by
     the user; under Location, `PHONE_USE:`): **GPS** (the default, M1 -
     M20 unchanged), **GPS + compass** (the compass gives the heading, also
     while driving), **Compass** (the heading alone; the position is the
-    typed one, the station stands).
+    typed one, the station stands). **GPS + gyroscope** (2026-12-30): M24.
 M22. The compass heading is from true north on the receiver: the phone
     reports magnetic north, the receiver adds the declination where the
     station is. Without a position there is no heading.
 M23. A page that feeds keeps its screen awake: a browser gives neither
     the position nor the compass with the screen off.
+M24. **GPS + gyroscope**, for a device fixed in a vehicle: the gyroscope
+    gives the turns, the GPS course on straight stretches the direction. No
+    compass in it. Until the heading is learned, and whenever it is in doubt,
+    the station has the GPS course (M6): never less than GPS alone.
 
 ## 13. The turned and tilted map (part E; rules V1 - V23)
 

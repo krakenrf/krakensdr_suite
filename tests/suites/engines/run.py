@@ -134,7 +134,8 @@ TESTS = [('road tags', roads('t_tags')), ('road shapes', roads('t_shapes')),
          ('drive simulations', drives)]
 JS = [('log replay: a 120 km drive = the C++ engine', replay('5')), ('log replay: a 120 km drive', replay('3')),
       ('log replay: log formats, damaged files, = the C++ engine', replay('1,2,4')), ('the record gates and the recorded rows = the C++ engine', replay('6')), ('range from signal strength', js('range_validate.mjs')),
-      ('path loss', js('pathloss_validate.mjs', '--no-refs'))]
+      ('path loss', js('pathloss_validate.mjs', '--no-refs')),
+      ('a phone\'s gyroscope and the GPS course: simulated drives', js('phone_gyro_test.mjs'))]
 
 
 def one(t):

@@ -3,7 +3,7 @@
 The station's position and / or heading from a phone or tablet that has the
 page open: the page reads the device's Geolocation and compass and gives
 them to the receiver, which treats them as a gpsd fix (with a compass).
-Contract: `navigation.md` section 12 (rules M1 - M23). This file holds the design, the wire, the places that
+Contract: `navigation.md` section 12 (rules M1 - M24). This file holds the design, the wire, the places that
 follow a moving station, the measurements and what is not verified.
 
 **The names on the page** (2026-12-29, the user's wish): the row Location is
@@ -73,7 +73,7 @@ these files keep the name Phone.
 
 ## The compass (2026-12-28; rules M21 - M23)
 
-`PHONE_USE:gps|both|compass` (settings key `phone_use`, default `gps`),
+`PHONE_USE:gps|both|compass|gyro` (settings key `phone_use`, default `gps`),
 the **Sensor** row (Use until 2026-12-30) under Position source. The pages draw it from `phone_pos.use`; no
 such key = an older receiver, the row hidden.
 
@@ -119,6 +119,43 @@ and Geolocation, a real receiver, a second page. **Not verified**: a real
 phone's compass (Android and iPhone), above all an iPhone held upright, where
 `webkitCompassHeading` may jump by 180 degrees past vertical.
 
+## The gyroscope (2026-12-30; rule M24)
+
+**Sensor** → **GPS + gyroscope** (`gyro`). The user asked whether the GPS course could
+calibrate the compass while driving; the gyroscope was chosen instead: a car's
+steel bends the compass by an amount that changes with the direction, and the
+phone recalibrates it by itself, so a learned correction would not stay true.
+
+- **In the page**: `class PhGyro` (kraken_doa.html, between `PHONE GYRO
+  BEGIN` / `END`), where the turns and the fixes have one clock. The
+  receiver gets the result: `PHONE_HDG` with `hdg`, from true north, 5 times
+  a second while it changes, `null` once when it is lost. It takes the
+  compass' place in `GpsFix` (`has_compass`), so heading source `Compass`,
+  4 degrees sigma, bearings up to 30 deg/s of turn (GPS course: 8) and also when
+  slow or standing. It counts 2.5 s (`MOBILE_GYRO_MAX_AGE_MS`), then the GPS course.
+- **The turn**: `deviceorientation` without the compass (Android's game
+  rotation vector, iOS' alpha). Of the rotation from event to event only the
+  part about the vertical counts, so the mount's angle does not matter.
+  `absolute: true` = made with the compass: "This device has no gyroscope".
+- **The direction**: fixes at 3 m/s and more after 2.5 s without a turn of
+  over 5 deg (in a turn the course lags). First: three that agree within 8 deg
+  over 2 s, at 5 m/s or more (nobody reverses that fast). Then a one-state Kalman
+  filter (0.01 deg^2/s, 1.5 % of the turn; a fix 3 x (1.5 + 8 / v)^2).
+- **Standing** (under 0.3 m/s, under 1 deg/s): no turn is counted, so its
+  drift does nothing.
+- **Reversing** (the course over 135 deg off, under 6 m/s): fix not used.
+- **Lost**: tilted by over 26 deg (taken out of its mount) or the page hidden:
+  at once; turned in its mount: at the second fix that disagrees, learned again at
+  the third; ten minutes of driving without a usable fix.
+- The array's front must face the direction of travel, as for the GPS alone.
+  A boat that drifts, or a phone in the hand: not for this choice.
+
+`tools/phone_gyro_test.mjs` (suite `engines`) runs the class on simulated drives, any
+mount, hills, drift, a course 0.7 s behind: 1.2 deg off or less 95 % of the time, 1.4 in turns
+(the GPS course 31), learned 9 s after the start. The model of the sensors is ours: **not verified** on a real
+phone. For the constants a real drive is needed: with the Timeline recording on, each row keeps
+this heading (as compass) and the GPS course side by side.
+
 ## The wire
 
 Page-only commands (M9): dispatched in `ControlHandler::apply_command`
@@ -131,6 +168,7 @@ are `[A-Za-z0-9]`, page / dev 8 - 32 characters, req 1 - 32.
 PHONE_FEED:{"req":"r1","page":"Xk3...","dev":"Qa9...","on":1}     claim (on:0 releases, the feeder only)
 PHONE_FIX:{"page":"Xk3...","lat":-36.85,"lon":174.76,"acc":8,"spd":12.5,"crs":91.0,"alt":null,"t":1797732952264}
 PHONE_HDG:{"page":"Xk3...","mag":123.4}                            degrees from magnetic north (0 - 360)
+PHONE_HDG:{"page":"Xk3...","hdg":123.4}                            with gyro: from true north; null = none now
 GET_PHONE                                                          the state, to every page
 ```
 
@@ -238,3 +276,6 @@ certificate trusted (or the page accepted):
     against a known direction, flat, upright and on its side.
 12. **Sensor** → Compass: the station stays where it was entered and the DoA
     lobe on the map turns with the phone.
+13. **Sensor** → GPS + gyroscope, the phone in a mount, the Timeline recording on: a
+    drive with corners, a stop at lights, a car park (reversing), the phone turned in its
+    mount once. The recording tells the errors.

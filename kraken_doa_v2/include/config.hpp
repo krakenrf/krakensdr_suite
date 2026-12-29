@@ -89,6 +89,8 @@ constexpr int GPSD_PORT = 2947;
 // clock), and only with an accuracy at least this good
 constexpr int MOBILE_POS_MAX_AGE_S = 5;
 constexpr double MOBILE_POS_MAX_ACC_M = 100.0;
+// a gyroscope heading is for a vehicle that turns: older than this it is the GPS course again
+constexpr int MOBILE_GYRO_MAX_AGE_MS = 2500;
 
 // Signal Processing Configuration
 constexpr int FFT_SIZE = 16384;

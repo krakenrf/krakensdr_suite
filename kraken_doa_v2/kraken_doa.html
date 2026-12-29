@@ -4454,9 +4454,10 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
         <!-- the location source Phone: this device's position and heading for the station (PHONE POSITION in the script) -->
         <div id="phone-pos-fields" style="display:none">
           <div class="ctrl-row" id="phone-use-row">
-            <label>Sensor<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The compass gives the direction the top of the screen points: turn it the way the array's front (ANT0) faces, away from metal. <b>Compass</b> alone keeps the position entered below. In a car, <b>GPS</b> alone is more accurate.</span></span></label>
+            <label>Sensor<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>GPS + gyroscope</b>: for a device fixed in a vehicle; it learns its heading as you drive. With a <b>compass</b>, point the top of the screen where the array's front (ANT0) faces, away from metal. <b>Compass</b> alone keeps the position entered below.</span></span></label>
             <select id="phone-use" aria-label="Sensor" onchange="phSetUse(this.value)" style="flex:1">
               <option value="gps">GPS</option>
+              <option value="gyro">GPS + gyroscope</option>
               <option value="both">GPS + compass</option>
               <option value="compass">Compass</option>
             </select>
@@ -4467,7 +4468,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           </div>
           <div class="sb-note" id="phone-pos-st" role="status"></div>
           <div class="sb-note" id="phone-hdg-st"></div>
-          <button class="btn sm" id="phone-hdg-ask" style="display:none" onclick="phHdgStart()" title="Asks this browser for the compass.">Allow compass</button>
+          <button class="btn sm" id="phone-hdg-ask" style="display:none" onclick="phHdgStart()" title="Asks this browser for the sensor.">Allow sensor</button>
         </div>
         <div id="static-location-fields" style="display:none">
           <div class="ctrl-row">
@@ -6535,7 +6536,7 @@ const stnNow = (function () {
 // 2026-12-17: the row hidden, nothing sent, the DF texts don't name it)
 let stnGpsHdg;
 // The location source Phone (PHONE POSITION): the receiver's last {"phone_pos"} - null until one came (an
-// older receiver never sends it); phUse: what it takes from the phone, 'gps' | 'both' | 'compass' (null: an
+// older receiver never sends it); phUse: what it takes from the phone, 'gps' | 'gyro' | 'both' | 'compass' (null: an
 // older receiver, the GPS only); phHdgNow: the station's heading in the last status (null: none)
 let phRx = null, phUse = null, phHdgNow = null;
 // ============================================================================
@@ -21853,7 +21854,115 @@ function addTouchHandlers(el, down, move, up) {
   let phHdg = null;        // {x, y, raw, at}
   let phHdgSentAt = 0, phHdgSent = null, phHdgT0 = 0;
   function phWantsGps() { return phUse !== 'compass'; }
-  function phWantsHdg() { return phUse === 'both' || phUse === 'compass'; }
+  function phWantsHdg() { return phUse === 'both' || phUse === 'compass' || phUse === 'gyro'; }
+  // PHONE GYRO BEGIN (tools/phone_gyro_test.mjs runs this class by itself)
+  // The heading of a vehicle from the gyroscope of a device fixed in it, however it is mounted, and the
+  // GPS course (docs/dev/nav-phone-position.md, "The gyroscope"). The gyroscope says how far the vehicle
+  // turned about the vertical (psi, clockwise, from an arbitrary zero); the course, on straight stretches,
+  // what must be added to it (off). Times: ms, one clock. Degrees.
+  class PhGyro {
+    constructor() { this.reset(); }
+    reset() {
+      this.q = null; this.t = 0; this.psi = 0; this.rate = 0;
+      this.hist = [];                      // {t, psi} of the last seconds
+      this.spd = null; this.spdT = -1e9;   // the last fix's speed, when it came
+      this.lose();
+    }
+    lose() { this.off = null; this.p = 0; this.cand = []; this.bad = []; this.up0 = null; this.coast = 0; this.fixPsi = 0; this.fixT = 0; }
+    static wrap(d) { return ((d % 360) + 540) % 360 - 180; }
+    static mean(a) {   // of angles close together
+      let s = 0;
+      for (const o of a) s += PhGyro.wrap(o.o - a[0].o);
+      return a[0].o + s / a.length;
+    }
+    static spread(a) {
+      let lo = 0, hi = 0;
+      for (const o of a) { const d = PhGyro.wrap(o.o - a[0].o); lo = Math.min(lo, d); hi = Math.max(hi, d); }
+      return hi - lo;
+    }
+    // a deviceorientation event's angles (against an arbitrary direction)
+    orient(alpha, beta, gamma, t) {
+      const h = Math.PI / 360, ca = Math.cos(alpha * h), sa = Math.sin(alpha * h), cb = Math.cos(beta * h), sb = Math.sin(beta * h);
+      const cg = Math.cos(gamma * h), sg = Math.sin(gamma * h);
+      const q = [ca * cb * cg - sa * sb * sg, ca * sb * cg - sa * cb * sg, ca * cb * sg + sa * sb * cg, ca * sb * sg + sa * cb * cg];   // w x y z
+      const up = [2 * (q[1] * q[3] - q[0] * q[2]), 2 * (q[2] * q[3] + q[0] * q[1]), 1 - 2 * (q[1] * q[1] + q[2] * q[2])];   // the vertical in the device
+      const p = this.q, dt = t - this.t;
+      this.q = q;
+      this.t = t;
+      if (!p || dt < 0) { this.hist.push({t, psi: this.psi}); return; }
+      // the turn since the last event, its part about the vertical (counter-clockwise)
+      const w = q[0] * p[0] + q[1] * p[1] + q[2] * p[2] + q[3] * p[3], z = -q[0] * p[3] - q[1] * p[2] + q[2] * p[1] + q[3] * p[0];
+      const d = -PhGyro.wrap(2 * Math.atan2(z, w) * 180 / Math.PI);
+      if (dt < 500 && Math.abs(d) > 60) { this.lose(); this.hist = []; }   // the sensor's own zero jumped
+      this.rate += (1 - Math.exp(-dt / 300)) * (d / Math.max(dt, 5) * 1000 - this.rate);
+      // standing, it does not turn: what the gyroscope says then is its drift
+      const still = this.spd !== null && this.spd < 0.3 && t - this.spdT < 3000 && Math.abs(this.rate) < 1;
+      if (!still) {
+        this.psi += d;
+        this.coast += dt;
+      }
+      this.hist.push({t, psi: this.psi});
+      while (this.hist.length > 2 && this.hist[1].t < t - 6000) this.hist.shift();   // (one older than that stays)
+      // tilted another way: taken out of its mount, or moved in it
+      if (this.up0 && this.up0[0] * up[0] + this.up0[1] * up[1] + this.up0[2] * up[2] < 0.9) this.lose();   // 26 deg
+      this.up = up;
+      if (this.off !== null && this.coast > 600000) this.lose();   // ten minutes without the GPS' word
+    }
+    psiAt(t) { let v = this.hist[0].psi; for (const x of this.hist) { if (x.t > t) break; v = x.psi; } return v; }
+    align(a, t) {
+      this.off = PhGyro.mean(a);
+      this.p = 4;
+      this.cand = []; this.bad = [];
+      this.up0 = this.up;
+      this.coast = 0;
+      this.fixPsi = this.psi;
+      this.fixT = t;
+    }
+    // a GPS fix: its course (null: none) and speed (m/s, null: unknown), taken at t, here at now
+    fix(course, spd, t, now) {
+      this.spd = spd;
+      this.spdT = now;
+      if (course === null || spd === null || spd < 3 || !this.hist.length) return;
+      if (now - this.t > 3000) { this.lose(); return; }   // moving, and the gyroscope says nothing
+      // only on the straight: in a turn the course lags the vehicle
+      if (this.hist[0].t > t - 2500) return;
+      const a = this.psiAt(t - 2500), at = this.psiAt(t);
+      let lo = a, hi = a;
+      for (const x of this.hist) if (x.t > t - 2500) { lo = Math.min(lo, x.psi); hi = Math.max(hi, x.psi); }
+      if (hi - lo > 5) return;
+      const f = {o: course - at, t}, sig = 1.5 + 8 / spd;
+      if (this.off === null) {
+        // the first: three that agree over 2 s, faster than anybody reverses
+        this.cand = spd < 5 ? [] : this.cand.filter(x => t - x.t < 10000).concat(f);
+        while (this.cand.length > 1 && PhGyro.spread(this.cand) > 8) this.cand.shift();
+        if (this.cand.length >= 3 && t - this.cand[0].t >= 2000) this.align(this.cand, t);
+        return;
+      }
+      const r = PhGyro.wrap(f.o - this.off);
+      if (Math.abs(r) > 135 && spd < 6) return;   // reversing: the course is backwards
+      const turned = this.psi - this.fixPsi, R = 3 * sig * sig;   // (3: one fix's error is much like the next one's)
+      const p = this.p + 0.01 * Math.max(0, t - this.fixT) / 1000 + (0.015 * turned) ** 2;
+      if (Math.abs(r) > Math.max(15, 4 * Math.sqrt(p + sig * sig))) {
+        // not where it should be: turned in its mount? Twice: no heading; three that agree: the new one
+        this.bad = this.bad.filter(x => t - x.t < 10000).concat(f);
+        while (this.bad.length > 1 && PhGyro.spread(this.bad) > 10) this.bad.shift();
+        if (this.bad.length >= 3 && t - this.bad[0].t >= 2000) this.align(this.bad, t);
+        return;
+      }
+      const k = p / (p + R);
+      this.off += k * r;
+      this.p = p * (1 - k);
+      this.bad = [];
+      this.coast = 0;
+      this.fixPsi = this.psi;
+      this.fixT = t;
+    }
+    // degrees from true north, clockwise; null: not known (yet)
+    heading() { return this.off === null || this.bad.length > 1 ? null : (((this.psi + this.off) % 360) + 360) % 360; }
+  }
+  // PHONE GYRO END
+  const phGy = new PhGyro();
+  let phHdgFor = null;     // the Sensor choice the listeners were started for
   function phStored() { try { return localStorage.getItem(PH_KEY) === '1'; } catch (e) { return false; } }
   function phStore(on) { try { if (on) localStorage.setItem(PH_KEY, '1'); else localStorage.removeItem(PH_KEY); } catch (e) {} }
   function phSrc() { return ($id('location-source') || {}).value; }
@@ -21903,8 +22012,8 @@ function addTouchHandlers(el, down, move, up) {
     if (!phOn) return;
     if (!phWantsGps()) { phWatchOff(); phLast = null; phSentT = null; }
     else if (phWatch === null) phWatchOn();
-    if (!phWantsHdg()) phHdgStop();
-    else if (!phHdgOn) phHdgStart();
+    if (phHdgOn && (!phWantsHdg() || phHdgFor !== phUse)) phHdgStop();
+    if (phWantsHdg() && !phHdgOn) phHdgStart();
     driveWakeReq();
   }
   // what the station takes from the phone. Chosen on a phone it is this one's, unless another gives it
@@ -21931,6 +22040,11 @@ function addTouchHandlers(el, down, move, up) {
     phLast = {lat: c.latitude, lon: c.longitude, acc: c.accuracy, spd: fin(c.speed) ? c.speed : null,
               crs: fin(c.heading) ? c.heading : null, alt: fin(c.altitude) ? c.altitude : null,
               t: fin(p.timestamp) ? Math.round(p.timestamp) : Date.now(), at: Date.now()};
+    if (phUse === 'gyro') {
+      // (the fix's own time when it is this clock's, else a usual delay)
+      const now = Date.now();
+      phGy.fix(phLast.acc <= 100 ? phLast.crs : null, phLast.spd, phLast.t <= now && phLast.t > now - 2000 ? phLast.t : now - 300, now);
+    }
     phLocal = '';
     phFlush(false);
     phRender();
@@ -21947,6 +22061,7 @@ function addTouchHandlers(el, down, move, up) {
     const D = window.DeviceOrientationEvent;
     phHdgWhy = '';
     phHdgOn = true;
+    phHdgFor = phUse;
     phHdgT0 = Date.now();
     if (!D) { phHdgWhy = 'none'; phRender(); return; }
     let ask = null;
@@ -21970,6 +22085,7 @@ function addTouchHandlers(el, down, move, up) {
     phHdgOn = false;
     phHdgWhy = '';
     phHdg = phHdgSent = null;
+    phGy.reset();
   }
   // how far the screen's picture is turned on the device (0, 90: the device turned a quarter counter-clockwise ...)
   function phScreenAngle() {
@@ -21994,6 +22110,14 @@ function addTouchHandlers(el, down, move, up) {
   }
   function phOnHdg(e) {
     if (!phOn || !phHdgOn) return;
+    if (phUse === 'gyro') {
+      // (absolute: made with the compass - what a device without a gyroscope gives here)
+      if (e.type !== 'deviceorientation' || e.absolute === true || ![e.alpha, e.beta, e.gamma].every(v => typeof v === 'number' && Number.isFinite(v))) return;
+      phGy.orient(e.alpha, e.beta, e.gamma, Date.now());
+      if (!phHdg) { phHdg = {}; phHdgWhy = ''; phRender(); }
+      phHdgFlush();
+      return;
+    }
     const h = phHdgOf(e, phScreenAngle());
     if (h === null) return;
     const now = Date.now(), x = Math.sin(h * Math.PI / 180), y = Math.cos(h * Math.PI / 180);
@@ -22008,6 +22132,15 @@ function addTouchHandlers(el, down, move, up) {
   function phHdgFlush() {
     const s = phSock(), now = Date.now();
     if (!phOn || !phHdg || !s || !phRx || document.hidden || now - phHdgSentAt < PH_HDG_MS) return;
+    if (phUse === 'gyro') {
+      const g = phGy.heading(), v = g === null ? null : Math.round(g * 10) / 10 % 360;
+      if (v === null ? phHdgSent === null : phHdgSent !== null && now - phHdgSentAt < PH_HDG_AGAIN_MS && Math.abs((v - phHdgSent + 540) % 360 - 180) < 0.5) return;
+      if (!phClaim || phClaim.sock !== s) return;
+      phSend('PHONE_HDG:' + JSON.stringify({page: phPage, hdg: v}));
+      phHdgSentAt = now;
+      phHdgSent = v;
+      return;
+    }
     // (still: the browser sends nothing new - the smoothing ends at the last reading)
     let h = now - phHdg.at > 500 ? phHdg.raw : Math.atan2(phHdg.x, phHdg.y) * 180 / Math.PI;
     h = Math.round(((h % 360) + 360) % 360 * 10) / 10 % 360;
@@ -22053,6 +22186,7 @@ function addTouchHandlers(el, down, move, up) {
     }
   }
   document.addEventListener('visibilitychange', () => {
+    if (document.hidden) phGy.reset();   // (the sensor stops: turns are missed)
     if (document.hidden || !phOn) return;
     if (phWantsGps()) { phWatchOn(); phFlush(true); }   // (a browser may have stopped the watch)
     driveWakeReq();
@@ -22142,11 +22276,12 @@ function addTouchHandlers(el, down, move, up) {
   // a position is typed (0, 0: none), for the compass alone
   function phTypedPosSet() { return !!((parseFloat(($id('static-lat') || {}).value) || 0) || (parseFloat(($id('static-lon') || {}).value) || 0)); }
   // the compass' line: the heading in use, or why there is none
-  const PH_HDG_TEXT = {prompt: 'The compass needs your permission', denied: 'The compass is blocked for this page', none: 'This device has no compass'};
+  const PH_HDG_TEXT = {prompt: 'The # needs your permission', denied: 'The # is blocked for this page', none: 'This device has no #'};
   function phHdgText() {
     if (!phRx || !phWantsHdg()) return '';
-    if (phOn && phHdgWhy) return PH_HDG_TEXT[phHdgWhy] || '';
+    if (phOn && phHdgWhy) return (PH_HDG_TEXT[phHdgWhy] || '').replace('#', phUse === 'gyro' ? 'gyroscope' : 'compass');
     if (phRx.cmp === 'ok' && phHdgNow !== null) return 'Heading ' + Math.round(phHdgNow) % 360 + '\u00b0 (true north)';
+    if (phUse === 'gyro') return phRx.feeder && phRx.state !== 'lost' ? 'Drive straight to set the heading' : '';
     if (phRx.cmp === 'lost' && phWantsGps()) return 'Device compass lost';
     return phOn && !phHdg ? 'Waiting for the compass\u2026' : '';
   }
