@@ -21,7 +21,6 @@ where the corresponding source is (`SOURCE.txt`).
 | pffft (marton78 fork, commit aa16fd3) | `external/pffft/` | BSD-style (FFTPACK) - `external/pffft/LICENSE.txt` |
 | moodycamel ConcurrentQueue - Copyright (c) 2013-2020 Cameron Desrochers | `external/concurrentqueue/` | Simplified BSD or Boost Software License 1.0 - `external/concurrentqueue/LICENSE.md` |
 | Jeff Preshing's semaphore - Copyright (c) 2015 Jeff Preshing | `external/concurrentqueue/lightweightsemaphore.h` | zlib (in the file) |
-| uPlot 1.6.30 - Copyright (c) 2022 Leon Sorokin | inlined at the top of `index.html` | MIT (in the file) |
 | heimdall_daq_fw - Copyright (C) 2018-2022 Tamás Pető, Carl Laufer | the Wideband board's GPIO switch patterns in `src/sdr/sdr_init.cpp` (ported from its `rtl_daq.c`) | GPL-3.0-or-later |
 
 The RTL-TCP server (`src/net/rtl_tcp_server.cpp`) is compatible with

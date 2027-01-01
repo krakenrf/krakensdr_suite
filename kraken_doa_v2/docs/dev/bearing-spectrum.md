@@ -28,7 +28,7 @@ kraken_doa.html "BEARING SPECTRUM":**
   row an exception. `BIN_DOA:0|1` is the receiver's setting (persisted -
   schema `bin_doa`, off by default -, echoed, replayed to new pages; every
   page follows it). EVERY point of the main spectrum is drawn
-  in its bearing's colour at full strength: the trace line itself (uPlot's
+  in its bearing's colour at full strength: the trace line itself (the plot's
   own stroke is made transparent while a fresh frame exists and the line is
   drawn point by point by the draw hook - each point's half segments to its
   neighbours, runs of one colour in one path), a translucent column (alpha

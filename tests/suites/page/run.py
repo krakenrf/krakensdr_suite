@@ -763,10 +763,73 @@ def decoder(port):
     nothing_refused('decoder', r)
 
 
+PLOT = r"""(async () => {
+  document.body.innerHTML = '<div id="h"></div>'; document.body.style.margin = 0;
+  const H = document.getElementById('h'), R = {}, near = (a, b, d) => Math.abs(a - b) <= (d || 1e-6);
+  const px = (u, x, y) => u.ctx.getImageData(Math.round(x), Math.round(y), 1, 1).data;
+  const inked = (u, x, y0, y1) => { for (let y = y0; y < y1; y++) { const p = px(u, x, y); if (p[0] > 150 && p[3] > 150) return true; } return false; };
+  const mk = (d, o) => new KPlot(Object.assign({width: 800, height: 280, scales: {y: {range: () => [0, 80]}}, cursor: {show: false},
+    series: [{}, {stroke: '#ff0000', width: 2, points: {show: false}}]}, o), d, H);
+  const X = (n, a, b) => Array.from({length: n}, (_, i) => a + (b - a) * i / (n - 1));
+  let u = mk([X(700, 445, 447), new Array(700).fill(10)]);
+  const r = u.over.getBoundingClientRect(), b = u.bbox, d = devicePixelRatio;
+  R['the overlay lies on the plot area'] = near(r.left * d, b.left, .1) && near(r.width * d, b.width, .1) && near(r.top * d, b.top, .1) && near(r.height * d, b.height, .1);
+  R['the plot area is where the waterfall expects it'] = near(b.left, 50 * d, .6) && near(b.width, 725 * d, .6);
+  R['position and value are each other\'s inverse'] = [445, 445.7, 447].every(v => near(u.posToVal(u.valToPos(v, 'x'), 'x'), v)) && near(u.valToPos(0, 'y'), r.height, .02) && near(u.valToPos(80, 'y'), 0);
+  let seen = 0;
+  u.batch(() => u.setData([X(700, 446, 448), new Array(700).fill(40)]));
+  R['batch: scale and picture are new at once'] = near(u.valToPos(446, 'x'), 0) && inked(u, 400 * d, u.valToPos(40, 'y', true) - 2, u.valToPos(40, 'y', true) + 3);
+  u.hooks.draw = [() => seen++];
+  u.setData(u.data); u.setScale('x', {min: 446.5, max: 447}); u.redraw();
+  const before = seen; await 0; await 0;
+  R['several changes: one picture'] = before === 0 && seen === 1;
+  const ys = new Array(40000).fill(10); ys[23456] = 70; ys[23458] = null;
+  u.setData([X(40000, 0, 1), ys]); await 0; await 0;
+  const at = u.valToPos(23456 / 39999, 'x', true);
+  R['one point in 40000 is still drawn'] = [-1, 0, 1].some(k => inked(u, at + k, u.valToPos(69, 'y', true), u.valToPos(65, 'y', true)));
+  u.setData([[0, 1, 2, 3, 4], [40, 40, null, 40, 40]]); await 0; await 0;
+  const mid = v => inked(u, u.valToPos(v, 'x', true), u.valToPos(43, 'y', true), u.valToPos(37, 'y', true));
+  R['a gap stays a gap'] = mid(.5) && !mid(1.5) && !mid(2.5) && mid(3.5);
+  const T = (lo, hi, time) => { u.opts.scales.x = {time}; u.setScale('x', {min: lo, max: hi}); return u._ticks(0, u.ctx); };
+  const a = T(445.04, 446.96).text, z = T(1090.00001, 1090.00013), q = T(1798800007, 1798886407, true).at;
+  R['labels with equal decimals'] = a.includes('446.0') && a.every(t => /^\d+\.\d$/.test(t));
+  R['long labels do not touch'] = z.at.length > 1 && (z.at[1] - z.at[0]) / 0.00012 * r.width >= z.w / d + 7;
+  R['time ticks on round local hours'] = q.length > 4 && q.every(t => { const D = new Date(t * 1000); return D.getMinutes() === 0 && D.getSeconds() === 0; });
+  u.setSize({width: 500, height: 200}); await 0; await 0;
+  R['a new size'] = u.canvas.width === 500 * d && u.over.clientWidth === 425;
+  u.destroy();
+  R['destroyed: nothing left'] = !H.children.length;
+  window.zoomed = [];
+  window.zp = mk([X(101, -50, 50), new Array(101).fill(20)], {cursor: {drag: {x: true}}, hooks: {zoom: [(u, lo, hi) => zoomed.push([lo, hi])]}});
+  zp.setScale('x', {min: -50, max: 50});
+  return JSON.stringify(R);
+})()"""
+
+
+def plots(port):
+    """KPlot (scripts/kplot.js) alone in a page: no receiver"""
+    run = os.path.join(OUT, 'plots')
+    os.makedirs(run, exist_ok=True)
+    with open(os.path.join(rig.ROOT, 'scripts', 'kplot.js'), encoding='utf-8') as f:
+        code = f.read()
+    for scale in (1, 1.5):
+        c = Chrome(run, 'plots-%g' % scale, w=900, h=500, scale=scale)
+        p = c.p
+        p.ev(code + '\n1')
+        for what, ok in json.loads(p.ev(PLOT)).items():
+            check('plots x%g: %s' % (scale, what), ok)
+        p.drag(50 + 725 * 0.25, 100, 50 + 725 * 0.75, 120)
+        got = json.loads(p.ev('JSON.stringify([zoomed, zp.scales.x.min, zp.scales.x.max])'))
+        check('plots x%g: a drag zooms to what it covers, and only the drag is told' % scale,
+              len(got[0]) == 1 and abs(got[1] + 25) < 0.2 and abs(got[2] - 25) < 0.2, got)
+        check('plots x%g: no error' % scale, not p.errors(), p.errors())
+        c.stop()
+
+
 OUT, PORT, check = rig.suite()
 # (8 ports a group, 'modes' 16: the suite has 100 of its own, the last one taken by tests/run.py)
 GROUPS = {'loads': (loads, 0), 'phone': (phone, 8), 'modes': (modes, 16), 'journeys': (journeys, 32), 'decoder': (decoder, 40),
-          'early': (early, 48), 'saving': (saving, 56), 'colours': (colours, 64), 'beam': (beam, 72), 'udp': (udp, 80), 'sensors': (sensors, 88)}
+          'early': (early, 48), 'saving': (saving, 56), 'colours': (colours, 64), 'beam': (beam, 72), 'udp': (udp, 80), 'sensors': (sensors, 88), 'plots': (plots, 0)}   # (plots: no receiver, no port)
 want = sys.argv[1:] or ['commands'] + list(GROUPS)
 if 'commands' in want:
     check.group('commands', commands)

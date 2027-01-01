@@ -85,7 +85,7 @@ make -C plugins PLUGIN=<id>    # one plugin (a failing plugin only warns in the 
 
 The page (`kraken_doa.html`)
 - Works without internet: no CDN, nothing loaded from another host. A
-  library is allowed when it is vendored (inlined like uPlot, or a file
+  library is allowed when it is vendored (inlined, or a file
   under `web_vendor/`, served as `/vendor/`) and it and everything bundled
   in it is licence-compatible (BSD / MIT / ISC / Apache-2.0 / 0BSD / CC0 /
   Unicode, read from its LICENSE files; never GPL / AGPL / LGPL): notice kept, a row

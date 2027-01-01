@@ -5404,7 +5404,7 @@ maximised (the panel is the pane) - the controls' form as chosen (Less / More).
   last frame is drawn once and the waterfall is whole, its lines of the covered time included. Independent mode's
   panes and sweep mode's spectrum have draw paths of their own: they go on drawing into their hidden canvases (the
   Bearings graph is coherent mode's; not stopped - more code than it saves there). The pane's canvases keep their
-  size while hidden (`syncWaterfallSize` ignores a container under 50 px; the window's resize handler gives uPlot the
+  size while hidden (`syncWaterfallSize` ignores a container under 50 px; the window's resize handler gives the plot the
   CSS fallback height).
 - Esc (`bhEscKey`): one press, one effect - a moment shown (kept, pointed, a held replay) is let go first, as before;
   with none, a maximised window whose focus is inside the panel is restored. Not while a popover, a dialog or a

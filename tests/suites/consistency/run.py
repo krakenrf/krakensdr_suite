@@ -85,8 +85,9 @@ def existing():
     tool('every plugin built', ['bash', path('scripts', 'check-plugins-built.sh')])
     if shutil.which('node'):
         tool('station identity', ['node', path('scripts', 'check-station-identity.js')])
+        tool('the plots\' block', ['node', path('scripts', 'check-kplot.js')])
     else:
-        print('SKIP station identity: needs node')
+        print('SKIP station identity, the plots\' block: needs node')
     node = node18.find()
     if node:
         r = subprocess.run(node + [os.path.join(HERE, 'page_scripts.js')] + [path(*p) for p in (

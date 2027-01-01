@@ -305,7 +305,7 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   returns false at 1x / ZOOM_MAX) redraws nothing. Every redraw used to push the
   frame into the waterfall again: it ran 2.5-3.5x fast while zooming
 - Split: `#fp-split` drags the main spectrum height (`kraken_fp_h`,
-  localStorage; window resize refits uPlot); each pane's `.tpane-split` sets
+  localStorage; window resize refits the plot); each pane's `.tpane-split` sets
   the grid's `--spec-frac` (shared by every pane, `kraken_pane_split`);
   double-click = default. Pane digits are 22 px (1.5x)
 - The assistant's `capture_iq` (`ai_capture.cpp`) and `ai/sigtool.py

@@ -20,7 +20,6 @@ built separately from them: `plugins/ism` and `plugins/flarm` (section 1a).
 |---|---|---|
 | pffft (marton78 fork, commit aa16fd3) | `external/pffft/` - kraken_doa and every plugin (`libkrakendig.a`; a plugin with its own licence: pffft's objects) | BSD-style (FFTPACK), text A |
 | moodycamel ConcurrentQueue | `include/concurrentqueue.h` | Simplified BSD or Boost Software License 1.0, text B |
-| uPlot 1.6.30 | inlined at the top of `kraken_doa.html` | MIT, text C |
 | opus-decoder (wasm-audio-decoders) incl. simple-yenc | `opus-decoder.min.js` | MIT, text D |
 | libopus, compiled to WebAssembly inside `opus-decoder.min.js` | `opus-decoder.min.js` | BSD-3-Clause, text E |
 | mbelib - the IMBE decoder ported to C++ and its tables | `plugins/lib/dig_vocoder.cpp`, `plugins/lib/mbe_tables.hpp` | ISC, text F |
@@ -223,32 +222,6 @@ EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 (Also offered by its author under the Boost Software License 1.0 - see
 `heimdall_v2/external/concurrentqueue/LICENSE.md`, the upstream licence file.)
-
-### C. uPlot
-
-```
-The MIT License (MIT)
-
-Copyright (c) 2022 Leon Sorokin
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-```
 
 ### D. opus-decoder / wasm-audio-decoders, simple-yenc
 

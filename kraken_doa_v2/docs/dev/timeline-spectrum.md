@@ -141,7 +141,7 @@ storage figures and `bhKeepCalc` count it. The recordings' list reads the spectr
 
 **One switch.** `tspSync` sets `tspOn = bhMapPastOn()`; it is called by the clock's one writer, the "REPLAYED" bar, a
 loaded file, the mode, and before each live frame, always in the caller's own task: no frame of the other display is
-painted. The past has boxes of its own over the pane (`#tsp-fp`, `#tsp-wf`, with their own uPlot, bars canvas and
+painted. The past has boxes of its own over the pane (`#tsp-fp`, `#tsp-wf`, with their own KPlot, bars canvas and
 `WaterfallDisplay`); the live ones are `visibility: hidden`, not drawn on, and only the live waterfall's lines go on in
 memory (as `specCovered`), so LIVE continues at once. Live audio: gain 0 all the while (`baLiveMute`). The past boxes
 handle the pointer themselves: the wheel zooms and a drag pans the recorded spectrum (its own `tsp.zoom`; `FFT_VIEW` is

@@ -1673,7 +1673,7 @@ has it (2 s at most, then the receiver's state shows).
 `#wf-container`) and the panes are hidden; `#swp-spec-box` (canvas, drawn by
 `swpDraw`, at most once per screen refresh) and `#swp-wf-box` (its own
 `WaterfallDisplay`) take their place under the spectrum's header. Its own
-display rather than the main uPlot: that one is tied to the VFOs (tuning
+display rather than the main plot: that one is tied to the VFOs (tuning
 bars, click-to-place, squelch lines, the beamformed overlay, bearing
 colours) and to the coherent centre frequency - none of it belongs here, and
 the main display keeps its picture and zoom for the return. The spectrum is

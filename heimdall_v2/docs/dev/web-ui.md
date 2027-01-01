@@ -58,12 +58,8 @@ how it is served, its layout and look, and how it was tested.
   random maxima such as +9947 for peaks); noise source on ~108x. FFT off
   sends zeros (no peak). Fixed ranges are
   centred on lag 0. A drag zoom still wins for its graph until a
-  double-click, which goes back to the setting. A drag is told from our
-  own zoom by VALUE: each graph keeps the window `xcApply` gave it
-  (`applied`) and the `setScale` hook counts only a different, non-full
-  range as a drag. (A flag set around our `setScale` call did not work:
-  uPlot commits the scale later, after the flag was cleared, so every Auto
-  window was taken for a drag and froze - caught by the rig test.) Each graph's title shows
+  double-click, which goes back to the setting. KPlot's `zoom`
+  hook is called for the user's drag only, never for our own `setScale`. Each graph's title shows
   "peak <lag>". The data is full resolution within +-25 samples of the
   measured lag (`build_correlation_message`), so +-16 shows every sample.
 - `ANT_BIAS_MASK:<mask>` and the control port's `set_antenna_bias_tees`
@@ -76,8 +72,8 @@ how it is served, its layout and look, and how it was tested.
   bias tees itself for generic RTL-SDRs and the Wideband variant).
   `apply_antenna_bias_tees()` now also clears bit 7: an 8th channel has no
   GPIO (GPIO8 doesn't exist), but its bit was stored and reported as on.
-- It must work without internet: uPlot is inlined (the first `<script>` and
-  `<style>`, vendored unchanged), no fonts or files from elsewhere. Server
+- It must work without internet: the plots are KPlot, our own and
+  inlined (`../../../docs/dev/kplot.md`), no fonts or files from elsewhere. Server
   text goes into the page with `textContent` only.
 
 ## Look (2026-11-18)
@@ -425,7 +421,7 @@ and touch events:
 
 - the palette equals the client's (all 45 tokens); no colour literal in the
   page's CSS outside `:root`; every `var()` defined; the script's only hex
-  colours are `PAL`'s; no colour in the markup; uPlot and the template
+  colours are `PAL`'s; no colour in the markup; the template
   placeholders unchanged; no external resource;
 - every id of the old page (66 + 49 per channel) exists, no duplicates; all
   18 command words of the old page are sent by a control here - each switch,

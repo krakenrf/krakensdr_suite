@@ -20,7 +20,7 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
 - The page sends `FFT_VIEW:<display>:<seq>:<lo Hz>:<hi Hz>:<points>` per
   display (0 = the main spectrum, 1 + ch = independent-mode tuner ch; lo / hi
   from that display's centre, so a retune needs no new request; lo >= hi =
-  the whole band; points = the plot area's width in device pixels - uPlot's
+  the whole band; points = the plot area's width in device pixels - KPlot's
   bbox / a pane's width x dpr). Transport-level like SUBSCRIBE (never reaches
   the control handler, not persisted, per connection). The first one moves
   the socket off TOPIC_FFT (the shared type 0 / 6 broadcast) into
@@ -448,7 +448,7 @@ popover's).
   at 504 px panes (1920 window) and 483 px panes (1366 window).
 - **The picture** (`snapRender`). The display's canvases are drawn onto one
   canvas at their places on screen, in device pixels (`devicePixelRatio`):
-  - The spectrum canvases come at their own resolution. uPlot's is plot width x
+  - The spectrum canvases come at their own resolution. KPlot's is plot width x
     dpr; sweep mode's and the panes' are dpr too.
   - Canvases kept in CSS pixels (the waterfalls, the main display's VFO overlay
     `#fo`) are scaled up without smoothing.
@@ -459,7 +459,7 @@ popover's).
     colours and their ring, sweep mode's progress bar and its messages, the
     waterfall and its VFO overlay.
   - What is not: the DOM over the canvases. That is the pointer's level box,
-    uPlot's cursor lines, the "DEBUG PLAYBACK" banner (the caption names it), and
+    a plot's cursor lines, the "DEBUG PLAYBACK" banner (the caption names it), and
     a pane's header (its frequency and gain go into the caption). The pointer's
     readout in sweep mode is on a canvas, but the pointer is on the button when it
     is pressed.
@@ -506,7 +506,7 @@ popover's).
       own layers (each canvas read back with getImageData, each box's
       background), within 3. The stream is held meanwhile, so the canvases read
       back are the ones in the picture.
-    - Known pixels: the trace's peak where uPlot puts it, and waterfall pixels
+    - Known pixels: the trace's peak where KPlot puts it, and waterfall pixels
       where they are on screen.
     - The caption's strip, text and parts, and the file name.
   - Modes and settings covered: coherent at 433.92 MHz; zoomed x3.8; Slow link;

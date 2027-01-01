@@ -154,7 +154,7 @@ Three scripted passes over the page (kept out of the repo; the rules are
 here so a later page can be treated the same way):
 
 1. **Recolour**: every colour literal (hex of any length, `rgb()` /
-   `rgba()`; not HTML entities, not the inlined uPlot) through one function
+   `rgba()`; not HTML entities, not inlined libraries) through one function
    of (L, C, h): greys take the base tint; hue 222-300 with L < 0.5 and
    C < 0.125 (the navy surfaces and lines) -> h 255, chroma x 0.3 (0.012 ..
    0.030), lightness stretched x 1.3 around L 0.228 (without chroma the

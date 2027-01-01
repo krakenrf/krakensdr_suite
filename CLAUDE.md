@@ -21,6 +21,7 @@ disagree with the code, the code wins.
 | macOS port; compiler flags | `docs/dev/macos.md`, `docs/dev/compiler-flags.md` |
 | Licences, audits, clean-room rewrites, contribution terms | `docs/dev/licensing.md`, `LICENSE`, `CONTRIBUTING.md` |
 | Long-form suite overview | `docs/dev/suite-reference.md` |
+| The line plots of both pages (KPlot) | `docs/dev/kplot.md` |
 | Version indicator; station identity (both apps) | `docs/dev/version.md`, `docs/dev/station-identity.md` |
 | 8091 data / 8092 control wire protocols | `gr-krakensdr_v2/docs/heimdall_v2_data_protocol.md`, `..._control_protocol.md` |
 | Regression tests: running them, writing a suite, the other systems' builds | `tests/README.md` |
@@ -185,7 +186,8 @@ once). Every consumer masks the low byte.
   `UWS_COMMIT` (both Makefiles + Dockerfile); `WB_*` constants;
   `src/rdf_engine.cpp` and its JS port in kraken_doa.html
   (`kraken_doa_v2/tools/replay_validate.mjs --cpp`); the station identity
-  block (`node scripts/check-station-identity.js`).
+  block (`node scripts/check-station-identity.js`); the plots' block
+  (`node scripts/check-kplot.js`).
 
 ### Numerics
 - Never `-Ofast` or `-ffinite-math-only`: they make `std::isfinite` /

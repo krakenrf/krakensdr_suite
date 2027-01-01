@@ -2535,7 +2535,7 @@ BCFM band, satellite etc)".
   `--s2` strip, `--s4` / `--l2` segment, 11 px `--t2` text, `--s5` / `--t0`
   hovered - one step up from the first version's 10 px `--t3`, which was
   the faintest text on the page; the label answers "what band am I on"),
-  aligned with the plot's frequency axis (main: the uPlot plot
+  aligned with the plot's frequency axis (main: the KPlot plot
   area's left edge + `valToPos`; panes: `paneX`), the short label centred
   when it fits (else none), gaps where no worldwide band applies. Every
   segment's `title` (the page tooltip: hover, help mode, press and hold)

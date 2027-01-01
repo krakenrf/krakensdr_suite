@@ -30,7 +30,7 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
 - UI (kraken_doa.html, "🗺 MAP" block; state `mapState` etc. in the globals
   block because `applyOpModeUI` -> `rpApply` can run before that block is
   evaluated): own canvas slippy map, NO map library - the page must work
-  without internet (uPlot is inlined for the same reason). Web Mercator,
+  without internet (the plots are the page's own too: `../../../docs/dev/kplot.md`). Web Mercator,
   fractional zoom (tiles of the nearest integer zoom scaled) MAP_MIN_Z 2 -
   MAP_MAX_Z 22: past a layer's deepest tiles (`max` 19) those are scaled up
   (z22 ~3 cm/px, 8x); range rings down to 5 m, graticule to 0.00001 deg
